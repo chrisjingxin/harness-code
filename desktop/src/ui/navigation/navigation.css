@@ -174,7 +174,7 @@
 }
 .sess-item:hover { background: var(--hover); }
 .sess-item.is-active { background: var(--selected); }
-.sess-title { font-size: 13px; color: var(--fg-2, var(--text-soft)); font-weight: 450; line-height: 1.4; padding-right: 12px; }
+.sess-title { font-size: var(--text-base); color: var(--fg-2, var(--text-soft)); font-weight: 400; line-height: 1.4; padding-right: 12px; }
 .sess-item:hover .sess-title,
 .sess-item.is-active .sess-title { color: var(--fg, var(--text)); }
 .sess-item.is-active .sess-title { font-weight: 500; }
@@ -270,7 +270,7 @@
   border-radius: var(--radius-pill);
   background: var(--warn-tint);
   color: var(--warn-fg);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
@@ -293,8 +293,8 @@
   background: var(--danger-vivid);
   color: var(--danger-on);
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: var(--text-2xs);
+  font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -366,7 +366,7 @@
 .cp-archived-tag {
   flex: none; padding: 0 5px; border-radius: var(--radius-sm);
   background: var(--surface-2); color: var(--meta);
-  font-size: 10px; font-weight: 500; line-height: 16px;
+  font-size: var(--text-2xs); font-weight: 500; line-height: 16px;
 }
 .cp-body { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 4px 19px; }
 .cp-empty { margin: 2px 8px; font-size: var(--text-xs); color: var(--meta); line-height: 1.5; }
@@ -446,7 +446,7 @@
 }
 .pnav-row-badge {
   flex: none; padding: 0 5px; border-radius: var(--radius-sm);
-  font-size: 10px; line-height: 16px; font-weight: 500;
+  font-size: var(--text-2xs); line-height: 16px; font-weight: 500;
   background: var(--surface-2); color: var(--muted);
 }
 .pnav-row-badge.is-accent { background: var(--accent-tint); color: var(--accent-text); }
@@ -489,7 +489,7 @@
   user-select: none;
 }
 .sb-head-title {
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--fg, var(--text));
   flex: 1 1 0;
@@ -535,7 +535,7 @@
   box-shadow: var(--elev-card);
 }
 .sb-seg button.is-active .od-icon { color: var(--accent-text); }
-.sb-seg .seg-count { font-family: var(--font-mono); font-size: 11px; color: var(--meta); font-variant-numeric: tabular-nums; }
+.sb-seg .seg-count { font-family: var(--font-mono); font-size: var(--text-2xs); color: var(--meta); font-variant-numeric: tabular-nums; }
 .sb-seg .sp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 
 .sb-actions-wrap {
@@ -679,7 +679,7 @@
   flex: none;
   padding: 0 5px;
   border-radius: var(--radius-xs);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1.6;
   font-weight: 600;
   background: var(--accent-tint);
@@ -704,7 +704,7 @@
 /* 管理模式次级侧栏分组菜单（复用给 AdminSidebar） */
 .nav-group-label {
   padding: 12px 10px 4px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--meta);
 }

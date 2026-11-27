@@ -6,7 +6,7 @@
  *
  * 显示条目 → 按相邻 Agent 内容分组 → 渲染消息/工具 → 按个人锚点恢复或跟随滚动。
  */
-import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconLoader2, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconLoader2, IconMessages, IconTool } from "@tabler/icons-react"
 import { useEffect, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 
@@ -81,7 +81,11 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
       <div ref={scroll.scrollerRef} className="wb-conversation-scroll" onScroll={scroll.onScroll}>
         <div ref={timelineRef} className="wb-conversation-timeline" role="log" aria-relevant="additions" aria-label="对话与工具时间线">
           {visibleEntries.length === 0 ? (
-            <div className="wb-conversation-empty" data-selection-ignore="true" role="status">发送第一条消息后，这里会显示 Agent 的回答、工具调用与审批记录。</div>
+            <div className="wb-conversation-empty" data-selection-ignore="true" role="status">
+              <span className="wb-conversation-empty-icon" aria-hidden="true"><IconMessages size={28} stroke={1.5} /></span>
+              <span className="wb-conversation-empty-title">开始与 Agent 协作</span>
+              <span className="wb-conversation-empty-body">发送第一条消息后，这里会显示 Agent 的回答、工具调用与审批记录。</span>
+            </div>
           ) : groups.map((group, index) => (
             <TimelineGroup
               key={group[0].id}
