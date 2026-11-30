@@ -36,6 +36,7 @@ class FoundationTest {
                 "wb_repository", "wb_project", "wb_project_member", "wb_project_repository",
                 "wb_conversation", "wb_conversation_repository", "wb_snapshot",
                 "wb_task", "wb_task_transition", "wb_task_link", "wb_task_request",
+                "wb_project_attachment", "wb_task_submission", "wb_task_submission_attachment",
                 "wb_knowledge_item", "wb_knowledge_version", "wb_notification_outbox",
                 "wb_user_notification_pref", "wb_external_notification_delivery",
                 "wb_knowledge_version_repository", "wb_knowledge_proposal", "wb_knowledge_proposal_event",
@@ -68,6 +69,16 @@ class FoundationTest {
                 "wb_task.task_id", "wb_task.project_id", "wb_task.assignee_id", "wb_task.status", "wb_task.version", "wb_task.conversation_id",
                 "wb_task_transition.task_id", "wb_task_transition.version", "wb_task_transition.actor_id",
                 "wb_task_transition.from_status", "wb_task_transition.to_status", "wb_task_transition.commit_sha", "wb_task_transition.from_assignee_id", "wb_task_transition.to_assignee_id", "wb_task_transition.previous_conversation_id",
+                "wb_project_attachment.attachment_id", "wb_project_attachment.project_id", "wb_project_attachment.uploader_id",
+                "wb_project_attachment.source_conversation_id", "wb_project_attachment.display_name", "wb_project_attachment.content_type",
+                "wb_project_attachment.size_bytes", "wb_project_attachment.sha256", "wb_project_attachment.object_key",
+                "wb_project_attachment.status", "wb_project_attachment.request_id", "wb_project_attachment.fingerprint",
+                "wb_project_attachment.created_at", "wb_project_attachment.ready_at", "wb_project_attachment.expires_at",
+                "wb_project_attachment.reclaimed_at", "wb_task_submission.submission_id", "wb_task_submission.task_id",
+                "wb_task_submission.project_id", "wb_task_submission.submission_number", "wb_task_submission.task_version",
+                "wb_task_submission.submitted_by", "wb_task_submission.created_at", "wb_task_submission.delivery_json",
+                "wb_task_submission.content_sha256", "wb_task_submission_attachment.task_id", "wb_task_submission_attachment.submission_id",
+                "wb_task_submission_attachment.attachment_id", "wb_task_transition.submission_id",
                 "wb_task_link.task_id", "wb_task_link.link_type", "wb_task_link.version_id", "wb_task_link.knowledge_id",
                 "wb_task_request.project_id", "wb_task_request.actor_id", "wb_task_request.request_id", "wb_task_request.fingerprint", "wb_task_request.response",
                 "wb_knowledge_item.workspace_id", "wb_knowledge_item.knowledge_id", "wb_knowledge_item.term_key",
@@ -112,7 +123,7 @@ class FoundationTest {
     void 空库列出全部缺失表并拒绝启动() {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> foundation(Set.of(), Set.of()).validate());
-        assertTrue(error.getMessage().contains("30"));
+        assertTrue(error.getMessage().contains("33"));
     }
 
     @Test

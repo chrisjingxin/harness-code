@@ -53,6 +53,7 @@ const readonlyComposer: ConversationComposerView = {
 }
 
 export type RemoteSessionPageProps = {
+  readonly attachmentsSlot?: import("react").ReactNode
   readonly scope: ConversationScope
   readonly visible: boolean
   readonly kind: Exclude<SessionKind, "local">
@@ -74,6 +75,7 @@ export type RemoteSessionPageProps = {
 
 export function RemoteSessionPage({
   scope,
+  attachmentsSlot,
   visible,
   kind,
   conversation,
@@ -114,6 +116,7 @@ export function RemoteSessionPage({
       className="session-center session-remote-readonly"
       aria-label={`${conversation.title || "未命名会话"}（只读）`}
     >
+      {attachmentsSlot}
       {hasDownloadedMessages ? (
         <>
           <div className="session-ro-strip-wrap">

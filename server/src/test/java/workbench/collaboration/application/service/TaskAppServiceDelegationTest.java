@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * 验证 HC-246 对 TaskAppService 离职代管验收通知接收人的补全与外部队列入队/消噪联动：
@@ -62,7 +63,8 @@ class TaskAppServiceDelegationTest {
         projects.upsertMember(new ProjectMember(PROJECT, ASSIGNEE, MemberStatus.ACTIVE, 1, 1));
 
         String reqReview = "00000000-0000-4000-8000-0000000000a1";
-        String bodyReview = "{\"targetStatus\":\"review\",\"expectedVersion\":2,\"requestId\":\"" + reqReview + "\"}";
+        String bodyReview = "{\"targetStatus\":\"review\",\"expectedVersion\":2,\"requestId\":\"" + reqReview
+                + "\",\"delivery\":{\"summary\":\"接口联调已完成\",\"repositories\":[],\"snapshotIds\":[],\"attachmentIds\":[],\"conversationReceipt\":null}}";
         String reqDone = "00000000-0000-4000-8000-0000000000a2";
         String bodyDone = "{\"targetStatus\":\"done\",\"expectedVersion\":3,\"requestId\":\"" + reqDone + "\"}";
 
@@ -76,13 +78,19 @@ class TaskAppServiceDelegationTest {
         var reviewSummary = new TaskSummary(TASK_ID, PROJECT, "接口联调", CREATOR, ASSIGNEE, TaskStatus.REVIEW.wire, 3, null, 100L, 300L);
         when(taskStore.find(PROJECT, TASK_ID))
                 .thenReturn(Optional.of(new TaskStore.StoredTask(doingSummary, "详细说明")))
+                .thenReturn(Optional.of(new TaskStore.StoredTask(doingSummary, "详细说明")))
                 .thenReturn(Optional.of(new TaskStore.StoredTask(reviewSummary, "详细说明")));
+        var submitted = new java.util.concurrent.atomic.AtomicReference<workbench.collaboration.interfaces.dto.TaskDtos.TaskSubmission>();
+        when(taskStore.nextSubmissionNumber(PROJECT, TASK_ID)).thenReturn(1L);
+        doAnswer(invocation -> { submitted.set(invocation.getArgument(0)); return null; })
+                .when(taskStore).insertSubmission(any(), anyString());
+        when(taskStore.latestSubmission(PROJECT, TASK_ID)).thenAnswer(invocation -> Optional.ofNullable(submitted.get()));
         when(taskStore.update(eq(PROJECT), eq(TASK_ID), anyLong(), anyString(), any(), any(), anyLong()))
                 .thenReturn(true);
         when(taskStore.detail(any())).thenAnswer(invocation -> {
             TaskStore.StoredTask s = invocation.getArgument(0);
             return new workbench.collaboration.interfaces.dto.TaskDtos.TaskDetail(
-                    s.summary(), s.description(), List.of(), List.of(), List.of());
+                    s.summary(), s.description(), List.of(), List.of(), List.of(), submitted.get());
         });
 
         List<Map<String, Object>> published = new ArrayList<>();
@@ -116,7 +124,11 @@ class TaskAppServiceDelegationTest {
                 taskStore,
                 notifications,
                 enqueuer,
-                new Contracts()
+                new Contracts(),
+                mock(workbench.collaboration.infrastructure.persistence.AttachmentStore.class),
+                mock(workbench.collaboration.application.port.AttachmentObjectStore.class),
+                projects,
+                mock(org.springframework.jdbc.support.JdbcTransactionManager.class)
         );
 
         // 1) doing -> review：原创建人已离职停用，通知与外部轻通知均路由给代管 Project owner

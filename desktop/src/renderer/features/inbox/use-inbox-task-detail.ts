@@ -106,6 +106,7 @@ export function useInboxTaskDetail(options: {
     const activeDetail = detailRef.current
     if (!collaborationApps || !workspaceId || !projectId || !taskId || !activeDetail || busy) return
     const trimmedNote = (rawNote ?? note).trim()
+    if (targetStatus === "todo" && !trimmedNote) { setActionError("退回任务须填写理由。"); return }
     const signature = JSON.stringify([activeDetail.task.taskId, activeDetail.task.version, targetStatus, trimmedNote])
     if (replayRef.current?.signature !== signature) {
       replayRef.current = { signature, requestId: crypto.randomUUID() }

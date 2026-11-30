@@ -55,6 +55,9 @@ public final class ApiResponses {
             Map.entry("PAYLOAD_TOO_LARGE", "CLB0003"),
             Map.entry("UNSUPPORTED_MEDIA_TYPE", "CLB0004"),
             Map.entry("PROTOCOL_VERSION_UNSUPPORTED", "CLB0005"),
+            Map.entry("ATTACHMENT_TOO_LARGE", "CLB0006"),
+            Map.entry("ATTACHMENT_TYPE_UNSUPPORTED", "CLB0007"),
+            Map.entry("ATTACHMENT_CONTENT_MISMATCH", "CLB0008"),
             Map.entry("AUTHENTICATION_REQUIRED", "CLB1001"),
             Map.entry("DEVICE_AUTHENTICATION_REQUIRED", "CLB1002"),
             Map.entry("DEMO_LOGIN_REJECTED", "CLB1003"),
@@ -89,6 +92,13 @@ public final class ApiResponses {
             Map.entry("REVIEW_REASON_REQUIRED", "CLB3027"),
             Map.entry("PROPOSER_MEMBERSHIP_CHANGED", "CLB3028"),
             Map.entry("REPOSITORY_UNAVAILABLE", "CLB3029"),
+            Map.entry("ATTACHMENT_UPLOAD_EXPIRED", "CLB3030"),
+            Map.entry("ATTACHMENT_NOT_READY", "CLB3031"),
+            Map.entry("ATTACHMENT_REFERENCED", "CLB3032"),
+            Map.entry("ATTACHMENT_QUOTA_EXCEEDED", "CLB3033"),
+            Map.entry("TASK_DELIVERY_REQUIRED", "CLB3034"),
+            Map.entry("TASK_SYNC_PENDING", "CLB3035"),
+            Map.entry("ATTACHMENT_STORAGE_UNAVAILABLE", "CLB5004"),
             Map.entry("KNOWLEDGE_ARCHIVED", "CLB3014"),
             Map.entry("CONVERSATION_CONFLICT", "CLB3015"),
             Map.entry("CONVERSATION_SHARING_STOPPED", "CLB3016"),
@@ -229,6 +239,16 @@ public final class ApiResponses {
             case "CONVERSATION_SHARING_STOPPED" -> "该会话已停止团队共享";
             case "SNAPSHOT_EMPTY" -> "当前范围没有已同步的会话材料";
             case "SNAPSHOT_TOO_LARGE" -> "快照正文超过 64 KiB，请缩小范围";
+            case "ATTACHMENT_TOO_LARGE" -> "文件超过20 MiB，请选择较小文件";
+            case "ATTACHMENT_TYPE_UNSUPPORTED" -> "该文件格式不支持共享";
+            case "ATTACHMENT_CONTENT_MISMATCH" -> "文件内容、长度或摘要与预约不符";
+            case "ATTACHMENT_UPLOAD_EXPIRED" -> "上传预约已过期，请重新选择文件";
+            case "ATTACHMENT_NOT_READY" -> "文件尚未完成上传确认";
+            case "ATTACHMENT_REFERENCED" -> "历次交付已引用此附件，不能删除";
+            case "ATTACHMENT_QUOTA_EXCEEDED" -> "项目附件容量不足，请删除未引用附件后重试";
+            case "TASK_DELIVERY_REQUIRED" -> "请填写交付摘要并确认本次材料";
+            case "TASK_SYNC_PENDING" -> "所选材料尚无完整同步回执，请稍后重试或选择已确认快照";
+            case "ATTACHMENT_STORAGE_UNAVAILABLE" -> "附件存储暂不可用，请稍后重试";
             case "REPOSITORY_ARCHIVED" -> "仓库已归档";
             case "OWNER_CANNOT_LEAVE" -> "项目负责人不能移出自己";
             case "SEQUENCE_CONFLICT" -> "消息序号与服务端水位不一致，请按 expectedSequence 续传";

@@ -18,7 +18,21 @@
       "targetStatus": "review",
       "expectedVersion": 2,
       "requestId": "00000000-0000-4000-8000-0000000000a2",
-      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "delivery": {
+        "summary": "账单已核对，结果一致。",
+        "repositories": [
+          {
+            "repositoryId": null,
+            "repositoryUrl": "https://code.example.invalid/team/billing",
+            "branch": "main",
+            "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pullRequestUrl": "https://code.example.invalid/team/billing/pull/1"
+          }
+        ],
+        "snapshotIds": [],
+        "attachmentIds": [],
+        "conversationReceipt": null
+      }
     }
   },
   {
@@ -305,6 +319,518 @@
     "data": {
       "readId": "00000000-0000-4000-8000-0000000000a1",
       "actorId": "fake"
+    }
+  },
+  {
+    "name": "task-delivery-summary-only",
+    "schema": "TaskTransitionRequest",
+    "valid": true,
+    "data": {
+      "targetStatus": "review",
+      "expectedVersion": 2,
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "delivery": {
+        "summary": "账单已核对，结果一致。",
+        "repositories": [],
+        "snapshotIds": [],
+        "attachmentIds": [],
+        "conversationReceipt": null
+      }
+    }
+  },
+  {
+    "name": "task-review-requires-delivery",
+    "schema": "TaskTransitionRequest",
+    "valid": false,
+    "data": {
+      "targetStatus": "review",
+      "expectedVersion": 2,
+      "requestId": "00000000-0000-4000-8000-0000000000a1"
+    }
+  },
+  {
+    "name": "task-rejects-legacy-commit-sha",
+    "schema": "TaskTransitionRequest",
+    "valid": false,
+    "data": {
+      "targetStatus": "review",
+      "expectedVersion": 2,
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "delivery": {
+        "summary": "账单已核对，结果一致。",
+        "repositories": [],
+        "snapshotIds": [],
+        "attachmentIds": [],
+        "conversationReceipt": null
+      },
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "name": "task-return-with-reason",
+    "schema": "TaskTransitionRequest",
+    "valid": true,
+    "data": {
+      "targetStatus": "todo",
+      "expectedVersion": 3,
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "note": "请补充差异处理结论。"
+    }
+  },
+  {
+    "name": "task-return-requires-reason",
+    "schema": "TaskTransitionRequest",
+    "valid": false,
+    "data": {
+      "targetStatus": "todo",
+      "expectedVersion": 3,
+      "requestId": "00000000-0000-4000-8000-0000000000a1"
+    }
+  },
+  {
+    "name": "task-return-rejects-blank-reason",
+    "schema": "TaskTransitionRequest",
+    "valid": false,
+    "data": {
+      "targetStatus": "todo",
+      "expectedVersion": 3,
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "note": "  \n "
+    }
+  },
+  {
+    "name": "task-only-review-accepts-delivery",
+    "schema": "TaskTransitionRequest",
+    "valid": false,
+    "data": {
+      "targetStatus": "done",
+      "expectedVersion": 2,
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "delivery": {
+        "summary": "账单已核对，结果一致。",
+        "repositories": [],
+        "snapshotIds": [],
+        "attachmentIds": [],
+        "conversationReceipt": null
+      }
+    }
+  },
+  {
+    "name": "attachment-create-over-snapshot-size",
+    "schema": "AttachmentCreateRequest",
+    "valid": true,
+    "data": {
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceConversationId": null
+    }
+  },
+  {
+    "name": "attachment-rejects-oversize",
+    "schema": "AttachmentCreateRequest",
+    "valid": false,
+    "data": {
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 20971521,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceConversationId": null
+    }
+  },
+  {
+    "name": "attachment-rejects-path-name",
+    "schema": "AttachmentCreateRequest",
+    "valid": false,
+    "data": {
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "name": "../secret.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceConversationId": null
+    }
+  },
+  {
+    "name": "attachment-rejects-active-type",
+    "schema": "AttachmentCreateRequest",
+    "valid": false,
+    "data": {
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "name": "账单日志.txt",
+      "contentType": "text/html",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceConversationId": null
+    }
+  },
+  {
+    "name": "attachment-rejects-storage-address",
+    "schema": "AttachmentCreateRequest",
+    "valid": false,
+    "data": {
+      "requestId": "00000000-0000-4000-8000-0000000000a1",
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceConversationId": null,
+      "objectKey": "server/private"
+    }
+  },
+  {
+    "name": "attachment-ready",
+    "schema": "AttachmentDetail",
+    "valid": true,
+    "data": {
+      "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "sourceConversationId": null,
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "uploadedByUserId": "000000000000400080000000000000d1",
+      "createdAtMs": 12000,
+      "readyAtMs": 13000,
+      "state": "ready",
+      "expiresAtMs": null
+    }
+  },
+  {
+    "name": "attachment-uploading",
+    "schema": "AttachmentDetail",
+    "valid": true,
+    "data": {
+      "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "sourceConversationId": null,
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "uploadedByUserId": "000000000000400080000000000000d1",
+      "createdAtMs": 12000,
+      "readyAtMs": null,
+      "state": "uploading",
+      "expiresAtMs": 86412000
+    }
+  },
+  {
+    "name": "attachment-ready-requires-confirmation",
+    "schema": "AttachmentDetail",
+    "valid": false,
+    "data": {
+      "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "sourceConversationId": null,
+      "name": "账单日志.txt",
+      "contentType": "text/plain",
+      "sizeBytes": 70000,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "uploadedByUserId": "000000000000400080000000000000d1",
+      "createdAtMs": 12000,
+      "readyAtMs": null,
+      "state": "ready",
+      "expiresAtMs": null
+    }
+  },
+  {
+    "name": "attachment-list-usage",
+    "schema": "AttachmentListResponse",
+    "valid": true,
+    "data": {
+      "items": [
+        {
+          "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+          "projectId": "00000000-0000-4000-8000-0000000000a2",
+          "sourceConversationId": null,
+          "name": "账单日志.txt",
+          "contentType": "text/plain",
+          "sizeBytes": 70000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "uploadedByUserId": "000000000000400080000000000000d1",
+          "createdAtMs": 12000,
+          "readyAtMs": 13000
+        }
+      ],
+      "nextAfterId": null,
+      "usage": {
+        "usedBytes": 70000,
+        "reservedBytes": 0,
+        "quotaBytes": 1073741824
+      }
+    }
+  },
+  {
+    "name": "delivery-rejects-blank-summary",
+    "schema": "TaskDeliveryInput",
+    "valid": false,
+    "data": {
+      "summary": "  ",
+      "repositories": [],
+      "snapshotIds": [],
+      "attachmentIds": [],
+      "conversationReceipt": null
+    }
+  },
+  {
+    "name": "delivery-rejects-duplicate-attachment",
+    "schema": "TaskDeliveryInput",
+    "valid": false,
+    "data": {
+      "summary": "账单已核对，结果一致。",
+      "repositories": [],
+      "snapshotIds": [],
+      "attachmentIds": [
+        "00000000-0000-4000-8000-0000000000a1",
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "conversationReceipt": null
+    }
+  },
+  {
+    "name": "delivery-rejects-url-credentials",
+    "schema": "TaskDeliveryInput",
+    "valid": false,
+    "data": {
+      "summary": "账单已核对，结果一致。",
+      "repositories": [
+        {
+          "repositoryId": null,
+          "repositoryUrl": "https://user:secret@code.example.invalid/team/repo",
+          "branch": "main",
+          "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pullRequestUrl": "https://code.example.invalid/team/billing/pull/1"
+        }
+      ],
+      "snapshotIds": [],
+      "attachmentIds": [],
+      "conversationReceipt": null
+    }
+  },
+  {
+    "name": "delivery-selected-fixed-range",
+    "schema": "TaskDeliveryInput",
+    "valid": true,
+    "data": {
+      "summary": "账单已核对，结果一致。",
+      "repositories": [],
+      "snapshotIds": [
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "attachmentIds": [
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "conversationReceipt": {
+        "conversationId": "00000000-0000-4000-8000-0000000000a3",
+        "fromSequence": 2,
+        "throughSequence": 5
+      }
+    }
+  },
+  {
+    "name": "task-submission",
+    "schema": "TaskSubmission",
+    "valid": true,
+    "data": {
+      "submissionId": "00000000-0000-4000-8000-0000000000a3",
+      "taskId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "submissionNumber": 1,
+      "taskVersion": 3,
+      "submittedByUserId": "000000000000400080000000000000d1",
+      "submittedAtMs": 14000,
+      "delivery": {
+        "summary": "账单已核对，结果一致。",
+        "repositories": [],
+        "snapshotIds": [
+          "00000000-0000-4000-8000-0000000000a1"
+        ],
+        "attachmentIds": [
+          "00000000-0000-4000-8000-0000000000a1"
+        ],
+        "conversationReceipt": {
+          "conversationId": "00000000-0000-4000-8000-0000000000a3",
+          "fromSequence": 2,
+          "throughSequence": 5
+        }
+      },
+      "attachments": [
+        {
+          "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+          "projectId": "00000000-0000-4000-8000-0000000000a2",
+          "sourceConversationId": null,
+          "name": "账单日志.txt",
+          "contentType": "text/plain",
+          "sizeBytes": 70000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "uploadedByUserId": "000000000000400080000000000000d1",
+          "createdAtMs": 12000,
+          "readyAtMs": 13000
+        }
+      ]
+    }
+  },
+  {
+    "name": "task-submissions-page",
+    "schema": "TaskSubmissionListResponse",
+    "valid": true,
+    "data": {
+      "items": [
+        {
+          "submissionId": "00000000-0000-4000-8000-0000000000a3",
+          "taskId": "00000000-0000-4000-8000-0000000000a1",
+          "projectId": "00000000-0000-4000-8000-0000000000a2",
+          "submissionNumber": 1,
+          "taskVersion": 3,
+          "submittedByUserId": "000000000000400080000000000000d1",
+          "submittedAtMs": 14000,
+          "summary": "账单已核对，结果一致。"
+        }
+      ],
+      "nextAfterNumber": null
+    }
+  },
+  {
+    "name": "task-detail-with-submission",
+    "schema": "TaskDetail",
+    "valid": true,
+    "data": {
+      "task": {
+        "taskId": "00000000-0000-4000-8000-0000000000a1",
+        "projectId": "00000000-0000-4000-8000-0000000000a2",
+        "title": "核对账单",
+        "creatorId": "000000000000400080000000000000d1",
+        "assigneeId": "000000000000400080000000000000d1",
+        "status": "review",
+        "version": 3,
+        "conversationId": null,
+        "createdAtMs": 10000,
+        "updatedAtMs": 14000
+      },
+      "description": "核对账单",
+      "snapshotIds": [],
+      "knowledgeRefs": [],
+      "transitions": [
+        {
+          "kind": "transition",
+          "actorId": "000000000000400080000000000000d1",
+          "fromStatus": "doing",
+          "toStatus": "review",
+          "version": 3,
+          "note": "",
+          "commitSha": "",
+          "occurredAtMs": 14000,
+          "handoff": null,
+          "submissionId": "00000000-0000-4000-8000-0000000000a3"
+        }
+      ],
+      "latestSubmission": {
+        "submissionId": "00000000-0000-4000-8000-0000000000a3",
+        "taskId": "00000000-0000-4000-8000-0000000000a1",
+        "projectId": "00000000-0000-4000-8000-0000000000a2",
+        "submissionNumber": 1,
+        "taskVersion": 3,
+        "submittedByUserId": "000000000000400080000000000000d1",
+        "submittedAtMs": 14000,
+        "delivery": {
+          "summary": "账单已核对，结果一致。",
+          "repositories": [],
+          "snapshotIds": [
+            "00000000-0000-4000-8000-0000000000a1"
+          ],
+          "attachmentIds": [
+            "00000000-0000-4000-8000-0000000000a1"
+          ],
+          "conversationReceipt": {
+            "conversationId": "00000000-0000-4000-8000-0000000000a3",
+            "fromSequence": 2,
+            "throughSequence": 5
+          }
+        },
+        "attachments": [
+          {
+            "attachmentId": "00000000-0000-4000-8000-0000000000a1",
+            "projectId": "00000000-0000-4000-8000-0000000000a2",
+            "sourceConversationId": null,
+            "name": "账单日志.txt",
+            "contentType": "text/plain",
+            "sizeBytes": 70000,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "uploadedByUserId": "000000000000400080000000000000d1",
+            "createdAtMs": 12000,
+            "readyAtMs": 13000
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "task-historical-detail",
+    "schema": "TaskDetail",
+    "valid": true,
+    "data": {
+      "task": {
+        "taskId": "00000000-0000-4000-8000-0000000000a1",
+        "projectId": "00000000-0000-4000-8000-0000000000a2",
+        "title": "核对账单",
+        "creatorId": "000000000000400080000000000000d1",
+        "assigneeId": "000000000000400080000000000000d1",
+        "status": "review",
+        "version": 3,
+        "conversationId": null,
+        "createdAtMs": 10000,
+        "updatedAtMs": 14000
+      },
+      "description": "核对账单",
+      "snapshotIds": [],
+      "knowledgeRefs": [],
+      "transitions": [
+        {
+          "kind": "transition",
+          "actorId": "000000000000400080000000000000d1",
+          "fromStatus": "doing",
+          "toStatus": "review",
+          "version": 3,
+          "note": "",
+          "commitSha": "",
+          "occurredAtMs": 14000,
+          "handoff": null,
+          "submissionId": null
+        }
+      ],
+      "latestSubmission": null
+    }
+  },
+  {
+    "name": "attachment-NotificationEvent",
+    "schema": "NotificationEvent",
+    "valid": true,
+    "data": {
+      "id": 7,
+      "eventId": "00000000-0000-4000-8000-0000000000a1",
+      "type": "attachment.changed",
+      "objectId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "occurredAtMs": 13000
+    }
+  },
+  {
+    "name": "attachment-UserNotificationEvent",
+    "schema": "UserNotificationEvent",
+    "valid": true,
+    "data": {
+      "id": 7,
+      "eventId": "00000000-0000-4000-8000-0000000000a1",
+      "type": "attachment.changed",
+      "objectId": "00000000-0000-4000-8000-0000000000a1",
+      "projectId": "00000000-0000-4000-8000-0000000000a2",
+      "occurredAtMs": 13000,
+      "workspaceId": "00000000-0000-4000-8000-0000000000a3"
     }
   }
 ]

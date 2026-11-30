@@ -83,6 +83,7 @@ export type SessionPageController = {
   renderLocalRight?(context: { scope: ProjectNavigationScope; conversation: ProjectConversationSummary; slot: WorkbenchRightSlot }): ReactNode | null
   getCentralFiles?(context: { scope: ProjectNavigationScope; conversation: ProjectConversationSummary }): SessionCentralFilesState | undefined
   renderSessionHeader?(conversation: ProjectConversationSummary): ReactNode
+  renderAttachments?(conversation: ProjectConversationSummary): ReactNode
 }
 
 /** 根据实时控制器构造符合 HC-217 协议的会话页面提供者。 */
@@ -196,6 +197,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
           <LocalSessionPage
             scope={convScope}
             headerBar={controller.renderSessionHeader?.(conversation)}
+            attachmentsSlot={controller.renderAttachments?.(conversation)}
             visible={visible}
             conversation={conversation}
             directoryPath={controller.directories[conversation.conversationId] ?? null}
@@ -234,6 +236,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
 
       return (
         <RemoteSessionPage
+          attachmentsSlot={controller.renderAttachments?.(conversation)}
           scope={convScope}
           visible={visible}
           kind={kind}

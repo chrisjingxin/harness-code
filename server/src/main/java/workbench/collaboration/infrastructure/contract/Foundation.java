@@ -26,7 +26,7 @@ import java.util.UUID;
  * 本服务从不执行任何 DDL——库表结构唯一来源是 classpath:db/schema.sql，由运维手工建库。
  *
  * <p>【核心架构底线与校验规则 (Invariants)】
- * 1. 核对当前 30 张控制面表（身份、HC-211 组织与会话、HC-212 协作增量、HC-246 通知偏好与外部出站、HC-241 知识治理）：
+ * 1. 核对当前 33 张控制面表（身份、HC-211 组织与会话、HC-212 协作增量、HC-246 通知、HC-241 知识治理及 HC-247 附件交付）：
  *    - 完整集合见 REQUIRED_TABLES，与唯一 schema.sql 对齐；
  *    - 引擎必须为 InnoDB，字符集必须为 utf8mb4；
  *    - 每张业务表必须拥有物理自增主键 bigint unsigned id (PRI auto_increment)；
@@ -49,12 +49,13 @@ import java.util.UUID;
  */
 public final class Foundation {
 
-    /** 必须存在的 30 张控制面表 */
+    /** 必须存在的 33 张控制面表 */
     private static final List<String> REQUIRED_TABLES = List.of(
             "wb_user", "wb_user_org", "wb_org", "wb_workspace", "wb_workspace_member", "wb_workspace_request",
             "wb_repository", "wb_project", "wb_project_member", "wb_project_repository",
             "wb_conversation", "wb_conversation_repository", "wb_snapshot",
             "wb_task", "wb_task_transition", "wb_task_link", "wb_task_request",
+            "wb_project_attachment", "wb_task_submission", "wb_task_submission_attachment",
             "wb_knowledge_item", "wb_knowledge_version", "wb_notification_outbox",
             "wb_user_notification_pref", "wb_external_notification_delivery",
             "wb_knowledge_version_repository", "wb_knowledge_proposal", "wb_knowledge_proposal_event", "wb_knowledge_request",
@@ -78,7 +79,13 @@ public final class Foundation {
                     "from_sequence", "to_sequence", "message_count", "text", "sha256", "storage_uri",
                     "created_by_user_id", "created_at")),
             Map.entry("wb_task", List.of("task_id", "project_id", "assignee_id", "status", "version", "conversation_id")),
-            Map.entry("wb_task_transition", List.of("task_id", "version", "actor_id", "from_status", "to_status", "commit_sha", "from_assignee_id", "to_assignee_id", "previous_conversation_id")),
+            Map.entry("wb_task_transition", List.of("task_id", "version", "actor_id", "from_status", "to_status", "commit_sha", "from_assignee_id", "to_assignee_id", "previous_conversation_id", "submission_id")),
+            Map.entry("wb_project_attachment", List.of("attachment_id", "project_id", "uploader_id", "source_conversation_id",
+                    "display_name", "content_type", "size_bytes", "sha256", "object_key", "status", "request_id", "fingerprint",
+                    "created_at", "ready_at", "expires_at", "reclaimed_at")),
+            Map.entry("wb_task_submission", List.of("submission_id", "task_id", "project_id", "submission_number",
+                    "task_version", "submitted_by", "created_at", "delivery_json", "content_sha256")),
+            Map.entry("wb_task_submission_attachment", List.of("task_id", "submission_id", "attachment_id")),
             Map.entry("wb_task_link", List.of("task_id", "link_type", "version_id", "knowledge_id")),
             Map.entry("wb_task_request", List.of("project_id", "actor_id", "request_id", "fingerprint", "response")),
             Map.entry("wb_knowledge_item", List.of("workspace_id", "knowledge_id", "term_key", "current_version_id",

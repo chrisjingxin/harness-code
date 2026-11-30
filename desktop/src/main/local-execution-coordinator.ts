@@ -462,6 +462,9 @@ export function createLocalExecutionCoordinator(
   options?: LocalExecutionCoordinatorOptions,
 ) {
   const bindings = new Map<string, Binding>()
+  // 每个终态保存/入队Promise单独登记；选中旧轮时不等待会话后续新轮的shareTail。
+  const finalizedWrites = new Map<string, Promise<void>>()
+  const finalizedKey = (account: string, conversation: string, turn: string) => JSON.stringify([account, conversation, turn])
   const checkpoints = options?.checkpointsDir ? new CodeCheckpoints(options.checkpointsDir, options.origin ?? "") : null
   let tail: Promise<void> = Promise.resolve()
   let disposed = false
@@ -1590,6 +1593,12 @@ export function createLocalExecutionCoordinator(
                     completedAtMs,
                   })
                 }).catch(() => {})
+                const finalization = binding.shareTail
+                const finalizationKey = finalizedKey(login.accountId, activeScope.conversationId, turn.turnId)
+                finalizedWrites.set(finalizationKey, finalization)
+                void finalization.finally(() => {
+                  if (finalizedWrites.get(finalizationKey) === finalization) finalizedWrites.delete(finalizationKey)
+                })
               }
               settlePromptQueue(activeScope, binding, event.type === "completed" && event.shareable)
             }),
@@ -1758,6 +1767,28 @@ export function createLocalExecutionCoordinator(
         if (binding.queueArmed) return ok({ status: "rejected", reason: "待发队列正在发送，请加入队列。" })
         return sendBound(scope, binding, { requestId, text, referenceIds: ids, attachments, ...(images.length ? { images } : {}) }, prompt, authorized.value)
       })
+    },
+
+    /**
+     * 只等明确选中的成功终态轮完成保存/原账本入队；当前其他运行轮不构成等待条件。
+     * 老历史只核对本机成功事实，真实云端区间仍由ConversationUploads.confirmThrough判定。
+     */
+    async waitForFinalizedTurns(scope: LocalExecutionScope, turnIds: readonly string[]): Promise<CollaborationResult<null>> {
+      const login = identity.personalIdentity()
+      if (!login || login.accountId !== scope.accountId || login.offline || !isCurrent(login)) return forbidden()
+      if (!turnIds.length || turnIds.length > 20 || new Set(turnIds).size !== turnIds.length) return identityError("INVALID_REQUEST", "每次请选择最多20个连续成功轮。")
+      const key = localExecutionKey(scope)
+      const active = bindings.get(key)?.activeTurn
+      if (active && turnIds.includes(active.turnId)) return identityError("TASK_SYNC_PENDING", "所选轮次仍在运行，请选择已定稿材料。")
+      await Promise.all(turnIds.map(turn => finalizedWrites.get(finalizedKey(scope.accountId, scope.conversationId, turn))))
+      if (!isCurrent(login) || !options?.localConversations) return forbidden()
+      const detail = await options.localConversations.get(scope.accountId, scope.conversationId)
+      if (!isCurrent(login)) return forbidden()
+      if (!detail.ok) return detail
+      if (detail.value.record.workspaceId !== scope.workspaceId || detail.value.record.projectId !== scope.projectId
+        || detail.value.record.shareStatus !== "active") return identityError("TASK_SYNC_PENDING", "来源会话不再属于本次共享范围。")
+      if (turnIds.some(id => !detail.value.turns.some(turn => turn.turnId === id && turn.status === "completed"))) return identityError("TASK_SYNC_PENDING", "所选材料没有成功定稿记录，请选择已确认云端快照。")
+      return ok(null)
     },
 
     /** 该会话当前是否有进行中的轮次；供会话归档/删除的 busy 判定调用。 */

@@ -11,6 +11,7 @@ import type { CollaborationHost, InboxItem, UserSummary, WorkspaceRole, Workspac
 import type {
   AccountPersonal,
   CollaborationAppsHost,
+  AttachmentHost,
   DesktopHost,
   DesktopLocalExecutionHost,
   InboxHost,
@@ -54,6 +55,7 @@ import {
 } from "./features/inbox/index.js"
 import { directoryBasename, formatShortTime } from "./features/session/session-model.js"
 import { createCollaborationPageProviders } from "./features/collaboration/collaboration-pages.js"
+import { SharedAttachments } from "./features/collaboration/attachments/shared-attachments.js"
 import { useCollaborationMetadata } from "./features/collaboration/metadata.js"
 import { LiveProjectTasks, LiveTaskDetail, ProjectTaskPublication, useProjectTaskMetadata } from "./features/collaboration/tasks/live-project-tasks.js"
 import type { TasksContext } from "./features/collaboration/tasks/live-project-tasks.js"
@@ -78,6 +80,7 @@ type Hosts = {
   host: DesktopHost
   collaboration: CollaborationHost
   collaborationApps?: CollaborationAppsHost
+  attachments?: AttachmentHost
   projectUpdates?: ProjectUpdatesHost
   inbox?: InboxHost
   organization: OrganizationHost
@@ -167,7 +170,7 @@ export function DesktopWorkbench(hosts: Hosts) {
       await identity.signOut()
     },
   }
-  return <DesktopSession key={identityKey} {...hosts} identity={guardedIdentity} preferences={preferences}
+  return <DesktopSession key={identityKey} {...hosts} attachments={hosts.attachments ?? window.attachments} identity={guardedIdentity} preferences={preferences}
     persistence={persistence} personalError={personalError}
     queuedDeepLink={queuedDeepLink}
     onConsumeQueuedDeepLink={() => setQueuedDeepLink(null)}
@@ -685,6 +688,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
     organization: props.organization,
     collaboration: props.collaboration,
     collaborationApps: props.collaborationApps,
+    attachments: props.attachments,
     projectUpdates: props.projectUpdates,
     projectConversations: props.projectConversations,
     localConversations: props.localConversations,
@@ -954,6 +958,11 @@ function ConfirmedUserWorkbench(props: Hosts & {
         scope={uiScope}
         executionScope={personalSessions.selectedExecutionScope ?? undefined}
         headerBar={headerBar}
+        attachmentsSlot={props.attachments && !isOffline && selectedRecord.workspaceId && selectedRecord.projectId
+          ? <SharedAttachments key={JSON.stringify([user.id, selectedRecord.workspaceId, selectedRecord.projectId, selectedRecord.conversationId])}
+            host={props.attachments} scope={{ accountId: user.id, workspaceId: selectedRecord.workspaceId, projectId: selectedRecord.projectId }}
+            sourceConversationId={selectedRecord.conversationId} writable={selectedRecord.shareStatus === "active" && selectedRecord.archivedAtMs === undefined} />
+          : undefined}
         visible={personalChatActive}
         conversation={selectedSummary}
         directoryPath={selectedRecord.directoryPath}
@@ -1391,6 +1400,7 @@ function useTeamWorkspaceBridge(props: {
   organization: OrganizationHost
   collaboration: CollaborationHost
   collaborationApps?: CollaborationAppsHost
+  attachments?: AttachmentHost
   projectUpdates?: ProjectUpdatesHost
   projectConversations: ProjectConversationHost
   localConversations?: LocalConversationsHost
@@ -1615,6 +1625,8 @@ function useTeamWorkspaceBridge(props: {
   const chooseDirectory = () => props.host.chooseDirectory()
   const taskContext: TasksContext | undefined = props.collaborationApps && shell.scope ? {
     host: props.collaborationApps,
+    attachments: props.attachments,
+    canManageAttachments: currentProject?.role === "owner",
     scope: shell.scope,
     projectName: currentProject?.name ?? "当前项目",
     projectActive: canPublish,
@@ -1718,6 +1730,10 @@ function useTeamWorkspaceBridge(props: {
     } : {}),
     session: createSessionPageProvider({
       ...pageController,
+      renderAttachments: props.attachments && shell.scope ? conversation => <SharedAttachments
+        key={JSON.stringify([shell.scope, conversation.conversationId])} host={props.attachments!} scope={shell.scope!}
+        sourceConversationId={conversation.conversationId}
+        writable={canPublish && conversation.ownerUserId === props.user.id && conversation.shareStatus === "active"} /> : undefined,
       ...(props.onRenderSessionHeader
         ? { renderSessionHeader: conv => props.onRenderSessionHeader!(conv, currentProject?.name ?? null) }
         : {}),

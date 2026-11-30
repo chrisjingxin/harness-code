@@ -32,7 +32,7 @@ export interface TaskTransitionRequest {
   expectedVersion: number
   requestId: string
   note?: string
-  commitSha?: string
+  delivery?: TaskDeliveryInput
 }
 
 export interface TaskConversationRequest {
@@ -64,6 +64,7 @@ export interface TaskTransition {
   commitSha: string
   occurredAtMs: number
   handoff: { fromAssigneeId: string; toAssigneeId: string; previousConversationId: string | null } | null
+  submissionId: string | null
 }
 
 export interface TaskDetail {
@@ -72,12 +73,53 @@ export interface TaskDetail {
   snapshotIds: string[]
   knowledgeRefs: KnowledgeRef[]
   transitions: TaskTransition[]
+  latestSubmission: TaskSubmission | null
 }
 
 export interface TaskListResponse {
   tasks: TaskSummary[]
   nextAfterId: string | null
 }
+
+/** 共享附件只暴露展示资料，不能含服务器文件路径和对象地址。 */
+export type AttachmentContentType = "text/plain" | "text/markdown" | "text/csv" | "application/json" | "application/yaml" |
+  "image/png" | "image/jpeg" | "image/webp" | "application/pdf" | "application/zip" | "application/gzip"
+export interface AttachmentCreateRequest {
+  requestId: string; name: string; contentType: AttachmentContentType; sizeBytes: number; sha256: string
+  sourceConversationId: string | null
+}
+export interface AttachmentSummary {
+  attachmentId: string; projectId: string; sourceConversationId: string | null; name: string
+  contentType: AttachmentContentType; sizeBytes: number; sha256: string; uploadedByUserId: string
+  createdAtMs: number; readyAtMs: number
+}
+/** 上传预约没有ready时间；只有服务端完整确认后才可用于交付。 */
+export type AttachmentDetail = Omit<AttachmentSummary, "readyAtMs"> & (
+  { state: "uploading"; readyAtMs: null; expiresAtMs: number } |
+  { state: "ready"; readyAtMs: number; expiresAtMs: null }
+)
+export interface AttachmentListQuery { afterId?: string; limit?: number; sourceConversationId?: string }
+export interface AttachmentUsage { usedBytes: number; reservedBytes: number; quotaBytes: number }
+export interface AttachmentListResponse { items: AttachmentSummary[]; nextAfterId: string | null; usage: AttachmentUsage }
+/** 宿主可取消内容传输；进度只是字节进度，不能充当ready或Task提交凭据。 */
+export interface AttachmentTransferOptions { signal?: AbortSignal; onProgress?: (transferred: number, total: number) => void }
+export interface TaskDeliveryRepository {
+  repositoryId: string | null; repositoryUrl: string; branch: string | null; commitSha: string | null; pullRequestUrl: string | null
+}
+/** 明确选择的固定范围；不能拿整个会话的最新水位代替逐轮确认。 */
+export interface TaskConversationReceipt { conversationId: string; fromSequence: number; throughSequence: number }
+export interface TaskDeliveryInput {
+  summary: string; repositories: TaskDeliveryRepository[]; snapshotIds: string[]; attachmentIds: string[]
+  conversationReceipt: TaskConversationReceipt | null
+}
+export interface TaskSubmissionSummary {
+  submissionId: string; taskId: string; projectId: string; submissionNumber: number; taskVersion: number
+  submittedByUserId: string; submittedAtMs: number; summary: string
+}
+export interface TaskSubmission extends Omit<TaskSubmissionSummary, "summary"> {
+  delivery: TaskDeliveryInput; attachments: AttachmentSummary[]
+}
+export interface TaskSubmissionListResponse { items: TaskSubmissionSummary[]; nextAfterNumber: number | null }
 
 /** 团队知识编辑创建固定版本，条目版本号用于并发核对。 */
 /** 团队知识的结构化内容、固定发布版本、提议审核及保鲜契约；与同名 JSON Schema 对齐。 */
@@ -143,7 +185,7 @@ export interface NotificationEvent {
   id: number
   eventId: string
   type: "task.assigned" | "task.changed" | "conversation.brief_updated" | "snapshot.created" |
-    "knowledge.updated" | "project.member_changed" | "workspace.member_changed"
+    "knowledge.updated" | "project.member_changed" | "workspace.member_changed" | "attachment.changed"
   objectId: string
   projectId: string | null
   occurredAtMs: number

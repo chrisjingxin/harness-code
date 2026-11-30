@@ -56,4 +56,17 @@ public class ProjectTaskController {
                                        @PathVariable String taskId, @RequestBody String body) {
         return ApiResponses.json(200, tasks.link(CurrentSession.userId(), workspaceId, projectId, taskId, body));
     }
+
+    @GetMapping("/{taskId}/submissions")
+    public ResponseEntity<String> submissions(@PathVariable String workspaceId, @PathVariable String projectId,
+            @PathVariable String taskId, @RequestParam(defaultValue = "0") long afterNumber,
+            @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponses.json(200, tasks.listSubmissions(CurrentSession.userId(), workspaceId, projectId, taskId, afterNumber, limit));
+    }
+
+    @GetMapping("/{taskId}/submissions/{submissionId}")
+    public ResponseEntity<String> submission(@PathVariable String workspaceId, @PathVariable String projectId,
+            @PathVariable String taskId, @PathVariable String submissionId) {
+        return ApiResponses.json(200, tasks.readSubmission(CurrentSession.userId(), workspaceId, projectId, taskId, submissionId));
+    }
 }

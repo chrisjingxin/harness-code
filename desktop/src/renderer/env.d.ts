@@ -1,7 +1,7 @@
 import type { CollaborationHost } from "@workbench/collaboration-client/types"
 import type {
   KnowledgeDraftsHost, CollaborationAppsHost, DesktopHost, DesktopLocalExecutionHost, InboxHost, LocalConversationsHost, LocalDirectoryHost, OrganizationHost, PersonalHost,
-  ProjectConversationHost, ProjectUpdatesHost, WorkbenchContextHost,
+  ProjectConversationHost, ProjectUpdatesHost, WorkbenchContextHost, AttachmentHost,
 } from "../shared/index.js"
 
 declare module "*.jpg" {
@@ -14,6 +14,7 @@ declare global {
     workbench: DesktopHost
     collaboration: CollaborationHost
     collaborationApps: CollaborationAppsHost
+    attachments: AttachmentHost
     projectUpdates: ProjectUpdatesHost
     inbox?: InboxHost
     projectConversations: ProjectConversationHost

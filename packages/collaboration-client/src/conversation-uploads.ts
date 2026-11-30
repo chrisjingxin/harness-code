@@ -4,13 +4,14 @@
  *
  * 【协作边界】
  * - 零 Electron 依赖、零反向耦合桌面执行宿主；作用域由自有 `CollaborationConversationScope` 约束。
- * - 只保存待传数据，前端输入区与回复展示不等待上传网络结果。
+ * - 待传内容与真实逐轮确认区间分开保存；前端输入区与回复展示不等待上传网络结果。
  */
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type {
   CollaborationError, CollaborationResult, ConversationShareMode, ConversationSyncRequest, ConversationSyncResponse, SyncMessage,
+  TaskConversationReceipt,
 } from "./types/index.js"
 import {
   collaborationConversationKey,
@@ -65,6 +66,12 @@ type WaitingTurn = {
 type Pending = {
   scope: CollaborationConversationScope
   turns: WaitingTurn[]
+}
+
+/** 只保存真实成功回执的区间，不复制对话正文，不猜测旧轮次与云端消息的对应关系。 */
+type Confirmed = {
+  scope: CollaborationConversationScope
+  turns: Record<string, { firstSequence: number; throughSequence: number; contentSha256: string }>
 }
 
 export interface ConversationUploadPort {
@@ -141,6 +148,8 @@ export class ConversationUploads {
   #wakeRequested = false
   #timer?: ReturnType<typeof setTimeout>
   readonly #blocked = new Set<string>()
+  readonly #failures = new Map<string, string>()
+  readonly #waiters = new Set<() => void>()
 
   constructor(
     private readonly root: string,
@@ -153,9 +162,11 @@ export class ConversationUploads {
     this.#account?.controller.abort()
     this.#account = id ? { id, controller: new AbortController() } : null
     this.#blocked.clear()
+    this.#failures.clear()
     clearTimeout(this.#timer)
     this.#timer = undefined
     this.#wake()
+    this.#changed()
   }
 
   /** 只接收已完成的文本轮（含本轮已终态工具摘要）。summary_only 仅组装简报而不保存或发送对话正文。 */
@@ -220,6 +231,7 @@ export class ConversationUploads {
         const pending = await this.#read(path) ?? { scope, turns: [] }
         if (collaborationConversationKey(pending.scope) !== collaborationConversationKey(scope)) throw new Error("会话范围不一致")
         if (pending.turns.some(item => item.turnId === turnId)) return
+        if ((await this.#readConfirmed(scope)).turns[turnId]) return
         pending.turns.push({ turnId, shareMode, messages, briefText })
         await this.#write(path, pending)
       })
@@ -240,6 +252,102 @@ export class ConversationUploads {
   /** 关窗只等待已受理的落盘，已固定序号的批次可由下一次登录重发。 */
   flush(): Promise<void> { return this.#writing }
 
+  /**
+   * 只等待调用方明确选择且已保存/入队的成功轮；返回范围固定，新轮不会扩展或使其失效。
+   * 缺少历史凭据、只共享简报或选择不连续时返回可理解的错误；不以空队列/会话水位冒充回执。
+   * 调用方应先等待这些turnIds自身完成保存/入队，不能等待整个执行器或整个会话空闲。
+   */
+  async confirmThrough(scope: CollaborationConversationScope, turnIds: readonly string[], signal?: AbortSignal): Promise<CollaborationResult<TaskConversationReceipt>> {
+    const account = this.#account
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    const invalid = () => this.#confirmationError("请选择连续的已定稿轮次，或改选已确认的固定快照。", false)
+    if (!account || account.id !== scope.accountId || !turnIds.length || turnIds.length > 100
+      || ![scope.workspaceId, scope.projectId, scope.conversationId].every(id => uuid.test(id))
+      || new Set(turnIds).size !== turnIds.length || turnIds.some(id => !uuid.test(id))) return invalid()
+    const bounded = AbortSignal.any([account.controller.signal, AbortSignal.timeout(120_000), ...(signal ? [signal] : [])])
+    this.#wake()
+    try {
+      while (true) {
+        bounded.throwIfAborted()
+        // 先订阅再读文件，避免回执恰好在读取和等待之间落盘而丢掉唤醒。
+        const change = this.#nextChange(bounded)
+        try {
+          await this.#writing
+          const confirmed = await this.#readConfirmed(scope)
+          const ranges = turnIds.map(id => confirmed.turns[id])
+          if (ranges.every(range => range !== undefined)) {
+            ranges.sort((a, b) => a.firstSequence - b.firstSequence)
+            if (ranges.some((range, index) => index > 0 && ranges[index - 1]!.throughSequence + 1 !== range.firstSequence)) return invalid()
+            bounded.throwIfAborted()
+            return { ok: true, value: { conversationId: scope.conversationId,
+              fromSequence: ranges[0]!.firstSequence, throughSequence: ranges[ranges.length - 1]!.throughSequence } }
+          }
+          const pending = await this.#read(join(this.root, scope.accountId, scope.conversationId + ".json"))
+          if (pending && collaborationConversationKey(pending.scope) !== collaborationConversationKey(scope)) return invalid()
+          for (const id of turnIds) {
+            if (confirmed.turns[id]) continue
+            const waiting = pending?.turns.find(turn => turn.turnId === id)
+            if (!waiting || !waiting.messages.length) return this.#confirmationError("所选轮次没有逐轮正文确认凭据，请选择云端固定快照或明确补齐所选材料。", false)
+            if (this.#blocked.has(id)) return this.#confirmationError(this.#failures.get(id) ?? "所选材料同步失败，请处理后重试。", false)
+          }
+          await change.promise
+        } finally { change.dispose() }
+      }
+    } catch {
+      return this.#confirmationError(bounded.aborted ? "所选材料确认已取消或超时，可重新准备；任务尚未提交。" : "无法读取所选材料的确认凭据，请稍后重试。", true)
+    }
+  }
+
+  #confirmationError(message: string, retryable: boolean): CollaborationResult<never> {
+    return { ok: false, error: { code: "TASK_SYNC_PENDING", requestId: randomUUID(), retryable, message } }
+  }
+
+  #changed(): void { for (const wake of [...this.#waiters]) wake() }
+
+  #nextChange(signal: AbortSignal): { promise: Promise<void>; dispose(): void } {
+    let wake!: () => void
+    const promise = new Promise<void>(resolve => { wake = resolve })
+    this.#waiters.add(wake)
+    signal.addEventListener("abort", wake, { once: true })
+    if (signal.aborted) wake()
+    return { promise, dispose: () => { this.#waiters.delete(wake); signal.removeEventListener("abort", wake) } }
+  }
+
+  #confirmedPath(scope: CollaborationConversationScope): string {
+    return join(this.root, scope.accountId, "confirmed", scope.conversationId + ".json")
+  }
+
+  async #readConfirmed(scope: CollaborationConversationScope): Promise<Confirmed> {
+    let confirmed: Confirmed
+    try { confirmed = JSON.parse(await readFile(this.#confirmedPath(scope), "utf8")) as Confirmed }
+    catch (error) { if (missing(error)) return { scope, turns: {} }; throw error }
+    if (collaborationConversationKey(confirmed.scope) !== collaborationConversationKey(scope)
+      || !confirmed.turns || typeof confirmed.turns !== "object") throw new Error("确认凭据范围不一致")
+    for (const range of Object.values(confirmed.turns)) {
+      if (!Number.isSafeInteger(range.firstSequence) || !Number.isSafeInteger(range.throughSequence)
+        || range.firstSequence < 1 || range.throughSequence < range.firstSequence
+        || !/^[0-9a-f]{64}$/.test(range.contentSha256)) throw new Error("确认区间无效")
+    }
+    return confirmed
+  }
+
+  async #rememberConfirmation(scope: CollaborationConversationScope, turnId: string, firstSequence: number, throughSequence: number, contentSha256: string): Promise<void> {
+    await this.#mutate(async () => {
+      const confirmed = await this.#readConfirmed(scope)
+      const existing = confirmed.turns[turnId]
+      if (existing && (existing.firstSequence !== firstSequence || existing.throughSequence !== throughSequence
+        || existing.contentSha256 !== contentSha256)) throw new Error("轮次确认区间冲突")
+      confirmed.turns[turnId] = { firstSequence, throughSequence, contentSha256 }
+      const path = this.#confirmedPath(scope)
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      const temp = path + "." + randomUUID()
+      try {
+        await writeFile(temp, JSON.stringify(confirmed), { flag: "wx", mode: 0o600, flush: true })
+        await rename(temp, path)
+      } finally { await rm(temp, { force: true }).catch(() => {}) }
+    })
+  }
+
   #report(
     scope: CollaborationConversationScope,
     turnId: string,
@@ -248,6 +356,9 @@ export class ConversationUploads {
     syncedSequence?: number,
     sharingStopped?: boolean,
   ): void {
+    if (failure) this.#failures.set(turnId, failure)
+    else this.#failures.delete(turnId)
+    this.#changed()
     this.notify({
       scope,
       turnId,
@@ -262,7 +373,7 @@ export class ConversationUploads {
 
   #mutate<T>(change: () => Promise<T>): Promise<T> {
     const pending = this.#writing.then(change)
-    this.#writing = pending.then(() => {}, () => {})
+    this.#writing = pending.then(() => { this.#changed() }, () => { this.#changed() })
     return pending
   }
 
@@ -370,6 +481,9 @@ export class ConversationUploads {
     if (receipt.syncedSequence !== finalSequence) throw new UploadFailure("服务端未确认本轮的完整同步水位。", false)
     signal.throwIfAborted()
 
+    // 必须先持久保存真实逐轮回执，再移除待传项；崩溃后最多重放原批，不会丢失确认依据。
+    await this.#rememberConfirmation(scope, turn.turnId, firstSequence, finalSequence,
+      createHash("sha256").update(JSON.stringify(turn.messages)).digest("hex"))
     await this.#editHead(path, turn.turnId, pending => { pending.turns.shift() })
     if (!signal.aborted) this.#report(scope, turn.turnId, undefined, firstSequence, finalSequence)
   }

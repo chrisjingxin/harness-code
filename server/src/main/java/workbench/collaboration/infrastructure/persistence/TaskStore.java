@@ -6,6 +6,9 @@ import org.springframework.stereotype.Repository;
 import workbench.collaboration.application.port.TaskInboxRepository;
 import workbench.collaboration.domain.task.TaskStatus;
 import workbench.collaboration.interfaces.dto.TaskDtos;
+import workbench.collaboration.infrastructure.contract.Digests;
+import workbench.collaboration.interfaces.ApiProblem;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.time.LocalDateTime;
@@ -40,6 +43,7 @@ public class TaskStore implements TaskInboxRepository {
             row.getInt("task_status"),
             Times.ms(row.getObject("updated_at", LocalDateTime.class)));
     private final JdbcTemplate jdbc;
+    private final JsonMapper mapper = JsonMapper.builder().build();
 
     public TaskStore(DataSource dataSource) {
         this.jdbc = new JdbcTemplate(dataSource);
@@ -114,12 +118,12 @@ public class TaskStore implements TaskInboxRepository {
     public void append(String taskId, TaskTransition change) {
         jdbc.update("""
                 INSERT INTO wb_task_transition (task_id, version, kind, actor_id, from_status, to_status,
-                                               note, commit_sha, created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                                               note, commit_sha, created_at, submission_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
                 """, taskId, change.version(), change.kind(), change.actorId(),
                 change.fromStatus() == null ? 0 : TaskStatus.parse(change.fromStatus()).code,
                 TaskStatus.parse(change.toStatus()).code, change.note(), change.commitSha(),
-                Times.ofMs(change.occurredAtMs()));
+                Times.ofMs(change.occurredAtMs()), change.submissionId() == null ? "" : change.submissionId());
     }
 
     public TaskDetail detail(StoredTask task) {
@@ -138,8 +142,64 @@ public class TaskStore implements TaskInboxRepository {
                 TaskStatus.fromCode(row.getInt("to_status")).wire, row.getLong("version"),
                 row.getString("note"), row.getString("commit_sha"),
                 Times.ms(row.getObject("created_at", LocalDateTime.class)),
-                "reassigned".equals(row.getString("kind")) ? new TaskHandoff(row.getString("from_assignee_id"),row.getString("to_assignee_id"),emptyToNull(row.getString("previous_conversation_id"))) : null), id);
-        return new TaskDetail(task.summary(), task.description(), snapshots, knowledge, transitions);
+                "reassigned".equals(row.getString("kind")) ? new TaskHandoff(row.getString("from_assignee_id"),row.getString("to_assignee_id"),emptyToNull(row.getString("previous_conversation_id"))) : null,
+                emptyToNull(row.getString("submission_id"))), id);
+        return new TaskDetail(task.summary(), task.description(), snapshots, knowledge, transitions,
+                latestSubmission(task.summary().projectId(), id).orElse(null));
+    }
+
+    /** 固定线上交付整份保存，列上的唯一键保护同一Task版本只产生一次交付。 */
+    public void insertSubmission(TaskSubmission submission, String encoded) {
+        jdbc.update("""
+                INSERT INTO wb_task_submission (submission_id,task_id,project_id,submission_number,task_version,
+                  submitted_by,created_at,delivery_json,content_sha256) VALUES (?,?,?,?,?,?,?,?,?)
+                """, submission.submissionId(), submission.taskId(), submission.projectId(), submission.submissionNumber(),
+                submission.taskVersion(), submission.submittedByUserId(), Times.ofMs(submission.submittedAtMs()),
+                encoded, Digests.sha256Hex(encoded));
+        for (String attachmentId : submission.delivery().attachmentIds()) {
+            jdbc.update("INSERT INTO wb_task_submission_attachment (task_id,submission_id,attachment_id) VALUES (?,?,?)",
+                    submission.taskId(), submission.submissionId(), attachmentId);
+        }
+    }
+
+    public long nextSubmissionNumber(String project, String taskId) {
+        return jdbc.queryForObject("SELECT COALESCE(MAX(submission_number),0)+1 FROM wb_task_submission WHERE project_id=? AND task_id=?",
+                Long.class, project, taskId);
+    }
+
+    public Optional<TaskSubmission> latestSubmission(String project, String taskId) {
+        return jdbc.query("SELECT * FROM wb_task_submission WHERE project_id=? AND task_id=? ORDER BY submission_number DESC LIMIT 1",
+                this::submissionRow, project, taskId).stream().findFirst();
+    }
+
+    public Optional<TaskSubmission> submission(String project, String taskId, String submissionId) {
+        return jdbc.query("SELECT * FROM wb_task_submission WHERE project_id=? AND task_id=? AND submission_id=?",
+                this::submissionRow, project, taskId, submissionId).stream().findFirst();
+    }
+
+    public List<TaskSubmissionSummary> submissions(String project, String taskId, long afterNumber, int limit) {
+        return jdbc.query("SELECT * FROM wb_task_submission WHERE project_id=? AND task_id=? AND submission_number>? ORDER BY submission_number LIMIT ?",
+                this::submissionRow, project, taskId, afterNumber, limit).stream().map(s -> new TaskSubmissionSummary(
+                s.submissionId(), s.taskId(), s.projectId(), s.submissionNumber(), s.taskVersion(),
+                s.submittedByUserId(), s.submittedAtMs(), s.delivery().summary())).toList();
+    }
+
+    private TaskSubmission submissionRow(java.sql.ResultSet row, int index) throws java.sql.SQLException {
+        String json = row.getString("delivery_json");
+        if (!Digests.sha256Hex(json).equals(row.getString("content_sha256"))) throw new ApiProblem(503, "SERVICE_UNAVAILABLE");
+        TaskSubmission submission;
+        try { submission = mapper.readValue(json, TaskSubmission.class); }
+        catch (RuntimeException invalid) { throw new ApiProblem(503, "SERVICE_UNAVAILABLE"); }
+        if (!submission.submissionId().equals(row.getString("submission_id")) || !submission.taskId().equals(row.getString("task_id"))
+                || !submission.projectId().equals(row.getString("project_id")) || submission.taskVersion() != row.getLong("task_version")
+                || submission.submissionNumber() != row.getLong("submission_number")) throw new ApiProblem(503, "SERVICE_UNAVAILABLE");
+        return submission;
+    }
+
+    /** 预检只读已完成回执，不在文件完整性检查前提交占位回执。最终claim仍与业务同事务。 */
+    public Optional<Receipt> receipt(String project, String actor, String requestId) {
+        return jdbc.query("SELECT fingerprint,response FROM wb_task_request WHERE project_id=? AND actor_id=? AND request_id=?",
+                (r, i) -> new Receipt(r.getString(1), r.getString(2)), project, actor, requestId).stream().findFirst();
     }
 
     public Receipt claim(String projectId, String userId, String requestId, String fingerprint) {

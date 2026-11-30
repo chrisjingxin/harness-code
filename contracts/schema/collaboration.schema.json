@@ -112,9 +112,8 @@
           "minLength": 0,
           "maxLength": 1024
         },
-        "commitSha": {
-          "type": "string",
-          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+        "delivery": {
+          "$ref": "#/$defs/TaskDeliveryInput"
         }
       },
       "required": [
@@ -122,7 +121,60 @@
         "expectedVersion",
         "requestId"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "targetStatus": {
+                "const": "review"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "delivery"
+            ],
+            "properties": {
+              "delivery": {
+                "$ref": "#/$defs/TaskDeliveryInput"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "delivery"
+              ],
+              "properties": {
+                "delivery": {}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "targetStatus": {
+                "const": "todo"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "note"
+            ],
+            "properties": {
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      ]
     },
     "TaskConversationRequest": {
       "type": "object",
@@ -287,6 +339,16 @@
               "type": "null"
             }
           ]
+        },
+        "submissionId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -298,7 +360,8 @@
         "note",
         "commitSha",
         "occurredAtMs",
-        "handoff"
+        "handoff",
+        "submissionId"
       ],
       "additionalProperties": false
     },
@@ -330,6 +393,16 @@
           "items": {
             "$ref": "#/$defs/TaskTransition"
           }
+        },
+        "latestSubmission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSubmission"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -337,7 +410,8 @@
         "description",
         "snapshotIds",
         "knowledgeRefs",
-        "transitions"
+        "transitions",
+        "latestSubmission"
       ],
       "additionalProperties": false
     },
@@ -846,7 +920,8 @@
             "snapshot.created",
             "knowledge.updated",
             "project.member_changed",
-            "workspace.member_changed"
+            "workspace.member_changed",
+            "attachment.changed"
           ]
         },
         "objectId": {
@@ -1172,7 +1247,8 @@
             "snapshot.created",
             "knowledge.updated",
             "project.member_changed",
-            "workspace.member_changed"
+            "workspace.member_changed",
+            "attachment.changed"
           ]
         },
         "objectId": {
@@ -2326,6 +2402,631 @@
           "maximum": 100
         }
       },
+      "additionalProperties": false
+    },
+    "AttachmentContentType": {
+      "type": "string",
+      "enum": [
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "application/json",
+        "application/yaml",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "application/pdf",
+        "application/zip",
+        "application/gzip"
+      ],
+      "description": "服务端按真实格式规范化的允许附件类型；压缩包只存储下载，不自动解包。"
+    },
+    "AttachmentCreateRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          }
+        },
+        "contentType": {
+          "$ref": "#/$defs/AttachmentContentType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sourceConversationId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "name",
+        "contentType",
+        "sizeBytes",
+        "sha256",
+        "sourceConversationId"
+      ],
+      "additionalProperties": false
+    },
+    "AttachmentSummary": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "sourceConversationId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          }
+        },
+        "contentType": {
+          "$ref": "#/$defs/AttachmentContentType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uploadedByUserId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "readyAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "attachmentId",
+        "projectId",
+        "sourceConversationId",
+        "name",
+        "contentType",
+        "sizeBytes",
+        "sha256",
+        "uploadedByUserId",
+        "createdAtMs",
+        "readyAtMs"
+      ],
+      "additionalProperties": false,
+      "description": "已确认、可读取的不可变附件元数据；不包含对象地址或本机路径。"
+    },
+    "AttachmentDetail": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "sourceConversationId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          }
+        },
+        "contentType": {
+          "$ref": "#/$defs/AttachmentContentType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uploadedByUserId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "readyAtMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "uploading",
+            "ready"
+          ]
+        },
+        "expiresAtMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "attachmentId",
+        "projectId",
+        "sourceConversationId",
+        "name",
+        "contentType",
+        "sizeBytes",
+        "sha256",
+        "uploadedByUserId",
+        "createdAtMs",
+        "readyAtMs",
+        "state",
+        "expiresAtMs"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "ready"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "readyAtMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "expiresAtMs": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "readyAtMs": {
+                "type": "null"
+              },
+              "expiresAtMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AttachmentListQuery": {
+      "type": "object",
+      "properties": {
+        "afterId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "sourceConversationId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "AttachmentUsage": {
+      "type": "object",
+      "properties": {
+        "usedBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1073741824
+        },
+        "reservedBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1073741824
+        },
+        "quotaBytes": {
+          "const": 1073741824
+        }
+      },
+      "required": [
+        "usedBytes",
+        "reservedBytes",
+        "quotaBytes"
+      ],
+      "additionalProperties": false
+    },
+    "AttachmentListResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentSummary"
+          },
+          "maxItems": 100
+        },
+        "nextAfterId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usage": {
+          "$ref": "#/$defs/AttachmentUsage"
+        }
+      },
+      "required": [
+        "items",
+        "nextAfterId",
+        "usage"
+      ],
+      "additionalProperties": false
+    },
+    "TaskDeliveryRepository": {
+      "type": "object",
+      "properties": {
+        "repositoryId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositoryUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "format": "uri",
+          "pattern": "^https?://[^\\s/?#@]+(?:[/?#][^\\s]*)?$"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commitSha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pullRequestUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "format": "uri",
+              "pattern": "^https?://[^\\s/?#@]+(?:[/?#][^\\s]*)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "repositoryId",
+        "repositoryUrl",
+        "branch",
+        "commitSha",
+        "pullRequestUrl"
+      ],
+      "additionalProperties": false
+    },
+    "TaskConversationReceipt": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "fromSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "throughSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "conversationId",
+        "fromSequence",
+        "throughSequence"
+      ],
+      "additionalProperties": false,
+      "description": "仅对应本人明确选择的已确认范围，须有同来源同起止的固定快照；范围先后和云端水位由服务端核验。"
+    },
+    "TaskDeliveryInput": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S"
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskDeliveryRepository"
+          },
+          "maxItems": 10,
+          "uniqueItems": true
+        },
+        "snapshotIds": {
+          "type": "array",
+          "items": {
+            "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+          },
+          "maxItems": 10,
+          "uniqueItems": true
+        },
+        "attachmentIds": {
+          "type": "array",
+          "items": {
+            "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+          },
+          "maxItems": 10,
+          "uniqueItems": true
+        },
+        "conversationReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskConversationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "summary",
+        "repositories",
+        "snapshotIds",
+        "attachmentIds",
+        "conversationReceipt"
+      ],
+      "additionalProperties": false,
+      "description": "摘要UTF-8最多8KiB、整体固定内容最多32KiB，由业务入口核验；Task关联会话不强制选材。"
+    },
+    "TaskSubmissionSummary": {
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "taskId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "submissionNumber": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "taskVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "submittedByUserId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "submittedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "submissionId",
+        "taskId",
+        "projectId",
+        "submissionNumber",
+        "taskVersion",
+        "submittedByUserId",
+        "submittedAtMs",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "TaskSubmission": {
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "taskId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "submissionNumber": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "taskVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "submittedByUserId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "submittedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "delivery": {
+          "$ref": "#/$defs/TaskDeliveryInput"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentSummary"
+          },
+          "maxItems": 10
+        }
+      },
+      "required": [
+        "submissionId",
+        "taskId",
+        "projectId",
+        "submissionNumber",
+        "taskVersion",
+        "submittedByUserId",
+        "submittedAtMs",
+        "delivery",
+        "attachments"
+      ],
+      "additionalProperties": false
+    },
+    "TaskSubmissionListResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskSubmissionSummary"
+          },
+          "maxItems": 100
+        },
+        "nextAfterNumber": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextAfterNumber"
+      ],
       "additionalProperties": false
     }
   }

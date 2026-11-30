@@ -58,6 +58,9 @@ export interface CollaborationAppsHost {
   readSnapshot(workspaceId: string, projectId: string, snapshotId: string): Promise<CollaborationResult<SnapshotResponse>>
   listTasks(workspaceId: string, projectId: string, afterId: string | null): Promise<CollaborationResult<TaskListResponse>>
   readTask(workspaceId: string, projectId: string, taskId: string): Promise<CollaborationResult<TaskDetail>>
+  listTaskSubmissions(workspaceId: string, projectId: string, taskId: string, afterNumber: number | null): Promise<CollaborationResult<K.TaskSubmissionListResponse>>
+  readTaskSubmission(workspaceId: string, projectId: string, taskId: string, submissionId: string): Promise<CollaborationResult<K.TaskSubmission>>
+  prepareTaskDelivery(workspaceId: string, projectId: string, taskId: string, selection: TaskDeliverySelection): Promise<CollaborationResult<TaskDeliveryPreparation>>
   createTask(workspaceId: string, projectId: string, request: TaskCreateRequest): Promise<CollaborationResult<TaskDetail>>
   editTask(workspaceId: string, projectId: string, taskId: string, request: TaskPatchRequest): Promise<CollaborationResult<TaskDetail>>
   transitionTask(workspaceId: string, projectId: string, taskId: string, request: TaskTransitionRequest): Promise<CollaborationResult<TaskDetail>>
@@ -81,6 +84,16 @@ export interface CollaborationAppsHost {
   listKnowledgeReviews(workspaceId: string, afterId: string | null): Promise<CollaborationResult<K.KnowledgeListResponse>>
   readKnowledgeReview(workspaceId: string, knowledgeId: string, afterId: string | null): Promise<CollaborationResult<K.KnowledgeReviewDetail>>
   confirmKnowledgeReview(workspaceId: string, knowledgeId: string, request: K.KnowledgeReviewRequest): Promise<CollaborationResult<K.KnowledgeReviewDetail>>
+}
+
+/** 用户明确选择本次交付正文；默认none，不从Task来源或当前会话自动选取。 */
+export type TaskDeliverySelection = { kind: "none" }
+  | { kind: "snapshots"; snapshotIds: readonly string[] }
+  | { kind: "cloud_range"; conversationId: string; fromSequence: number; throughSequence: number }
+  | { kind: "completed_turns"; conversationId: string; turnIds: readonly string[] }
+/** 主进程已核对任务版本和固定材料的结果；后续新轮不改变该范围。 */
+export type TaskDeliveryPreparation = {
+  expectedVersion: number; snapshotIds: string[]; conversationReceipt: K.TaskConversationReceipt | null
 }
 
 export type ProjectUpdatesStatus = "connecting" | "connected" | "retrying" | "unavailable"

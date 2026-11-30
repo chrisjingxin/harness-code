@@ -328,5 +328,145 @@
       "expectedVersion": 1,
       "requestId": "66666666-6666-4666-8666-666666666666"
     }
+  },
+  {
+    "name": "valid-error-attachment_too_large",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB0006",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_TOO_LARGE",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_type_unsupported",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB0007",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_TYPE_UNSUPPORTED",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_content_mismatch",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB0008",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_CONTENT_MISMATCH",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_upload_expired",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3030",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_UPLOAD_EXPIRED",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_not_ready",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3031",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_NOT_READY",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_referenced",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3032",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_REFERENCED",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_quota_exceeded",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3033",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_QUOTA_EXCEEDED",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-task_delivery_required",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3034",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "TASK_DELIVERY_REQUIRED",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-task_sync_pending",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB3035",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "TASK_SYNC_PENDING",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "valid-error-attachment_storage_unavailable",
+    "schema": "ErrorEnvelope",
+    "valid": true,
+    "data": {
+      "returnCode": "CLB5004",
+      "errorMsg": "附件或交付操作未完成",
+      "body": {
+        "code": "ATTACHMENT_STORAGE_UNAVAILABLE",
+        "requestId": "00000000-0000-4000-8000-0000000000a1",
+        "retryable": true
+      }
+    }
   }
 ]
