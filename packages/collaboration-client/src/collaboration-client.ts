@@ -25,6 +25,8 @@ import type {
   NotificationPreferences, NotificationPreferencesUpdateRequest,
 } from "./types/index.js"
 import type * as K from "./types/collaboration.js"
+import type { GlobalSearchRequest, GlobalSearchResponse } from "./types/search.js"
+import { projectSharedMessage } from "./shared-message-projection.js"
 import { InvalidProjectNotification, readProjectNotifications } from "./project-notification-stream.js"
 import { isNotificationCursor } from "./project-notification-cursor.js"
 
@@ -709,10 +711,13 @@ export class CollaborationClient {
     if (!this.#validator("Id")(workspaceId) || !this.#validator("Id")(projectId) || !this.#validator("Id")(conversationId)) {
       return Promise.resolve(this.#error("INVALID_REQUEST"))
     }
+    let projected: ConversationSyncRequest
+    try { projected = { ...request, messages: request.messages.map(projectSharedMessage) } }
+    catch { return Promise.resolve(this.#error("INVALID_REQUEST")) }
     return this.#write(
       `/api/v1/workspaces/${workspaceId}/projects/${projectId}/conversations/${conversationId}/sync`,
       "organization#ConversationSyncResponse",
-      { body: request, inputSchema: "organization#ConversationSyncRequest", signal },
+      { body: projected, inputSchema: "organization#ConversationSyncRequest", signal },
     )
   }
 
@@ -776,6 +781,15 @@ export class CollaborationClient {
   }
 
   /** 全局待办收件箱聚合查询：跨 Workspace / 跨 Project 返回当前用户待拍板、我发起及最近 30 天已处理条目。 */
+  /** 明确输入关键词后读取有限片段；复用当前 Cookie/CSRF 和统一 JSON 契约校验。 */
+  search(input: GlobalSearchRequest, signal?: AbortSignal): Promise<CollaborationResult<GlobalSearchResponse>> {
+    const query = input.query.trim().normalize("NFKC").toLowerCase()
+    if (!query || [...query].length > 128 || new Set(query.split(/\s+/u)).size > 8) return Promise.resolve(this.#error("INVALID_REQUEST"))
+    return this.#write("/api/v1/me/search", "collaboration#GlobalSearchResponse", {
+      body: input, inputSchema: "collaboration#GlobalSearchRequest", signal,
+    })
+  }
+
   async getInbox(query: InboxQuery = {}): Promise<CollaborationResult<InboxResponse>> {
     const params: Record<string, string> = {}
     if (query.bucket !== undefined) {

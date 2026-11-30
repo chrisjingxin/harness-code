@@ -15,3 +15,5 @@ export type * from "./workbench-context-host.js"
 
 export type * from "./knowledge-drafts-host.js"
 export * from "./attachments-host.js"
+
+export * from "./search-host.js"

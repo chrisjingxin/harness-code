@@ -39,6 +39,7 @@ import type {
   SessionExecutionScope,
   SessionIntegrationApi,
   SessionSyncState,
+  SessionSearchReveal,
 } from "./contracts.js"
 import { SessionRightDock } from "./session-center.js"
 import type { SessionCentralFilesState } from "./session-center.js"
@@ -268,6 +269,8 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
   draftsRef.current = draftsByScope
 
   const [recordsByKey, setRecordsByKey] = useState<Readonly<Record<string, ConversationRecordState>>>({})
+  const [searchReveals, setSearchReveals] = useState<Readonly<Record<string, SessionSearchReveal>>>({})
+  const searchRevealsRef = useRef(searchReveals); searchRevealsRef.current = searchReveals
   const recordsRef = useRef(recordsByKey)
   recordsRef.current = recordsByKey
   const [localDetailsById, setLocalDetailsById] = useState<Readonly<Record<string, LocalConversationDetail>>>({})
@@ -538,7 +541,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     }
   }, [persistence])
 
-  const syncConversation = useCallback(async (conversationId: string) => {
+  const syncConversation = useCallback(async (conversationId: string, throughSequence?: number) => {
     if (!scope || !currentScopeKey) return
     const targetScope = scope
     const targetKey = currentScopeKey
@@ -586,7 +589,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
           targetScope.projectId,
           conversationId,
           cursor,
-          HISTORY_PAGE_LIMIT,
+          throughSequence === undefined ? HISTORY_PAGE_LIMIT : Math.max(1, Math.min(HISTORY_PAGE_LIMIT, throughSequence - cursor)),
         )
         if (!stillActive(targetKey)) return
         if (!res.ok) {
@@ -623,6 +626,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
         const fetchedThrough = res.value.messages.at(-1)?.sequence ?? currentSequence
         reportedWatermark = Math.max(reportedWatermark, res.value.syncedSequence)
         pageCount += 1
+        if (throughSequence !== undefined && fetchedThrough >= throughSequence) { currentSequence = fetchedThrough; break }
 
         if (
           res.value.messages.length === HISTORY_PAGE_LIMIT
@@ -670,6 +674,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
         ...prev,
         syncState: nextSyncState,
       }), true)
+      return nextSyncState
     } finally {
       syncInFlightRef.current.delete(recKey)
     }
@@ -1159,7 +1164,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
   }, [localConversations, activeConversations, loadLocalDetail])
 
   useEffect(() => {
-    if (!selectedConv || !selectedIsLocal || !selectedRecord?.loaded) return
+    if (!selectedConv || !selectedIsLocal || !selectedRecord?.loaded || searchRevealsRef.current[makeRecordKey(currentScopeKey, selectedConv.conversationId)]) return
     if (selectedConv.syncedSequence <= selectedRecord.syncState.localSyncedSequence) return
     if (selectedRecord.syncState.syncing || selectedRecord.syncState.syncError) return
     void syncConversation(selectedConv.conversationId)
@@ -1229,11 +1234,66 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     openExternal: href => host.openExternal(href),
   }), [host])
 
+  const putSearchReveal = useCallback((key: string, value: SessionSearchReveal) => {
+    searchRevealsRef.current = { ...searchRevealsRef.current, [key]: value }
+    setSearchReveals(searchRevealsRef.current)
+  }, [])
+  const revealSearchHit = useCallback<SessionIntegrationApi["revealSearchHit"]>(async (targetScope, locator, target) => {
+    const targetKey = makeScopeKey(targetScope), key = makeRecordKey(targetKey, locator.conversationId)
+    if (!stillActive(targetKey)) return { status: "unavailable", message: "当前项目已变化。" }
+    const detail = await projectConversations.getConversation(targetScope.workspaceId, targetScope.projectId, locator.conversationId)
+    if (!stillActive(targetKey) || !detail.ok) return { status: "unavailable", message: detail.ok ? "项目已变化。" : detail.error.message }
+    const conversation = detail.value.conversation
+    if (locator.sequence !== null && (conversation.shareMode !== "full" || locator.sequence > conversation.syncedSequence))
+      return { status: "unavailable", message: "所选正文已不可读取。" }
+    const list = listsRef.current[targetKey]?.conversations ?? []
+    const next = { status: "ready" as const, error: "", conversations: [...list.filter(item => item.conversationId !== conversation.conversationId), conversation] }
+    listsRef.current = { ...listsRef.current, [targetKey]: next }; setListsByScope(listsRef.current)
+    const record = await ensureRecordLoaded(targetScope, targetKey, locator.conversationId)
+    if (!record || !stillActive(targetKey)) return { status: "unavailable", message: "无法读取本机已存缓存。" }
+    const needsSync = locator.sequence !== null && !record.syncState.messages.some(message => message.sequence === locator.sequence)
+    putSearchReveal(key, { locator, target, needsSync, message: needsSync ? "此消息尚未保留在本机，请明确同步并定位。" : "" })
+    return { status: needsSync ? "needs_sync" : "located" }
+  }, [projectConversations, ensureRecordLoaded, putSearchReveal])
+  const syncAndRevealSearchHit = useCallback<SessionIntegrationApi["syncAndRevealSearchHit"]>(async (targetScope, locator) => {
+    const targetKey = makeScopeKey(targetScope), key = makeRecordKey(targetKey, locator.conversationId)
+    const original = searchRevealsRef.current[key]
+    if (!original || !stillActive(targetKey) || locator.sequence === null) return { status: "unavailable", message: "搜索目标已变化。" }
+    const record = await ensureRecordLoaded(targetScope, targetKey, locator.conversationId)
+    if (!record || !stillActive(targetKey)) return { status: "unavailable", message: "无法读取当前缓存。" }
+    if (locator.sequence <= record.syncState.localSyncedSequence) {
+      // 旧消息已被缓存预算裁剪：只读目标附近有限窗口，不倒退水位或覆盖连续缓存。
+      const window = await projectConversations.readHistory(targetScope.workspaceId, targetScope.projectId, locator.conversationId, Math.max(0, locator.sequence - 11), 21)
+      if (!stillActive(targetKey) || !window.ok || !window.value.messages.some(message => message.sequence === locator.sequence))
+        return { status: "unavailable", message: window.ok ? "所选消息已不可读取。" : window.error.message }
+      putSearchReveal(key, { ...original, needsSync: false, readingWindow: window.value.messages, message: "当前显示本次定位的有限阅读窗口，原同步水位保持不变。" })
+      return { status: "located" }
+    }
+    const synced = await syncConversation(locator.conversationId, locator.sequence)
+    if (!stillActive(targetKey) || !synced?.messages.some(message => message.sequence === locator.sequence)) return { status: "unavailable", message: "尚未取得所选消息，可重试同步。" }
+    putSearchReveal(key, { ...original, needsSync: false, message: "" })
+    return { status: "located" }
+  }, [ensureRecordLoaded, projectConversations, syncConversation, putSearchReveal])
+  const activeSearchReveals = useMemo(() => Object.fromEntries(activeConversations.flatMap(conversation => {
+    const value = searchReveals[makeRecordKey(currentScopeKey, conversation.conversationId)]
+    return value ? [[conversation.conversationId, value]] : []
+  })), [searchReveals, currentScopeKey, activeConversations])
+
   const pageController: SessionPageController = useMemo(() => ({
     projectName,
     currentUserId: userId,
     conversations: effectiveConversations,
     syncStates: currentSyncStates,
+    searchReveals: activeSearchReveals,
+    onSyncSearchHit: async conversationId => {
+      const value = activeSearchReveals[conversationId]
+      if (!scope || !value) return { status: "unavailable", message: "搜索目标已变化。" }
+      return syncAndRevealSearchHit(scope, value.locator)
+    },
+    onCloseSearchReveal: conversationId => {
+      const key = makeRecordKey(currentScopeKey, conversationId), next = { ...searchRevealsRef.current }
+      delete next[key]; searchRevealsRef.current = next; setSearchReveals(next)
+    },
     localTurnsByConversation,
     personalStates: currentPersonalStates,
     sentImagesByConversation: currentSentImages,
@@ -1351,6 +1411,8 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     userId,
     effectiveConversations,
     currentSyncStates,
+    activeSearchReveals,
+    syncAndRevealSearchHit,
     localTurnsByConversation,
     currentPersonalStates,
     currentDirectories,
@@ -1474,6 +1536,8 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
 
   const integration: SessionIntegrationApi = useMemo(() => ({
     refreshMetadata,
+    revealSearchHit,
+    syncAndRevealSearchHit,
     listProjectConversations,
     listMyLocalConversations,
     applyReferenceDraft,
@@ -1481,7 +1545,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     revealReferenceDraft: (targetScope, id) => {
       setDraftToReveal({ scopeKey: makeScopeKey(targetScope), deviceId: targetScope.deviceId, id })
     },
-  }), [refreshMetadata, listProjectConversations, listMyLocalConversations, applyReferenceDraft, applyNewSessionReference])
+  }), [refreshMetadata, revealSearchHit, syncAndRevealSearchHit, listProjectConversations, listMyLocalConversations, applyReferenceDraft, applyNewSessionReference])
 
   return { navigationSource, pageController, integration }
 }

@@ -45,6 +45,9 @@ export type SessionPageController = {
   readonly currentUserId: string
   readonly conversations: readonly ProjectConversationSummary[]
   readonly syncStates: Readonly<Record<string, SessionSyncState>>
+  readonly searchReveals?: Readonly<Record<string, import("./contracts.js").SessionSearchReveal>>
+  onSyncSearchHit?(conversationId: string): Promise<import("./contracts.js").SearchRevealResult>
+  onCloseSearchReveal?(conversationId: string): void
   readonly localTurnsByConversation?: Readonly<Record<string, readonly LocalConversationTurn[]>>
   readonly personalStates: Readonly<Record<string, ConversationPersonalState>>
   readonly sentImagesByConversation?: Readonly<Record<string, Readonly<Record<string, readonly PersonalDraftImage[]>>>>
@@ -158,10 +161,12 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
         )
       }
 
-      const kind = classify(conversation)
+      const searchReveal = controller.searchReveals?.[conversation.conversationId]
+      const kind = searchReveal ? conversation.ownerUserId === controller.currentUserId ? "remote_self" : "remote_other" : classify(conversation)
       const ownerName = controller.resolveOwnerName(conversation.ownerUserId)
       const isLocal = kind === "local"
-      const syncState = controller.syncStates[conversation.conversationId] ?? emptySyncState()
+      const baseSyncState = controller.syncStates[conversation.conversationId] ?? emptySyncState()
+      const syncState = searchReveal?.readingWindow ? { ...baseSyncState, messages: searchReveal.readingWindow } : baseSyncState
       const syncStatus = deriveSyncStatus({
         kind,
         remoteSyncedSequence: conversation.syncedSequence,
@@ -236,6 +241,11 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
 
       return (
         <RemoteSessionPage
+          revealTarget={!searchReveal?.needsSync ? searchReveal?.target : null}
+          searchReveal={searchReveal}
+          onSyncSearchHit={controller.onSyncSearchHit ? () => controller.onSyncSearchHit!(conversation.conversationId) : undefined}
+          onQuoteSearchHit={searchReveal && !searchReveal.needsSync && controller.hooks?.onQuoteSearchMessage ? () => controller.hooks!.onQuoteSearchMessage!(conversation, searchReveal.locator.sequence) : undefined}
+          onCloseSearchReveal={controller.onCloseSearchReveal ? () => controller.onCloseSearchReveal!(conversation.conversationId) : undefined}
           attachmentsSlot={controller.renderAttachments?.(conversation)}
           scope={convScope}
           visible={visible}

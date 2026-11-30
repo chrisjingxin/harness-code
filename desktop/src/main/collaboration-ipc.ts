@@ -58,6 +58,8 @@ import { bindInboxIpc } from "./inbox-ipc.js"
 import { bindWorkbenchContextIpc } from "./workbench-context/context-ipc.js"
 import { WorkbenchContextService } from "./workbench-context/service.js"
 import type { DeepLinkBroker } from "./deep-link.js"
+import { DesktopSearchRuntime } from "./search/desktop-runtime.js"
+import { isDesktopSearchRequest } from "./search/ipc.js"
 import { TaskDeliveryService } from "./task-delivery/service.js"
 import { isTaskDeliveryInput, isTaskDeliverySelection } from "./task-delivery/validation.js"
 import { AttachmentsService } from "./attachments/service.js"
@@ -340,6 +342,12 @@ export function bindCollaborationIpc(
       })
     },
   })
+  const search = new DesktopSearchRuntime({ identity, client, origin: origin ?? "http://unconfigured.invalid", userData,
+    localConversations, personal, memory: context.store, workerUrl: new URL("./search-index-worker.js", import.meta.url) })
+  localConversations.prepareReferenceStore(() => search.prepareReferences())
+  const unwatchSearch = search.onChanged(status => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("workbench:search:changed", status)
+  })
   const unbindContext = bindWorkbenchContextIpc(window, trustedUrl, identity, context)
   const localImages = new LocalImageStore(join(app.getPath("userData"), "local-images"))
   const execution = createLocalExecutionCoordinator(window, identity, uploads, runtime, {
@@ -439,6 +447,8 @@ export function bindCollaborationIpc(
     },
   })
 
+  ipc.handle("workbench:search:query", 1, input => isDesktopSearchRequest(input) ? search.query(input) : formatIpcError("INVALID_REQUEST", "搜索条件无效。"))
+  ipc.handle("workbench:search:rebuild", 0, () => search.rebuildLocalIndex())
   ipc.handle("collaboration:get-state", 0, () => identity.getState())
   ipc.handle("collaboration:demo-users", 0, () => identity.listDemoUsers())
   ipc.handle("collaboration:sign-in", 1, userNo => typeof userNo === "string" && /^[0-9a-z][0-9a-z_-]{0,31}$/.test(userNo)
@@ -604,6 +614,8 @@ export function bindCollaborationIpc(
     unbindKnowledgeDrafts()
     void knowledgeDrafts.dispose().catch(()=>{})
     taskDelivery.dispose()
+    unwatchSearch()
+    void search.dispose().catch(() => {})
     unbindContext()
     void context.dispose().catch(() => {})
     void execution.dispose().catch(() => {})

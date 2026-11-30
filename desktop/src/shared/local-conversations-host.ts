@@ -13,6 +13,7 @@ import type {
   ConversationShareMode,
   ConversationStatus,
 } from "@workbench/collaboration-client/types"
+import type { LocalFixedMaterial, LocalReferenceInput } from "./search-host.js"
 import type { LocalExecutionAttachment } from "./local-execution-host.js"
 import type { PersonalDraftImage } from "./personal.js"
 
@@ -114,6 +115,9 @@ export type MarkLocalConversationPublishedInput = {
 
 /** 渲染进程访问主进程 `LocalConversationStore` 的具名安全端口。 */
 export interface LocalConversationsHost {
+  /** 本机固定引用重读来源版本后保存；正文与路径不由 renderer 提供。 */
+  createLocalReference(input: LocalReferenceInput): Promise<CollaborationResult<LocalFixedMaterial>>
+  readLocalReference(referenceId: string): Promise<CollaborationResult<LocalFixedMaterial>>
   list(filter?: LocalConversationsListFilter): Promise<CollaborationResult<readonly LocalConversationRecord[]>>
   get(conversationId: string): Promise<CollaborationResult<LocalConversationDetail>>
   create(input: CreateLocalConversationInput): Promise<CollaborationResult<LocalConversationRecord>>

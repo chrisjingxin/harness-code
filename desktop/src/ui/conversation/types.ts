@@ -151,7 +151,16 @@ export interface ConversationDraftImage {
  * 版本只用于阅读提示，不是线上协议或权限依据。
  * `rendering` 缺失时复制与外链不可用，失败由对应视图如实提示。
  */
+/** 页面提供的明确定位意图；只包含条目 ID 和纯文字片段，组件不查询服务。 */
+export interface ConversationRevealTarget {
+  readonly entryId: string
+  readonly token: number
+  readonly snippet: string
+  readonly matchRanges: readonly { readonly start: number; readonly end: number }[]
+}
+
 export interface ConversationTimelineProps {
+  readonly revealTarget?: ConversationRevealTarget | null
   readonly scope: ConversationScope
   readonly visible: boolean
   readonly entries: readonly ConversationTimelineEntry[]
@@ -462,6 +471,7 @@ export interface ConversationActions {
 
 /** 对话组合视图：阅读、待处理交互和输入均由装配方提供事实与个人状态。 */
 export interface ConversationViewProps {
+  readonly revealTarget?: ConversationRevealTarget | null
   readonly scope: ConversationScope
   readonly visible: boolean
   readonly entries: readonly ConversationTimelineEntry[]

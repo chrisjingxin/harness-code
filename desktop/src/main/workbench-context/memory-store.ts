@@ -4,6 +4,7 @@
  * 不解释业务条目或目录事实，不调用模型；网络授权由上游在进入本地锁前完成。
  */
 import { createHash } from "node:crypto"
+import { lstat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import type { ProjectMemoryDocument, ProjectMemoryInput, ProjectMemoryResult, ProjectMemorySize } from "../../shared/workbench-context-host.js"
@@ -48,6 +49,29 @@ export class ProjectMemoryStore {
   directory(scope: MemoryScope): string {
     if (!safeId(scope.accountId) || !safeId(scope.workspaceId)) throw new MemoryFileError("unsafe_path", "记忆范围标识无效。")
     return join(this.root, hash(Buffer.from(new URL(scope.origin).origin)), scope.accountId, scope.workspaceId)
+  }
+  /** 搜索只读已存在的明确 MD：不创建目录、不惰性迁移、不初始化内容，也不读取另一份文档。 */
+  async readForSearch(scope: MemoryScope, document: ProjectMemoryDocument, isCurrent: () => boolean): Promise<ProjectMemoryResult & { readonly updatedAtMs?: number }> {
+    try {
+      return await this.#locked(scope, async () => {
+        current(isCurrent)
+        if (!validMemoryDocument(document)) throw new MemoryFileError("invalid_arguments", "文档只能是 team 或 personal。")
+        const directory = this.directory(scope)
+        for (const path of [this.root, join(directory, "..", ".."), join(directory, ".."), directory]) {
+          const info = await lstat(path)
+          if (!info.isDirectory() || info.isSymbolicLink()) throw new MemoryFileError("unsafe_path", "记忆目录不可安全读取。")
+        }
+        const path = join(directory, file(document)), bytes = await readMemoryBytes(path)
+        if (!bytes) return { status: "unavailable", document, reason: "not_found", message: "本机尚无此文档。" }
+        const stamp = await lstat(path)
+        current(isCurrent)
+        return { status: "ready", document, content: text(bytes), revision: hash(bytes), updatedAtMs: stamp.mtimeMs,
+          size: { documentBytes: bytes.length, pairBytes: null, targetBytes: MEMORY_TARGET_BYTES, overTarget: null } }
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "unavailable", document, reason: "not_found", message: "本机尚无此文档。" }
+      return failure(document, error)
+    }
   }
   async #locked<T>(scope: MemoryScope, action: () => Promise<T>): Promise<T> {
     const key = this.directory(scope), previous = locks.get(key) ?? Promise.resolve()

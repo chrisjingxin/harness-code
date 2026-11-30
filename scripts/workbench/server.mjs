@@ -11,7 +11,9 @@ import { loadContracts } from "./check-contracts.mjs"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const service = join(root, "server")
 const command = process.argv[2]
-if (process.argv.length !== 3 || !["build", "init-demo", "init-workspace-roles", "init-knowledge", "start", "contracts"].includes(command)) throw new Error("必须选择一个已登记的服务端命令")
+const extra = process.argv.slice(3)
+if (!["build", "init-demo", "init-workspace-roles", "init-knowledge", "start", "contracts", "search-index"].includes(command)) throw new Error("必须选择一个已登记的服务端命令")
+if (command === "search-index" ? extra.length !== 2 || extra[0] !== "--action" || !["inspect", "prepare", "reproject"].includes(extra[1]) : extra.length !== 0) throw new Error("索引维护须指定 --action inspect|prepare|reproject")
 const version = (await readFile(join(root, "VERSION"), "utf8")).trim()
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("VERSION 无效")
 const jar = join(service, "target", `collaboration-server-${version}.jar`)
@@ -53,5 +55,5 @@ if (command === "build") {
   sums.push(`${createHash("sha256").update(await readFile(jar)).digest("hex")}  collaboration-server-${version}.jar`)
   await writeFile(join(release, "SHA256SUMS.txt"), sums.join("\n") + "\n")
 } else {
-  await run(java, ["-jar", jar, `--workbench.command=${command}`])
+  await run(java, ["-jar", jar, `--workbench.command=${command}`, ...(command === "search-index" ? [`--workbench.search-action=${extra[1]}`] : [])])
 }

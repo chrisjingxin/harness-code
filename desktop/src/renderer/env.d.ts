@@ -11,6 +11,7 @@ declare module "*.jpg" {
 
 declare global {
   interface Window {
+    search: import("../shared/search-host.js").SearchHost
     workbench: DesktopHost
     collaboration: CollaborationHost
     collaborationApps: CollaborationAppsHost

@@ -109,7 +109,8 @@ export function ProjectTaskPublication({ context, members, draftMaterials, sourc
         const reference = parseFixedReference(id)
         if (!reference) return { status: "rejected", message: "该固定材料已不可用。" }
         if (reference.kind === "snapshot") snapshotIds.push(reference.snapshotId)
-        else knowledgeRefs.push({ knowledgeId: reference.knowledgeId, versionId: reference.versionId })
+        else if (reference.kind === "knowledge") knowledgeRefs.push({ knowledgeId: reference.knowledgeId, versionId: reference.versionId })
+        else return { status: "rejected", message: "本机固定材料只用于本人会话，请选择项目快照或团队知识。" }
       }
       const result = await host.createTask(scope.workspaceId, scope.projectId, {
         title: input.title, description: input.description, assigneeId: input.assigneeId,

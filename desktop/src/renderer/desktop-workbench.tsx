@@ -64,6 +64,9 @@ import { createBoardPageProvider } from "./features/board/board-provider.js"
 import { isBoardRoutePage, shouldShowReturnToInbox } from "./features/board/board-model.js"
 import { useProjectBoard } from "./features/board/use-project-board.js"
 import { useProjectUpdates, shouldRefreshTaskDetail } from "./features/project-updates/use-project-updates.js"
+import { useLocalSearchReferences } from "./features/search/use-local-search-references.js"
+import { searchTimelineEntryId } from "./features/search/search-navigation.js"
+import type { DesktopSearchHit } from "../shared/search-host.js"
 import { CommandPaletteModal } from "./features/collaboration-views/index.js"
 import { useWorkbenchReferences } from "./features/collaboration/references/workbench-references.js"
 import type { ReferenceActions } from "./features/collaboration/references/conversation-references.js"
@@ -96,6 +99,7 @@ type Identity = ReturnType<typeof useCollaborationIdentity>
 type Preferences = ReturnType<typeof useWindowPreferences>
 
 type PendingReveal =
+  | { readonly kind: "search"; readonly workspaceId: string; readonly projectId: string | null; readonly hit: DesktopSearchHit; readonly quote: boolean; readonly token: number }
   | {
       readonly kind: "conversation"
       readonly workspaceId: string
@@ -335,6 +339,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const landingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [returnToInbox, setReturnToInbox] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [memoryReveal, setMemoryReveal] = useState<{ locator: import("../shared/search-host.js").LocalMemoryLocator; snippet: string; token: number } | null>(null)
   const [knownProjectNames, setKnownProjectNames] = useState<Readonly<Record<string, string>>>({})
   const [toast, setToast] = useState<string | null>(null)
   const [leftOpen, setLeftOpen] = useState(true)
@@ -533,6 +538,42 @@ function ConfirmedUserWorkbench(props: Hosts & {
       token: Date.now(),
     })
   }, [isOffline, workspaces, props.onSelectWorkspace, props.onSelectSpace])
+
+  const localSearchReferences = useLocalSearchReferences({
+    accountId: user.id, host: props.localConversations, selectedId: personalSessions.selectedConversationId,
+    records: personalSessions.records, draftIds: personalSessions.selectedPersonalState.draft.referenceIds,
+    chooseDirectory: () => props.host.chooseDirectory(), apply: personalSessions.applySearchReference,
+    onLocate: conversationId => { personalSessions.selectConversation(conversationId); selectTopNav("chat", "personal") },
+    remove: id => {
+      const record = personalSessions.selectedRecord
+      if (!record) return
+      personalSessions.onPersonalChange({ namespace: "desktop-personal", accountId: user.id, workspaceId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
+        { kind: "draft-references", referenceIds: personalSessions.selectedPersonalState.draft.referenceIds.filter(value => value !== id) })
+    },
+  })
+  const openSearchHit = async (hit: DesktopSearchHit, quote = false) => {
+    setPaletteOpen(false)
+    if (hit.locator.kind === "local_message") {
+      if (quote) { localSearchReferences.quote(hit); return }
+      const entryId = searchTimelineEntryId(hit.locator)
+      const error = await personalSessions.revealSearchHit(hit.locator, entryId ? { entryId, token: Date.now(), snippet: hit.snippet, matchRanges: hit.matchRanges } : null)
+      if (error) { setToast(error); return }
+      selectTopNav("chat", "personal"); return
+    }
+    if (hit.locator.kind === "local_memory") {
+      if (quote) { localSearchReferences.quote(hit); return }
+      const target = personalSessions.records.find(record => record.workspaceId === hit.workspaceId)
+      if (!target) { setToast("请先选择绑定该团队的本人会话，再打开本机记忆。"); return }
+      personalSessions.selectConversation(target.conversationId)
+      setMemoryReveal({ locator: hit.locator, snippet: hit.snippet, token: Date.now() })
+      props.onSelectSpace("personal")
+      props.onSelectWorkspace(hit.workspaceId!); selectTopNav("admin", "personal"); setAdminSection("memory"); return
+    }
+    if (!hit.workspaceId || isOffline || !workspaces.some(item => item.id === hit.workspaceId)) { setToast("当前无法确认来源读取权限。"); return }
+    props.onSelectWorkspace(hit.workspaceId); props.onSelectSpace("team")
+    setPendingReveal({ kind: "search", workspaceId: hit.workspaceId, projectId: hit.projectId, hit, quote, token: Date.now() })
+    selectTopNav(hit.kind === "task" ? "board" : hit.kind === "knowledge" ? "knowledge" : "chat", "team", { preserveTeamPage: true })
+  }
 
   const personalPartition = personalSessions.personalPartition
 
@@ -754,7 +795,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
 
   // 当项目列表稍后就绪时，同步当前一级页所需的团队子页（看板 / 团队知识）。
   const teamPage = team.slots.page
-  const pendingRevealKind = pendingReveal?.kind ?? null
+  const pendingRevealKind = pendingReveal?.kind === "search" ? (pendingReveal.hit.kind === "task" ? "task" : "conversation") : pendingReveal?.kind ?? null
   useEffect(() => {
     if (!hasTeamOnline || !team.shell.projectId) return
     const fallback = resolveFallbackTeamPageForTopNav({
@@ -969,6 +1010,8 @@ function ConfirmedUserWorkbench(props: Hosts & {
         recentDirectories={personalSessions.recentDirectories}
         gitSummary={personalSessions.selectedGitSummary}
         entries={personalSessions.selectedEntries}
+        revealTarget={personalSessions.searchRevealTarget}
+        hooks={{ references: localSearchReferences.views, onReferenceAction: (_scope, id, action) => localSearchReferences.onAction(id, action) }}
         contentRevision={personalSessions.selectedContentRevision}
         personal={personalSessions.selectedPersonalState}
         execution={activePort}
@@ -1009,7 +1052,9 @@ function ConfirmedUserWorkbench(props: Hosts & {
     )
   }
 
-  const memoryScope: LocalExecutionScope | null = hasTeamOnline && workspace && team.shell.scope && team.activeOwnConversationId
+  const memoryScope: LocalExecutionScope | null = activeSpace === "personal" && personalSessions.selectedExecutionScope?.workspaceId
+    ? { ...personalSessions.selectedExecutionScope, conversationId: personalSessions.selectedConversationId! }
+    : hasTeamOnline && workspace && team.shell.scope && team.activeOwnConversationId
     ? {
         accountId: user.id,
         workspaceId: workspace.id,
@@ -1037,6 +1082,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
         userId={user.id}
         isOffline={isOffline}
         memoryScope={memoryScope}
+        memoryReveal={memoryReveal}
         memoryWorkspaceName={workspace?.name ?? null}
         onReconnect={() => { void props.identity.refresh() }}
         onBackToWorkbench={() => selectTopNav("chat")}
@@ -1170,6 +1216,10 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const overlays = <>
     <CommandPaletteModal
       open={paletteOpen}
+      searchHost={typeof window !== "undefined" ? window.search : null}
+      searchIdentityKey={JSON.stringify([user.id, isOffline, workspace?.accessVersion, workspaces.map(item => item.id)])}
+      onOpenHit={hit => { void openSearchHit(hit) }}
+      onQuoteHit={hit => { void openSearchHit(hit, true) }}
       projectName={hasTeamOnline ? team.slots.current?.name : undefined}
       personalSessions={palettePersonalSessions}
       members={hasTeamOnline ? team.slots.members : []}
@@ -1206,6 +1256,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
         team.openKnowledgeItem(knowledgeId)
       }}
     />
+    {localSearchReferences.dialog}
     {hasTeamOnline ? team.overlays : null}
     {personalSessions.modalRecord && personalSessions.publishDialogConvId && (
       <PublishConversationDialog
@@ -1475,7 +1526,7 @@ function useTeamWorkspaceBridge(props: {
   const knowledgeRows = useWorkspaceKnowledgeMetadata(props.collaborationApps, shell.scope, knowledgeRevision)
   const knowledgeCount = knowledgeRows.status === "ready" ? knowledgeRows.items.length : null
   const [taskDetailRevision, setTaskDetailRevision] = useState(0)
-  const [knowledgeRequest, setKnowledgeRequest] = useState<{ readonly itemId: string; readonly token: number } | null>(null)
+  const [knowledgeRequest, setKnowledgeRequest] = useState<{ readonly itemId: string; readonly versionId?: string; readonly snippet?: string; readonly token: number } | null>(null)
   const [publishing, setPublishing] = useState<{ scope: typeof shell.scope; page: typeof currentPage; assigneeId?: string; sourceId?: string } | null>(null)
 
   useEffect(() => {
@@ -1520,7 +1571,7 @@ function useTeamWorkspaceBridge(props: {
   // 发布成功后自动定位会话，或从全局收件箱跨团队/跨项目直达目标任务与对话。
   useEffect(() => {
     const reveal = props.pendingReveal
-    if (!props.workspaceId || !reveal) return
+    if (!props.workspaceId || !reveal || reveal.kind === "search") return
     if (shell.projects.availability.state === "failed") {
       props.onRevealUnavailable?.("无法确认目标项目访问权限，请重连后重试。")
       props.onConsumeReveal?.()
@@ -1660,6 +1711,7 @@ function useTeamWorkspaceBridge(props: {
     integration,
     readSnapshot: props.referenceSnapshots,
     host: props.collaborationApps,
+    localConversations: props.localConversations,
     members: taskMembers,
     tasks: taskRows.status === "ready" ? taskRows.tasks : undefined,
     knowledge: knowledgeRows.status === "ready" ? knowledgeRows.items : undefined,
@@ -1670,6 +1722,40 @@ function useTeamWorkspaceBridge(props: {
     chooseDirectory,
     locateConversation,
   })
+
+  const searchRevealHandled = useRef<number | null>(null)
+  useEffect(() => {
+    const reveal = props.pendingReveal
+    if (!reveal || reveal.kind !== "search" || !shell.scope || shell.workspace.status !== "ready" || shell.projects.availability.state !== "ready") return
+    if (reveal.projectId && shell.projectId !== reveal.projectId) {
+      if (shell.projects.projects.some(project => project.projectId === reveal.projectId)) shell.selectProject(reveal.projectId)
+      else { props.onRevealUnavailable?.("当前账号无法访问所选 Project。"); props.onConsumeReveal?.() }
+      return
+    }
+    if (searchRevealHandled.current === reveal.token) return
+    searchRevealHandled.current = reveal.token
+    const hit = reveal.hit, locator = hit.locator, targetScope = shell.scope
+    if (locator.kind === "task") { shell.openPage({ kind: "task", taskId: locator.taskId }); props.onConsumeReveal?.(); return }
+    if (locator.kind === "knowledge") {
+      if (reveal.quote) references.previewSearchHit(hit)
+      else { setKnowledgeRequest({ itemId: locator.knowledgeId, versionId: locator.versionId, snippet: hit.snippet, token: reveal.token }); shell.openPage({ kind: "knowledge" }) }
+      props.onConsumeReveal?.(); return
+    }
+    if (locator.kind !== "shared_message") { props.onConsumeReveal?.(); return }
+    const entryId = searchTimelineEntryId(locator)
+    void integration.revealSearchHit(targetScope, locator, entryId ? { entryId, token: reveal.token, snippet: hit.snippet, matchRanges: hit.matchRanges } : null).then(result => {
+      if (searchRevealHandled.current !== reveal.token) return
+      if (result.status === "unavailable") props.onRevealUnavailable?.(result.message ?? "所选消息暂不可用。")
+      else {
+        shell.openPage({ kind: "conversation", conversationId: locator.conversationId })
+        if (reveal.quote) {
+          if (result.status === "needs_sync") props.onRevealUnavailable?.("请先点击“同步并定位到此消息”，再使用引用。")
+          else references.previewSearchHit(hit)
+        }
+      }
+      props.onConsumeReveal?.()
+    })
+  }, [props.pendingReveal, shell.scope, shell.projectId, shell.workspace.status, shell.projects.availability.state])
 
   const sourceConversations = pageController.conversations.filter(item => item.projectId === shell.scope?.projectId)
 
@@ -1739,6 +1825,7 @@ function useTeamWorkspaceBridge(props: {
         : {}),
       hooks: {
         ...references.hooks,
+        onQuoteSearchMessage: (conversation, sequence) => references.previewSearchMessage(conversation.conversationId, sequence),
         onCreateTaskFromConversation: canPublish ? conversation => setPublishing({
           scope: shell.scope, page: currentPage, sourceId: conversation.conversationId,
         }) : undefined,

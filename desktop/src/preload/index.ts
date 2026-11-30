@@ -1,6 +1,7 @@
 import type { KnowledgeDraftsHost } from "../shared/index.js"
 /** 隔离桥只转发固定桌面/身份方法；不向页面暴露 Electron 事件、IPC 对象或 Node。 */
 import { contextBridge, ipcRenderer } from "electron"
+import { createSearchHost } from "./search-api.js"
 
 import type { CollaborationHost, IdentityState } from "@workbench/collaboration-client/types"
 import type {
@@ -12,6 +13,7 @@ import { createLocalExecutionHost } from "./local-execution-api.js"
 import { createProjectUpdatesHost } from "./project-updates-api.js"
 import { createAttachmentHost } from "./attachments-api.js"
 
+contextBridge.exposeInMainWorld("search", createSearchHost(ipcRenderer))
 contextBridge.exposeInMainWorld("attachments", createAttachmentHost(ipcRenderer))
 
 const host: DesktopHost = {
@@ -67,6 +69,8 @@ const projectConversations: ProjectConversationHost = {
 contextBridge.exposeInMainWorld("projectConversations", projectConversations)
 
 const localConversations: LocalConversationsHost = {
+  createLocalReference: input => ipcRenderer.invoke("workbench:local-conversations:create-reference", input),
+  readLocalReference: referenceId => ipcRenderer.invoke("workbench:local-conversations:read-reference", referenceId),
   list: filter => ipcRenderer.invoke("workbench:local-conversations:list", filter),
   get: conversationId => ipcRenderer.invoke("workbench:local-conversations:get", conversationId),
   create: input => ipcRenderer.invoke("workbench:local-conversations:create", input),

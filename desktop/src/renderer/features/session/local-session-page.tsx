@@ -67,6 +67,7 @@ import { matchTurnSpans } from "./turn-checkpoint-model.js"
 import { PromptQueuePanel } from "./prompt-queue-panel.js"
 
 export type LocalSessionPageProps = {
+  readonly revealTarget?: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
   readonly scope: ConversationScope
   /** 个人未发布或无团队会话传入真实可空执行作用域；缺省时回退到 UI 作用域与 conversation.projectId。 */
   readonly executionScope?: SessionExecutionScope
@@ -106,6 +107,7 @@ const PLAN_PRIORITY_LABEL = {
 
 export function LocalSessionPage({
   scope,
+  revealTarget,
   executionScope,
   headerBar,
   attachmentsSlot,
@@ -960,6 +962,7 @@ export function LocalSessionPage({
           <div className="session-conversation-wrap">
             {knowledgeWorkspaceId&&<div className="knowledge-draft-entry"><KnowledgeDraftButton key={JSON.stringify([scope.accountId,knowledgeWorkspaceId,scope.conversationId])} scope={{accountId:scope.accountId,workspaceId:knowledgeWorkspaceId,projectId:executionScope ? executionScope.projectId : conversation.projectId,conversationId:conversation.conversationId}} workspaceId={knowledgeWorkspaceId} accountId={scope.accountId} disabled={!visible||!execution.getAvailability(conversation.conversationId).available}/></div>}
             <ConversationView
+            revealTarget={revealTarget}
               {...view}
               entries={renderedEntries}
               scope={scope}

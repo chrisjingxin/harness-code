@@ -10,10 +10,12 @@ export const knowledgeReferenceId = ({ knowledgeId, versionId }: KnowledgeRef): 
 export type FixedReference =
   | { readonly kind: "snapshot"; readonly snapshotId: string }
   | ({ readonly kind: "knowledge" } & KnowledgeRef)
+  | { readonly kind: "local"; readonly referenceId: string }
 
 export function parseFixedReference(id: unknown): FixedReference | null {
   if (typeof id !== "string") return null
   if (uuid.test(id)) return { kind: "snapshot", snapshotId: id }
+  if (id.startsWith("local:") && uuid.test(id.slice(6))) return { kind: "local", referenceId: id }
   const [kind, knowledgeId, versionId, extra] = id.split(":")
   return kind === "knowledge" && extra === undefined && uuid.test(knowledgeId) && uuid.test(versionId)
     ? { kind, knowledgeId, versionId } : null

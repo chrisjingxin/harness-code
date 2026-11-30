@@ -6,6 +6,7 @@
  * - 零 Electron 依赖、零反向耦合桌面执行宿主；作用域由自有 `CollaborationConversationScope` 约束。
  * - 待传内容与真实逐轮确认区间分开保存；前端输入区与回复展示不等待上传网络结果。
  */
+import { projectSharedMessage } from "./shared-message-projection.js"
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -182,7 +183,7 @@ export class ConversationUploads {
 
     let messages: WaitingTurn["messages"] = []
     if (shareMode === "full") {
-      const userMessage: Omit<SyncMessage, "sequence"> = {
+      const userMessage: Omit<SyncMessage, "sequence"> = projectSharedMessage({
         type: "user",
         occurredAtMs: acceptedAtMs,
         payload: JSON.stringify({
@@ -190,7 +191,7 @@ export class ConversationUploads {
           ...(turn.referenceIds?.length ? { referenceIds: turn.referenceIds } : {}),
           ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
         }),
-      }
+      })
       const assistantMessage: Omit<SyncMessage, "sequence"> = {
         type: "assistant",
         occurredAtMs: completedAtMs,
@@ -222,7 +223,7 @@ export class ConversationUploads {
         toolMessages.push({ type: "tool_summary", occurredAtMs, payload })
         remainingBatchBytes -= Buffer.byteLength(payload, "utf8")
       }
-      messages = [userMessage, ...followUps, ...toolMessages, assistantMessage]
+      messages = [userMessage, ...followUps, ...toolMessages, assistantMessage].map(projectSharedMessage)
     }
 
     const path = join(this.root, scope.accountId, scope.conversationId + ".json")
@@ -462,6 +463,16 @@ export class ConversationUploads {
       await this.#editHead(path, turn.turnId, pending => { pending.turns.shift() })
       if (!signal.aborted) this.#report(scope, turn.turnId, undefined, undefined, receipt.syncedSequence)
       return
+    }
+    // 磁盘重试也先整理为同一共享投影；实际 payload、待传事实和确认摘要保持一致。
+    const projectedMessages = turn.messages.map(projectSharedMessage)
+    const changed = JSON.stringify(projectedMessages) !== JSON.stringify(turn.messages)
+    if (changed && turn.firstSequence !== undefined && watermark >= turn.firstSequence) {
+      throw new UploadFailure("待传材料的共享字段已变化，不能把旧上传水位作为新内容的确认，请重新确认发布材料。", false)
+    }
+    if (changed) {
+      await this.#editHead(path, turn.turnId, pending => { pending.turns[0]!.messages = projectedMessages })
+      turn.messages = projectedMessages
     }
     const firstSequence = turn.firstSequence ?? watermark + 1
     const finalSequence = firstSequence + turn.messages.length - 1

@@ -30,6 +30,9 @@ import type {
   UpdateLocalConversationBindingPatch,
 } from "../shared/index.js"
 
+import { LocalReferenceError, type LocalReferenceStore } from "./local-reference-store.js"
+import type { LocalFixedMaterial, LocalReferenceInput } from "../shared/search-host.js"
+
 export const MAX_LOCAL_CONVERSATIONS_PER_ACCOUNT = 500
 export const MAX_CONVERSATION_DETAIL_BYTES = 4 * 1024 * 1024
 export const KEEP_RECENT_TURNS = 20
@@ -254,6 +257,41 @@ async function writeAtomicJson(target: string, dir: string, data: unknown): Prom
 export class LocalConversationStore {
   readonly #baseRoot: string
   readonly #queues = new Map<string, Promise<void>>()
+  readonly #listeners = new Set<(event: { accountId: string; conversationId: string }) => void>()
+  readonly #detailDirty = new Set<string>()
+  readonly #references = new Map<string, LocalReferenceStore>()
+  #prepareReferences: (() => Promise<void>) | null = null
+  /** 启动后读取草稿中的固定引用时也能恢复同账号存储，不依赖先打开搜索面板。 */
+  prepareReferenceStore(prepare: () => Promise<void>): void { this.#prepareReferences = prepare }
+
+  /** 只在事实落盘完成后通知；监听故障不改变原保存结果。 */
+  subscribeChanges(listener: (event: { accountId: string; conversationId: string }) => void): () => void {
+    this.#listeners.add(listener); return () => this.#listeners.delete(listener)
+  }
+  /** 主进程按身份代次委托同目录材料存储；不形成 renderer 可传路径的第二个宿主。 */
+  useReferenceStore(accountId: string, store: LocalReferenceStore | null): void {
+    if (!validAccountId(accountId)) throw new Error("账号标识无效。")
+    if (store) this.#references.set(accountId, store); else this.#references.delete(accountId)
+  }
+  referenceDirectory(accountId: string): string {
+    if (!validAccountId(accountId)) throw new Error("账号标识无效。")
+    return this.#accountDir(accountId)
+  }
+  async createLocalReference(accountId: string, input: LocalReferenceInput): Promise<CollaborationResult<LocalFixedMaterial>> {
+    if (!this.#references.has(accountId)) await this.#prepareReferences?.()
+    const store = this.#references.get(accountId)
+    if (!store) return identityError("SERVICE_UNAVAILABLE", "本机材料暂不可用。")
+    try { return ok(await store.create(input)) }
+    catch (error) { return error instanceof LocalReferenceError ? identityError("INVALID_REQUEST", error.message) : this.#wrapError(error, "无法固定本机材料，请重新读取来源。") }
+  }
+  async readLocalReference(accountId: string, referenceId: string): Promise<CollaborationResult<LocalFixedMaterial>> {
+    if (!this.#references.has(accountId)) await this.#prepareReferences?.()
+    const store = this.#references.get(accountId)
+    if (!store) return identityError("SERVICE_UNAVAILABLE", "本机材料暂不可用。")
+    try { const value = await store.read(referenceId); return value ? ok(value) : identityError("RESOURCE_NOT_FOUND", "本机材料来源已不可用。") }
+    catch (error) { return error instanceof LocalReferenceError ? identityError("INVALID_REQUEST", error.message) : this.#wrapError(error, "无法读取本机固定材料。") }
+  }
+
 
   constructor(userData: string, origin: string) {
     const originHash = createHash("sha256").update(origin).digest("hex")
@@ -345,8 +383,18 @@ export class LocalConversationStore {
     }
   }
 
-  #writeIndex(accountId: string, index: IndexFile): Promise<void> {
-    return writeAtomicJson(this.#indexPath(accountId), this.#accountDir(accountId), index)
+  async #writeIndex(accountId: string, index: IndexFile): Promise<void> {
+    const previous = await this.#readIndex(accountId)
+    await writeAtomicJson(this.#indexPath(accountId), this.#accountDir(accountId), index)
+    const before = new Map(previous.records.map(record => [record.conversationId, JSON.stringify(record)]))
+    const after = new Map(index.records.map(record => [record.conversationId, JSON.stringify(record)]))
+    for (const conversationId of new Set([...before.keys(), ...after.keys()])) {
+      const key = `${accountId}:${conversationId}`
+      if (before.get(conversationId) !== after.get(conversationId) || this.#detailDirty.has(key)) {
+        this.#detailDirty.delete(key)
+        for (const listener of this.#listeners) { try { listener({ accountId, conversationId }) } catch { /* 搜索失败不改变落盘事实。 */ } }
+      }
+    }
   }
 
   #writeDetail(accountId: string, detail: DetailFile): Promise<DetailFile> {
@@ -355,7 +403,7 @@ export class LocalConversationStore {
       this.#detailPath(accountId, detail.conversationId),
       this.#conversationsDir(accountId),
       bounded,
-    ).then(() => bounded)
+    ).then(() => { this.#detailDirty.add(`${accountId}:${detail.conversationId}`); return bounded })
   }
 
   #wrapError(error: unknown, fallbackMessage: string): CollaborationResult<never> {
@@ -887,7 +935,7 @@ export class LocalConversationStore {
     if (!validAccountId(accountId) || !validUuid(conversationId)) {
       return identityError("INVALID_REQUEST", "会话标识无效。")
     }
-    return this.#enqueue(accountId, async () => {
+    const result = await this.#enqueue(accountId, async () => {
       try {
         const index = await this.#readIndex(accountId)
         const existing = index.records.find(item => item.conversationId === conversationId)
@@ -908,5 +956,7 @@ export class LocalConversationStore {
         return this.#wrapError(error, "无法删除本机会话。")
       }
     })
+    if (result.ok) await this.#references.get(accountId)?.removeConversation(conversationId).catch(() => {})
+    return result
   }
 }

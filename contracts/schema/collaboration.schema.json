@@ -3028,6 +3028,427 @@
         "nextAfterNumber"
       ],
       "additionalProperties": false
+    },
+    "CloudSearchKind": {
+      "enum": [
+        "shared_message",
+        "knowledge",
+        "task"
+      ]
+    },
+    "SearchMatchRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 320
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 320
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "CachedSearchSource": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "conversationId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "projectId",
+        "conversationId"
+      ],
+      "additionalProperties": false
+    },
+    "CloudSearchLocator": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "shared_message"
+            },
+            "conversationId": {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            "sequence": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "conversationId",
+            "sequence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "knowledge"
+            },
+            "knowledgeId": {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            "versionId": {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "knowledgeId",
+            "versionId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "task"
+            },
+            "taskId": {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CloudSearchHit": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CloudSearchKind"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "workspaceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectName": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "matchRanges": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/SearchMatchRange"
+          }
+        },
+        "locator": {
+          "$ref": "#/$defs/CloudSearchLocator"
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "workspaceId",
+        "workspaceName",
+        "projectId",
+        "projectName",
+        "title",
+        "updatedAtMs",
+        "snippet",
+        "matchRanges",
+        "locator"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "shared_message"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "locator": {
+                "properties": {
+                  "kind": {
+                    "const": "shared_message"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "knowledge"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "locator": {
+                "properties": {
+                  "kind": {
+                    "const": "knowledge"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "locator": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlobalSearchAfter": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/CloudSearchKind"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "source",
+        "cursor"
+      ],
+      "additionalProperties": false
+    },
+    "GlobalSearchRequest": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "\\S"
+        },
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "projectId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "types": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/CloudSearchKind"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "after": {
+          "$ref": "#/$defs/GlobalSearchAfter"
+        },
+        "cachedSources": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/CachedSearchSource"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "projectId": [
+          "workspaceId"
+        ]
+      }
+    },
+    "CloudSearchSourceStatus": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/CloudSearchKind"
+        },
+        "state": {
+          "enum": [
+            "ready",
+            "updating",
+            "unavailable"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "source",
+        "state",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "CloudSearchGroup": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/CloudSearchKind"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/CloudSearchHit"
+          }
+        },
+        "nextAfter": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "items",
+        "nextAfter"
+      ],
+      "additionalProperties": false
+    },
+    "GlobalSearchResponse": {
+      "type": "object",
+      "properties": {
+        "groups": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/CloudSearchGroup"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/CloudSearchSourceStatus"
+          }
+        },
+        "authorizedCachedSources": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/CachedSearchSource"
+          },
+          "uniqueItems": true
+        },
+        "authorizedWorkspaceIds": {
+          "type": "array",
+          "items": {
+            "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "groups",
+        "sources",
+        "authorizedCachedSources",
+        "authorizedWorkspaceIds"
+      ],
+      "additionalProperties": false
     }
   }
 }

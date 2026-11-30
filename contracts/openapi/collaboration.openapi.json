@@ -2689,6 +2689,56 @@
           }
         }
       }
+    },
+    "/api/v1/me/search": {
+      "post": {
+        "operationId": "globalSearch",
+        "description": "当前登录用户明确输入关键词后的跨可读范围搜索。只返回有限片段，不下载历史；沿用 Cookie 与 CSRF。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../schema/collaboration.schema.json#/$defs/GlobalSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功；每来源的准备状态单独返回",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "../schema/platform.schema.json#/$defs/BeeResponseEntity"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "body": {
+                          "$ref": "../schema/collaboration.schema.json#/$defs/GlobalSearchResponse"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "统一错误包络",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../schema/platform.schema.json#/$defs/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

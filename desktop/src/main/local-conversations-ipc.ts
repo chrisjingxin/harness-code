@@ -7,6 +7,8 @@
  * （协调器遗忘、个人视图文件、待上传队列），清理失败不使删除失败。
  * 【协作边界】允许已登录及断网离线续用态（`identity.personalIdentity()` 非空）正常访问与管理本机会话。
  */
+import { isLocalReferenceInput } from "../shared/search-host.js"
+import { parseFixedReference } from "../shared/collaboration-reference.js"
 import { stat } from "node:fs/promises"
 import type { BrowserWindow } from "electron"
 import type { CollaborationState, ConversationUploads } from "@workbench/collaboration-client"
@@ -120,6 +122,18 @@ export function bindLocalConversationsIpc(
 
   const accountId = () => identity.personalIdentity()?.accountId ?? null
   const requireLogin = () => formatIpcError("AUTHENTICATION_REQUIRED", "请先登录后访问本机会话。")
+
+  ipc.handle("workbench:local-conversations:create-reference", 1, input => {
+    const id = accountId()
+    if (!id) return requireLogin()
+    return isLocalReferenceInput(input) ? store.createLocalReference(id, input) : formatIpcError("INVALID_REQUEST", "本机材料选区无效。")
+  })
+  ipc.handle("workbench:local-conversations:read-reference", 1, referenceId => {
+    const id = accountId()
+    if (!id) return requireLogin()
+    return typeof referenceId === "string" && parseFixedReference(referenceId)?.kind === "local"
+      ? store.readLocalReference(id, referenceId) : formatIpcError("INVALID_REQUEST", "本机引用标识无效。")
+  })
 
   ipc.handle("workbench:local-conversations:list", [0, 1], filter => {
     const id = accountId()

@@ -625,6 +625,14 @@ export function createLocalExecutionCoordinator(
           const result = await client.readSnapshot(targetWorkspaceId, targetProjectId, reference.snapshotId)
           return result.ok ? ok({ title: result.value.sourceTitle, text: result.value.text }) : result
         })
+      } else if (reference.kind === "local") {
+        if (!options?.localConversations) return identityError("SERVICE_UNAVAILABLE", "本机固定材料暂不可用。")
+        const result = await options.localConversations.readLocalReference(login.accountId, reference.referenceId)
+        if (!isCurrent(login)) return forbidden()
+        if (result.ok && result.value.locator.kind === "local_memory" && result.value.locator.workspaceId !== scope.workspaceId) {
+          return identityError("INVALID_REQUEST", "本机记忆只能用于绑定同一团队的本人会话。")
+        }
+        material = result.ok ? ok({ title: result.value.title, text: result.value.text }) : result
       } else {
         if (scope.workspaceId === null || !login.workspaces.includes(scope.workspaceId)) {
           return identityError("INVALID_REQUEST", "无团队会话不支持引用团队知识。")

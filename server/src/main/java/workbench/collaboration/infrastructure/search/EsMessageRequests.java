@@ -72,13 +72,13 @@ public final class EsMessageRequests {
     /**
      * 构造批量写入定稿消息的 ES _bulk 请求（NDJSON）。
      */
-    public Request bulkIndexMessages(String workspaceId, List<Message> messages) {
+    public Request bulkIndexMessages(String workspaceId, List<Message> messages, boolean projectSearchText) {
         StringBuilder ndjson = new StringBuilder();
         for (Message message : messages) {
             ndjson.append(MAPPER.writeValueAsString(Map.of(
                     "index", Map.of("_id", message.messageId(), "routing", workspaceId))))
                     .append('\n')
-                    .append(MAPPER.writeValueAsString(message))
+                    .append(MAPPER.writeValueAsString(projectSearchText ? SearchIndexMaintenance.projectedDocument(MESSAGE_INDEX, MAPPER.valueToTree(message)) : message))
                     .append('\n');
         }
         return new Request.Builder()
@@ -222,6 +222,20 @@ public final class EsMessageRequests {
                 .url(baseUrl + "/wb_knowledge_v1/_search?routing=" + encode(workspaceId))
                 .post(RequestBody.create(MAPPER.writeValueAsString(dsl), JSON))
                 .build();
+    }
+
+    /** 只查应用层已经核对的 Workspace/会话范围；DSL 由专用读 adapter 构造。 */
+    public Request globalSearch(String index, String workspaceId, Map<String, Object> dsl) {
+        if (!SearchIndexMaintenance.INDICES.contains(index)) throw new IllegalArgumentException("未知搜索索引");
+        return new Request.Builder().url(baseUrl + "/" + index + "/_search?routing=" + encode(workspaceId))
+                .post(RequestBody.create(MAPPER.writeValueAsString(dsl), JSON)).build();
+    }
+
+    /** 包内显式维护及只读准备探测共用现有连接；方法/后缀只来自服务器常量。 */
+    Request searchMaintenance(String method, String index, String suffix, String body, boolean ndjson) {
+        if (!index.isEmpty() && !SearchIndexMaintenance.INDICES.contains(index)) throw new IllegalArgumentException("未知搜索索引");
+        var request = new Request.Builder().url(baseUrl + "/" + index + suffix);
+        return request.method(method, body == null ? null : RequestBody.create(body, ndjson ? NDJSON : JSON)).build();
     }
 
     private static String encode(String value) {

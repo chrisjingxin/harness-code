@@ -4,7 +4,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { KnowledgeSummary, TaskSummary } from "@workbench/collaboration-client/types"
-import { knowledgeReferenceId, parseFixedReference, type CollaborationAppsHost } from "../../../../shared/index.js"
+import { knowledgeReferenceId, parseFixedReference, type CollaborationAppsHost, type LocalConversationsHost } from "../../../../shared/index.js"
 import type { ConversationCollaborationCandidate, ConversationProjectTarget, ConversationReferenceView, ConversationScope, ConversationTimelineEntry } from "../../../../ui/index.js"
 import type { ProjectNavigationScope } from "../../project-navigation/index.js"
 import { decodeHistoryToTimelineEntries } from "../../session/index.js"
@@ -34,6 +34,7 @@ interface WorkbenchReferenceOptions {
   readonly integration: SessionIntegrationApi
   readonly readSnapshot?: ReferenceActions["readSnapshot"]
   readonly host?: CollaborationAppsHost
+  readonly localConversations?: LocalConversationsHost
   readonly members?: readonly { id: string; name: string }[]
   readonly tasks?: readonly TaskSummary[]
   readonly knowledge?: readonly KnowledgeSummary[]
@@ -46,7 +47,7 @@ interface WorkbenchReferenceOptions {
 /** 快照能力缺失时，工作台沿用原有文件提及和只读页提示。 */
 export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
   const { scope, selectedConversationId, preferredConversationId, isNewSession = false, pageController, integration, readSnapshot, host, chooseDirectory, locateConversation,
-    members, tasks, knowledge, onChooseMember, onOpenTask } = options
+    members, tasks, knowledge, onChooseMember, onOpenTask, localConversations } = options
   const { currentUserId: localDeviceId, conversations, directories, resolveOwnerName } = pageController
   const sourceIsListed = selectedConversationId === null || conversations.some(item =>
     item.conversationId === selectedConversationId && item.projectId === scope?.projectId)
@@ -105,7 +106,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
     const key = restoredKey
     for (const id of ids) {
       if (restoredMaterials?.get(id) && "snapshot" in restoredMaterials.get(id)!) continue
-      void readFixedMaterial(host, origin, id, resolveOwnerName)
+      void readFixedMaterial(host, origin, id, resolveOwnerName, localConversations)
         .then(result => result.ok ? { snapshot: result.value } : { message: result.error.message })
         .catch(() => ({ message: "无法读取固定引用，请重试。" }))
         .then(value => {
@@ -150,7 +151,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
       if (currentOrigin.current !== origin) return { ok: false, message: "发起范围已变化。" }
       if (host) {
         if (request.kind === "fixed") {
-          const result = await readFixedMaterial(host, origin, request.referenceId, resolveOwnerName)
+          const result = await readFixedMaterial(host, origin, request.referenceId, resolveOwnerName, localConversations)
           if (!result.ok) return { ok: false, message: result.error.message }
           return result.value.archived ? { ok: false, message: "知识条目已归档，无法新增引用。" } : result
         }
@@ -195,7 +196,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
     async applyDraft(origin, change) {
       if (currentOrigin.current !== origin) return { ok: false, message: "发起范围已变化。" }
       if (host && change.kind !== "remove") {
-        const verified = await readFixedMaterial(host, origin, change.snapshot.id, resolveOwnerName)
+        const verified = await readFixedMaterial(host, origin, change.snapshot.id, resolveOwnerName, localConversations)
         if (currentOrigin.current !== origin) return { ok: false, message: "发起范围已变化。" }
         if (!verified.ok) return verified.error.code === "RESOURCE_NOT_FOUND"
           ? { ok: false, materialUnavailable: true, message: verified.error.message }
@@ -381,6 +382,14 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
     hooks,
     dialog: references.dialog,
     canReference: Boolean(referenceScope && localDeviceId),
+    previewSearchMessage(conversationId: string, sequence: number | null) {
+      references.previewConversation(conversationId, undefined, sequence === null ? { type: "brief" } : { type: "range", fromSequence: sequence, toSequence: sequence })
+    },
+    previewSearchHit(hit: import("../../../../shared/search-host.js").DesktopSearchHit) {
+      if (hit.locator.kind === "knowledge") references.previewFixed(knowledgeReferenceId(hit.locator))
+      else if (hit.locator.kind === "shared_message") references.previewConversation(hit.locator.conversationId, undefined,
+        hit.locator.sequence === null ? { type: "brief" } : { type: "range", fromSequence: hit.locator.sequence, toSequence: hit.locator.sequence })
+    },
     previewFixed(referenceId: string) {
       const directId = resolveDirectTargetId(preferredConversationId)
       if (directId) references.addFixedToSession(referenceId, directId)

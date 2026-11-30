@@ -7,7 +7,7 @@
  * 显示条目 → 按相邻 Agent 内容分组 → 渲染消息/工具 → 按个人锚点恢复或跟随滚动。
  */
 import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconLoader2, IconTool } from "@tabler/icons-react"
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 
 import { FileTypeIcon } from "../common/file-type-icon.js"
@@ -53,6 +53,12 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
     saved: personal.scroll,
     onChange: onPersonalChange,
   })
+  useEffect(() => {
+    const target = props.revealTarget
+    if (!visible || !target || !entryIds.includes(target.entryId)) return
+    const frame = requestAnimationFrame(() => scroll.scrollToEntry(target.entryId))
+    return () => cancelAnimationFrame(frame)
+  }, [visible, props.revealTarget?.token, props.revealTarget?.entryId, contentRevision, scope.conversationId])
   const lastId = visibleEntries.at(-1)?.id ?? null
   const groups = groupEntries(visibleEntries)
   const turnPrefix = lastId && localExecutionTurnPrefix(lastId)
@@ -83,8 +89,10 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
           {visibleEntries.length === 0 ? (
             <div className="wb-conversation-empty" data-selection-ignore="true" role="status">发送第一条消息后，这里会显示 Agent 的回答、工具调用与审批记录。</div>
           ) : groups.map((group, index) => (
+            <Fragment key={group[0].id}>
+            {props.revealTarget && group.some(entry => entry.id === props.revealTarget!.entryId) && <SearchMatchNotice target={props.revealTarget} />}
             <TimelineGroup
-              key={group[0].id}
+              revealEntryId={props.revealTarget?.entryId}
               entries={group}
               lastId={lastId}
               isNewEntry={isNewEntry}
@@ -99,6 +107,7 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
               shimmerEntryId={shimmerEntryId}
               previousEntry={groups[index - 1]?.at(-1)}
             />
+            </Fragment>
           ))}
           {/* 刚发出提问时，状态行先显示在提问下方。 */}
           {activity && !groups.at(-1)?.some(isAgentGroupEntry) ? (
@@ -132,6 +141,18 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
       />
     </div>
   )
+}
+
+/** 原文短片段在受控定位行显示，不向 Markdown 注入 HTML 或按规范化偏移切原文。 */
+function SearchMatchNotice({ target }: { target: NonNullable<ConversationTimelineProps["revealTarget"]> }): ReactElement {
+  const parts: ReactNode[] = []; let offset = 0
+  for (const range of [...target.matchRanges].sort((a, b) => a.start - b.start)) {
+    const start = Math.max(offset, range.start), end = Math.min(target.snippet.length, range.end)
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) continue
+    parts.push(target.snippet.slice(offset, start), <mark key={start}>{target.snippet.slice(start, end)}</mark>); offset = end
+  }
+  parts.push(target.snippet.slice(offset))
+  return <div className="search-location-match" data-selection-ignore="true" role="note" style={{ borderLeft: "2px solid var(--accent)", padding: "6px 10px", whiteSpace: "pre-wrap" }}>搜索定位：{parts}</div>
 }
 
 function localExecutionTurnPrefix(entryId: string): string | null {
@@ -185,6 +206,7 @@ function isAgentGroupEntry(entry: ConversationTimelineEntry): boolean {
 }
 
 function TimelineGroup({
+  revealEntryId,
   entries,
   lastId,
   isNewEntry,
@@ -199,6 +221,7 @@ function TimelineGroup({
   shimmerStatus,
   previousEntry,
 }: {
+  revealEntryId?: string
   entries: readonly ConversationTimelineEntry[]
   lastId: string | null
   isNewEntry: (id: string) => boolean
@@ -224,6 +247,8 @@ function TimelineGroup({
   const groupIsNew = entries.every(entry => isNewEntry(entry.id))
   const startedAtMs = previousEntry?.kind === "message" && previousEntry.role === "user" ? previousEntry.createdAtMs : undefined
   const { processSummary, processSegments, finalEntry } = splitTurnProcess(entries, activity, startedAtMs)
+  if (revealEntryId && entries.some(entry => entry.id === revealEntryId)) expandedTools = [...expandedTools,
+    ...(processSummary ? [processSummary.id] : []), ...processSegments.filter(segment => segment.kind === "tool-group").map(segment => segment.id)]
   const segmentProps = { groupIsNew, lastId, isNewEntry, expandedTools, expandedOutputs, onToggleTool, onToggleOutput, rendering, shimmerEntryId }
   const shimmerProcess = shimmerStatus && processSummary?.running === true
   return (

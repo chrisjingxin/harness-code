@@ -1217,6 +1217,41 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     }
   }, [selectedRecord, executionScope, localDir, user.id, rendering])
 
+  const [searchTarget, setSearchTarget] = useState<{ conversationId: string; target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null } | null>(null)
+  const revealSearchHit = async (locator: import("../../../shared/search-host.js").LocalMessageLocator, target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null) => {
+    const detail = await loadDetail(locator.conversationId)
+    if (!detail || !mountedRef.current) return "来源会话已不可读取。"
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(detail)))
+    const revision = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("")
+    if (revision !== locator.sourceRevision) return "来源内容已变化，请重新搜索。"
+    setSelectedConversationId(locator.conversationId)
+    setSearchTarget({ conversationId: locator.conversationId, target })
+    const record = detail.record
+    localDir.selectConversationCentralTab({ namespace: PERSONAL_NAMESPACE, accountId: user.id, workspaceId: record.workspaceId, projectId: record.projectId }, record.conversationId)
+    return null
+  }
+  /** 引用只合并到读取后的最新草稿，保留文字、图片、文件、选区；不触发发送。 */
+  const applySearchReference = async (referenceId: string, target: import("../session/contracts.js").SessionDraftTarget, workspaceId: string | null) => {
+    let record = target.kind === "existing" ? recordsRef.current.find(item => item.conversationId === target.conversationId) : undefined
+    if (target.kind === "new") {
+      if (!localConversations) return { ok: false as const, message: "本机会话不可用。" }
+      const created = await localConversations.create({ conversationId: target.requestId, workspaceId, title: "新会话", directoryPath: target.directory })
+      if (!created.ok) return { ok: false as const, message: created.error.message }
+      record = created.value
+      recordsRef.current = [...recordsRef.current.filter(item => item.conversationId !== record!.conversationId), record]; setRecords(recordsRef.current)
+    }
+    if (!record || !mountedRef.current || workspaceId && record.workspaceId !== workspaceId) return { ok: false as const, message: "请选择同一团队的本人会话。" }
+    if (!await ensurePersonalRuntimeLoaded(record) || !mountedRef.current) return { ok: false as const, message: "无法读取最新草稿。" }
+    let revision = 0
+    mutatePersonalRuntime(record, previous => {
+      const draft = previous.personal.draft
+      const referenceIds = [...new Set([...draft.referenceIds, referenceId])]
+      revision = draft.revision + 1
+      return { ...previous, personal: { ...previous.personal, draft: { ...draft, referenceIds, revision } } }
+    })
+    return { ok: true as const, value: { conversationId: record.conversationId, draftRevision: revision } }
+  }
+
   const modalRecord = useMemo(
     () => (modalConversationId ? records.find(item => item.conversationId === modalConversationId) ?? null : null),
     [modalConversationId, records],
@@ -1248,6 +1283,9 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     selectedSummary,
     selectedExecutionScope: executionScope,
     selectedEntries,
+    revealSearchHit,
+    applySearchReference,
+    searchRevealTarget: searchTarget?.conversationId === selectedConversationId ? searchTarget.target : null,
     selectedContentRevision: selectedDetail?.turns.length ?? 0,
     selectedPersonalState,
     selectedGitSummary: selectedRecord && executionScope
