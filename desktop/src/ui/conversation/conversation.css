@@ -21,6 +21,8 @@
 
 /* 用户靠右成气泡，Agent 靠左通栏。 */
 .wb-conversation-message { display: grid; gap: 4px; min-width: 0; margin: 0 0 14px; }
+.wb-conversation [data-search-target="true"] { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-sm); background: var(--accent-tint); }
+.search-location-match { margin: 0 0 8px; color: var(--muted); font-size: var(--text-xs); }
 .wb-conversation-message-user { align-self: flex-end; justify-items: end; max-width: min(82%, 560px); }
 .wb-conversation-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wb-conversation-message-body { display: block; width: 100%; min-width: 0; }

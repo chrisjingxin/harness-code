@@ -20,6 +20,7 @@ import { snapshotReferenceView, useConversationReferences } from "./conversation
 import type { ConversationSnapshot, ReferenceActions, ReferenceScope } from "./conversation-references.js"
 import { knowledgeMaterial, readFixedMaterial, snapshotMaterial } from "./fixed-materials.js"
 import { readPages } from "../metadata.js"
+import type { DesktopSearchHit, LocalMessageLocator } from "../../../../shared/search-host.js"
 
 type Material = { readonly snapshot: ConversationSnapshot }
 type Restored = { readonly snapshot: ConversationSnapshot } | { readonly message: string }
@@ -42,6 +43,7 @@ interface WorkbenchReferenceOptions {
   onOpenTask?(taskId: string): void
   chooseDirectory(): Promise<string | null>
   locateConversation(conversation: ProjectConversationSummary): boolean
+  locateLocalSource?(locator: LocalMessageLocator): Promise<string | null>
 }
 
 /** 快照能力缺失时，工作台沿用原有文件提及和只读页提示。 */
@@ -157,6 +159,10 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
         }
         if (request.kind === "refresh") {
           const reference = parseFixedReference(request.referenceId)
+          if (reference?.kind === "local") {
+            const result = await readFixedMaterial(host, origin, request.referenceId, resolveOwnerName, localConversations)
+            return result.ok ? result : { ok: false, message: result.error.message }
+          }
           if (reference?.kind === "knowledge") {
             const result = await host.readKnowledge(origin.workspaceId, reference.knowledgeId)
             if (!result.ok) return { ok: false, message: result.error.message }
@@ -247,6 +253,15 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
       return { ok: true, value: null }
     },
     async openSource(origin, id) {
+      if (parseFixedReference(id)?.kind === "local") {
+        if (currentOrigin.current !== origin || !localConversations || !options.locateLocalSource) return { ok: false, message: "本机来源暂不可用。" }
+        const result = await localConversations.readLocalReference(id)
+        if (currentOrigin.current !== origin) return { ok: false, message: "发起范围已变化。" }
+        if (!result.ok) return { ok: false, message: result.error.message }
+        if (result.value.locator.kind !== "local_message") return { ok: false, message: "请从本机记忆入口查看该来源。" }
+        const message = await options.locateLocalSource(result.value.locator)
+        return message ? { ok: false, message } : { ok: true, value: null }
+      }
       const source = fixedMaterial(id)?.sourceConversationId
       const conversation = currentOrigin.current === origin
         ? integration.listProjectConversations(origin).find(item => item.conversationId === source)
@@ -266,7 +281,9 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
   function referenceView(id: string): ConversationReferenceView {
     const snapshot = fixedMaterial(id)
     if (snapshot) {
-      const canOpen = conversations.some(item => item.conversationId === snapshot.sourceConversationId && item.projectId === scope?.projectId)
+      const canOpen = parseFixedReference(id)?.kind === "local"
+        ? Boolean(snapshot.sourceConversationId && localConversations && options.locateLocalSource)
+        : conversations.some(item => item.conversationId === snapshot.sourceConversationId && item.projectId === scope?.projectId)
       return snapshotReferenceView(snapshot, { enabled: true }, canOpen)
     }
     const result = restoredMaterials?.get(id)
@@ -382,6 +399,17 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
     hooks,
     dialog: references.dialog,
     canReference: Boolean(referenceScope && localDeviceId),
+    /** 本机搜索仍使用当前 Project 的目标、草稿合并和固定预览，不切换到个人页面的另一份运行态。 */
+    async previewLocalSearchHit(hit: DesktopSearchHit): Promise<string | null> {
+      const origin = referenceScope
+      if (!origin || !localConversations || (hit.locator.kind !== "local_message" && hit.locator.kind !== "local_memory")) return "当前引用入口暂不可用。"
+      if (hit.workspaceId && hit.workspaceId !== origin.workspaceId) return "请选择同一团队的本人目标会话。"
+      const result = await localConversations.createLocalReference({ locator: hit.locator, range: null })
+      if (currentOrigin.current !== origin) return "发起范围已变化，请重新选择引用。"
+      if (!result.ok) return result.error.message
+      references.previewFixed(result.value.referenceId)
+      return null
+    },
     previewSearchMessage(conversationId: string, sequence: number | null) {
       references.previewConversation(conversationId, undefined, sequence === null ? { type: "brief" } : { type: "range", fromSequence: sequence, toSequence: sequence })
     },

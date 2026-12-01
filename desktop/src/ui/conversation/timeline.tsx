@@ -56,8 +56,12 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
   useEffect(() => {
     const target = props.revealTarget
     if (!visible || !target || !entryIds.includes(target.entryId)) return
+    // 强调原稳定条目，不复制正文或改写 Markdown/工具内容；切换定位时移除旧强调。
+    const element = Array.from(scroll.scrollerRef.current?.querySelectorAll<HTMLElement>("[data-conversation-entry-id]") ?? [])
+      .find(item => item.dataset.conversationEntryId === target.entryId)
+    element?.setAttribute("data-search-target", "true")
     const frame = requestAnimationFrame(() => scroll.scrollToEntry(target.entryId))
-    return () => cancelAnimationFrame(frame)
+    return () => { cancelAnimationFrame(frame); element?.removeAttribute("data-search-target") }
   }, [visible, props.revealTarget?.token, props.revealTarget?.entryId, contentRevision, scope.conversationId])
   const lastId = visibleEntries.at(-1)?.id ?? null
   const groups = groupEntries(visibleEntries)
@@ -143,16 +147,12 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
   )
 }
 
-/** 原文短片段在受控定位行显示，不向 Markdown 注入 HTML 或按规范化偏移切原文。 */
+/** 只提示位置，正文仍由下方原条目渲染一次。 */
 function SearchMatchNotice({ target }: { target: NonNullable<ConversationTimelineProps["revealTarget"]> }): ReactElement {
-  const parts: ReactNode[] = []; let offset = 0
-  for (const range of [...target.matchRanges].sort((a, b) => a.start - b.start)) {
-    const start = Math.max(offset, range.start), end = Math.min(target.snippet.length, range.end)
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) continue
-    parts.push(target.snippet.slice(offset, start), <mark key={start}>{target.snippet.slice(start, end)}</mark>); offset = end
-  }
-  parts.push(target.snippet.slice(offset))
-  return <div className="search-location-match" data-selection-ignore="true" role="note" style={{ borderLeft: "2px solid var(--accent)", padding: "6px 10px", whiteSpace: "pre-wrap" }}>搜索定位：{parts}</div>
+  const sequence = /^seq-(\d+)$/.exec(target.entryId)?.[1]
+  return <div className="search-location-match" data-selection-ignore="true" role="status">
+    {sequence ? `已定位到第 ${sequence} 条已上传消息。` : "已定位到原消息。"}
+  </div>
 }
 
 function localExecutionTurnPrefix(entryId: string): string | null {

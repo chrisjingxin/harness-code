@@ -66,7 +66,7 @@ import { useProjectBoard } from "./features/board/use-project-board.js"
 import { useProjectUpdates, shouldRefreshTaskDetail } from "./features/project-updates/use-project-updates.js"
 import { useLocalSearchReferences } from "./features/search/use-local-search-references.js"
 import { searchTimelineEntryId } from "./features/search/search-navigation.js"
-import type { DesktopSearchHit } from "../shared/search-host.js"
+import type { DesktopSearchHit, LocalMessageLocator } from "../shared/search-host.js"
 import { CommandPaletteModal } from "./features/collaboration-views/index.js"
 import { useWorkbenchReferences } from "./features/collaboration/references/workbench-references.js"
 import type { ReferenceActions } from "./features/collaboration/references/conversation-references.js"
@@ -339,6 +339,12 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const landingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [returnToInbox, setReturnToInbox] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const visiblePaletteOrigin = useRef("")
+  const paletteOrigin = useRef("")
+  const openCommandPalette = useCallback(() => {
+    paletteOrigin.current = visiblePaletteOrigin.current
+    setPaletteOpen(true)
+  }, [])
   const [memoryReveal, setMemoryReveal] = useState<{ locator: import("../shared/search-host.js").LocalMemoryLocator; snippet: string; token: number } | null>(null)
   const [knownProjectNames, setKnownProjectNames] = useState<Readonly<Record<string, string>>>({})
   const [toast, setToast] = useState<string | null>(null)
@@ -387,7 +393,10 @@ function ConfirmedUserWorkbench(props: Hosts & {
       if (!(event.metaKey || event.ctrlKey)) return
       if (event.key.toLowerCase() === "k") {
         event.preventDefault()
-        setPaletteOpen(prev => !prev)
+        setPaletteOpen(prev => {
+          if (!prev) paletteOrigin.current = visiblePaletteOrigin.current
+          return !prev
+        })
         return
       }
       if (event.key === "\\" && (topNav === "chat" || topNav === "admin")) {
@@ -497,7 +506,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
     })
   }, [])
 
-  const handleOpenLocalItem = useCallback((item: LocalAttentionItem) => {
+  const handleOpenLocalItem = useCallback((item: Pick<LocalAttentionItem, "workspaceId" | "projectId" | "conversationId">) => {
     setReturnToInbox(false)
     if (item.workspaceId && item.projectId && !isOffline && workspaces.some(w => w.id === item.workspaceId)) {
       props.onSelectWorkspace(item.workspaceId)
@@ -539,29 +548,61 @@ function ConfirmedUserWorkbench(props: Hosts & {
     })
   }, [isOffline, workspaces, props.onSelectWorkspace, props.onSelectSpace])
 
+  const locateLocalReference = async (locator: LocalMessageLocator) => {
+    const entryId = searchTimelineEntryId(locator)
+    const message = await personalSessions.revealSearchHit(locator,
+      entryId ? { entryId, token: Date.now(), snippet: "", matchRanges: [] } : null, "reference")
+    if (!message) selectTopNav("chat", "personal")
+    return message
+  }
   const localSearchReferences = useLocalSearchReferences({
     accountId: user.id, host: props.localConversations, selectedId: personalSessions.selectedConversationId,
+    collaborationApps: props.collaborationApps,
     records: personalSessions.records, draftIds: personalSessions.selectedPersonalState.draft.referenceIds,
     chooseDirectory: () => props.host.chooseDirectory(), apply: personalSessions.applySearchReference,
-    onLocate: conversationId => { personalSessions.selectConversation(conversationId); selectTopNav("chat", "personal") },
+    onLocateLocal: locateLocalReference,
+    onNotify: setToast,
+    onLocate: conversationId => {
+      const record = personalSessions.records.find(item => item.conversationId === conversationId)
+      const origin = personalSessions.selectedRecord
+      if (record) { handleOpenLocalItem(record); return }
+      if (!origin?.workspaceId || !origin.projectId || isOffline) { setToast("来源会话暂不可用。"); return }
+      props.onSelectWorkspace(origin.workspaceId)
+      selectTopNav("chat", "team", { preserveTeamPage: true })
+      setPendingReveal({ kind: "conversation", workspaceId: origin.workspaceId, projectId: origin.projectId, conversationId, token: Date.now() })
+    },
     remove: id => {
       const record = personalSessions.selectedRecord
       if (!record) return
       personalSessions.onPersonalChange({ namespace: "desktop-personal", accountId: user.id, workspaceId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
         { kind: "draft-references", referenceIds: personalSessions.selectedPersonalState.draft.referenceIds.filter(value => value !== id) })
     },
+    replace: (id, replacementId) => {
+      const record = personalSessions.selectedRecord
+      if (!record) return
+      personalSessions.onPersonalChange({ namespace: "desktop-personal", accountId: user.id, workspaceId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
+        { kind: "draft-references", referenceIds: personalSessions.selectedPersonalState.draft.referenceIds.map(value => value === id ? replacementId : value) })
+    },
   })
   const openSearchHit = async (hit: DesktopSearchHit, quote = false) => {
     setPaletteOpen(false)
+    if (quote && paletteOrigin.current !== visiblePaletteOrigin.current) { setToast("发起页面已变化，请重新选择引用。"); return }
+    if (quote && (hit.locator.kind === "local_message" || hit.locator.kind === "local_memory")) {
+      if (activeSpace === "team" && hasTeamOnline) {
+        try {
+          const message = await team.previewLocalSearchHit(hit)
+          if (message) setToast(message)
+        } catch { setToast("无法读取本机材料，请重试。") }
+      } else localSearchReferences.quote(hit)
+      return
+    }
     if (hit.locator.kind === "local_message") {
-      if (quote) { localSearchReferences.quote(hit); return }
       const entryId = searchTimelineEntryId(hit.locator)
       const error = await personalSessions.revealSearchHit(hit.locator, entryId ? { entryId, token: Date.now(), snippet: hit.snippet, matchRanges: hit.matchRanges } : null)
       if (error) { setToast(error); return }
       selectTopNav("chat", "personal"); return
     }
     if (hit.locator.kind === "local_memory") {
-      if (quote) { localSearchReferences.quote(hit); return }
       const target = personalSessions.records.find(record => record.workspaceId === hit.workspaceId)
       if (!target) { setToast("请先选择绑定该团队的本人会话，再打开本机记忆。"); return }
       personalSessions.selectConversation(target.conversationId)
@@ -752,7 +793,8 @@ function ConfirmedUserWorkbench(props: Hosts & {
     cloudActionCount,
     returnToInbox,
     onSelectNav: selectTopNav,
-    onOpenCommandPalette: () => setPaletteOpen(true),
+    onOpenCommandPalette: openCommandPalette,
+    onLocateLocalSource: locateLocalReference,
     onToggleLeftSidebar: () => setLeftOpen(prev => !prev),
     onOpenRightPanel: () => setRightOpen(true),
     onReturnToInbox: () => selectTopNav("inbox"),
@@ -814,6 +856,11 @@ function ConfirmedUserWorkbench(props: Hosts & {
       : hasTeamOnline
         ? team.selectedConversationId
         : null
+
+  // 面板打开时固定真正可见的会话；团队页绝不沿用隐藏个人页遗留的 selectedId。
+  visiblePaletteOrigin.current = JSON.stringify([activeSpace, topNav, activeViewedConversationId,
+    activeSpace === "team" ? team.shell.scope?.workspaceId : null,
+    activeSpace === "team" ? team.shell.scope?.projectId : null])
 
   const localAttentionItems = useLocalAttention({
     localExecution: props.localExecution,
@@ -1295,7 +1342,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
       hasTeam={workspaces.length > 0}
       themeMode={props.preferences.state.themeMode}
       onSetThemeMode={mode => { void props.preferences.setThemeMode(mode) }}
-      onOpenCommandPalette={() => setPaletteOpen(true)}
+      onOpenCommandPalette={openCommandPalette}
       onSignOut={() => { void props.identity.signOut() }}
     />
   )
@@ -1381,7 +1428,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
         setPersonalSearch: dualTrack.setPersonalSearch,
         reconnect: dualTrack.reconnect,
         openInbox: () => selectTopNav("inbox"),
-        openCommandPalette: () => setPaletteOpen(true),
+        openCommandPalette,
         toggleLeftSidebar: () => setLeftOpen(prev => !prev),
         selectWorkspace: id => {
           setReturnToInbox(false)
@@ -1476,6 +1523,7 @@ function useTeamWorkspaceBridge(props: {
     options?: { readonly preserveTeamPage?: boolean; readonly preserveReturnToInbox?: boolean },
   ): void
   onOpenCommandPalette(): void
+  onLocateLocalSource(locator: LocalMessageLocator): Promise<string | null>
   onToggleLeftSidebar(): void
   onOpenRightPanel(): void
   onReturnToInbox(): void
@@ -1721,6 +1769,7 @@ function useTeamWorkspaceBridge(props: {
     onOpenTask: taskContext ? openTask : undefined,
     chooseDirectory,
     locateConversation,
+    locateLocalSource: props.onLocateLocalSource,
   })
 
   const searchRevealHandled = useRef<number | null>(null)
@@ -1947,6 +1996,7 @@ function useTeamWorkspaceBridge(props: {
     hasPeerUpdates: slots.hasPeerUpdates,
     selectedConversationId,
     activeOwnConversationId,
+    previewLocalSearchHit: references.previewLocalSearchHit,
   }
 }
 

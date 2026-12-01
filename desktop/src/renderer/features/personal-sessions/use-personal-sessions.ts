@@ -1218,12 +1218,18 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
   }, [selectedRecord, executionScope, localDir, user.id, rendering])
 
   const [searchTarget, setSearchTarget] = useState<{ conversationId: string; target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null } | null>(null)
-  const revealSearchHit = async (locator: import("../../../shared/search-host.js").LocalMessageLocator, target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null) => {
+  const revealSearchHit = async (locator: import("../../../shared/search-host.js").LocalMessageLocator, target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null,
+    source: "search" | "reference" = "search") => {
     const detail = await loadDetail(locator.conversationId)
     if (!detail || !mountedRef.current) return "来源会话已不可读取。"
-    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(detail)))
-    const revision = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("")
-    if (revision !== locator.sourceRevision) return "来源内容已变化，请重新搜索。"
+    if (source === "search") {
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(detail)))
+      const revision = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("")
+      if (revision !== locator.sourceRevision) return "来源内容已变化，请重新搜索。"
+    } else if (target && !localTurnsToTimelineEntries(detail.turns, { userId: user.id, displayName: user.userName || "我" }).some(entry => entry.id === target.entryId)) {
+      // 固定材料保留旧字节；来源追加新轮次后，只按原稳定条目定位，不拿最新正文替换材料。
+      return "原消息已不可定位，固定材料仍可在引用卡中读取。"
+    }
     setSelectedConversationId(locator.conversationId)
     setSearchTarget({ conversationId: locator.conversationId, target })
     const record = detail.record
