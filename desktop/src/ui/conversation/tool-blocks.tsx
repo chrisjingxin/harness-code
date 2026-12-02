@@ -1,9 +1,15 @@
 /**
  * 结构化工具显示块：只渲染调用方已经投影的文本、路径和差异行。
- * 路径图标共用 HC-207 实现；本模块不读取文件、解析私有载荷或解释审批。
+ * 路径图标共用 HC-207 实现；支持按路径或类型异步着色，不读取文件、解析私有载荷或解释审批。
  */
+import { useMemo } from "react"
 import type { ReactElement } from "react"
 import { FileReference } from "../rendering/markdown.js"
+import { renderSpans, sliceSpansPerLine } from "../rendering/render-spans.js"
+import { resolveLanguageForPath } from "../rendering/syntax/language-catalog.js"
+import type { LanguageId } from "../rendering/syntax/language-catalog.js"
+import type { SyntaxSpan } from "../rendering/syntax/protocol.js"
+import { useSyntaxHighlight } from "../rendering/syntax/use-syntax-highlight.js"
 import type { RenderingActions } from "../rendering/types.js"
 import type { ConversationToolBlock } from "./types.js"
 
@@ -51,18 +57,163 @@ function PathLabel({ path, openFile }: { path: string; openFile?: RenderingActio
   return <div className="wb-conversation-block-path"><FileReference path={path} openFile={openFile}>{path}</FileReference></div>
 }
 
-function NumberedLines({ lines }: { lines: readonly DisplayLine[] }): ReactElement {
-  return <div className="wb-conversation-block-lines">{lines.map((line, index) => <div className="wb-conversation-block-line" key={index}><span className="wb-conversation-block-number" aria-hidden="true">{line.number ?? ""}</span><span>{line.text || "\u00a0"}</span></div>)}</div>
+function HighlightedPreBlock({ text, language }: { text: string; language: LanguageId }): ReactElement {
+  const highlight = useSyntaxHighlight({ code: text, language })
+  return (
+    <pre className="wb-conversation-detail-pre">
+      <code className="wb-syntax">{highlight.status === "highlighted" ? renderSpans(text, highlight.spans) : text}</code>
+    </pre>
+  )
+}
+
+function NumberedLines({ lines, language = "plaintext" }: { lines: readonly DisplayLine[]; language?: LanguageId }): ReactElement {
+  const rawLines = useMemo(() => lines.map(line => line.text), [lines])
+  const code = useMemo(() => rawLines.join("\n"), [rawLines])
+  const highlight = useSyntaxHighlight({ code, language: language === "plaintext" ? null : language })
+  const lineSpans = useMemo(
+    () => (highlight.status === "highlighted" ? sliceSpansPerLine(rawLines, highlight.spans) : null),
+    [highlight, rawLines],
+  )
+  return (
+    <div className="wb-conversation-block-lines">
+      {lines.map((line, index) => {
+        const spans = lineSpans?.[index]
+        return (
+          <div className="wb-conversation-block-line" key={index}>
+            <span className="wb-conversation-block-number" aria-hidden="true">{line.number ?? ""}</span>
+            <span className="wb-syntax">{spans?.length ? renderSpans(line.text, spans) : (line.text || "\u00a0")}</span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+type DiffRow = Extract<ConversationToolBlock, { kind: "diff" }>["rows"][number]
+
+function HighlightedDiffRows({ path, rows }: { path?: string; rows: readonly DiffRow[] }): ReactElement {
+  const language = resolveLanguageForPath(path)
+  const { beforeLines, afterLines, beforeIndexByRow, afterIndexByRow } = useMemo(() => {
+    const before: string[] = []
+    const after: string[] = []
+    const beforeIdx: number[] = []
+    const afterIdx: number[] = []
+    rows.forEach((row, i) => {
+      const isEllipsis = row.kind === "context" && row.text === "⋯"
+      const text = isEllipsis ? "" : row.text
+      if (row.kind === "remove" || row.kind === "context") {
+        beforeIdx[i] = before.length
+        before.push(text)
+      } else {
+        beforeIdx[i] = -1
+      }
+      if (row.kind === "add" || row.kind === "context") {
+        afterIdx[i] = after.length
+        after.push(text)
+      } else {
+        afterIdx[i] = -1
+      }
+    })
+    return { beforeLines: before, afterLines: after, beforeIndexByRow: beforeIdx, afterIndexByRow: afterIdx }
+  }, [rows])
+
+  const beforeCode = useMemo(() => beforeLines.join("\n"), [beforeLines])
+  const afterCode = useMemo(() => afterLines.join("\n"), [afterLines])
+  const langArg = language === "plaintext" ? null : language
+  const beforeHighlight = useSyntaxHighlight({ code: beforeCode, language: langArg })
+  const afterHighlight = useSyntaxHighlight({ code: afterCode, language: langArg })
+
+  const beforeSpans = useMemo<readonly (readonly SyntaxSpan[])[] | null>(
+    () => (beforeHighlight.status === "highlighted" ? sliceSpansPerLine(beforeLines, beforeHighlight.spans) : null),
+    [beforeHighlight, beforeLines],
+  )
+  const afterSpans = useMemo<readonly (readonly SyntaxSpan[])[] | null>(
+    () => (afterHighlight.status === "highlighted" ? sliceSpansPerLine(afterLines, afterHighlight.spans) : null),
+    [afterHighlight, afterLines],
+  )
+
+  let oldNum = 1
+  let newNum = 1
+  return (
+    <div className="wb-conversation-diff">
+      {rows.map((row, rowIndex) => {
+        const isEllipsis = row.kind === "context" && row.text === "⋯"
+        let lineNum: number | "" = ""
+        if (!isEllipsis) {
+          if (row.kind === "remove") {
+            lineNum = oldNum
+            oldNum += 1
+          } else if (row.kind === "add") {
+            lineNum = newNum
+            newNum += 1
+          } else {
+            lineNum = newNum
+            oldNum += 1
+            newNum += 1
+          }
+        }
+        const beforeIdx = beforeIndexByRow[rowIndex] ?? -1
+        const afterIdx = afterIndexByRow[rowIndex] ?? -1
+        const spans = isEllipsis
+          ? undefined
+          : row.kind === "remove"
+            ? (beforeIdx >= 0 ? beforeSpans?.[beforeIdx] : undefined)
+            : (afterIdx >= 0 ? afterSpans?.[afterIdx] : undefined)
+        return (
+          <div key={rowIndex} className={`wb-conversation-diff-${row.kind}`} data-ellipsis={isEllipsis || undefined}>
+            <span className="wb-conversation-diff-num" aria-hidden="true">{lineNum}</span>
+            <span className="wb-conversation-diff-sign" aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "remove" ? "−" : " "}</span>
+            <span className="wb-syntax">{spans?.length ? renderSpans(row.text, spans) : (row.text || "\u00a0")}</span>
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
 export function ConversationToolBlocks({ blocks, rendering }: { blocks: readonly ConversationToolBlock[]; rendering?: RenderingActions }): ReactElement {
   return <div className="wb-conversation-blocks">{blocks.map((block, index) => {
-    if (block.kind === "text" || block.kind === "json") return <pre className="wb-conversation-detail-pre" key={index}>{block.text}</pre>
-    if (block.kind === "file") return <section className="wb-conversation-block" key={index}><div className="wb-conversation-block-heading"><PathLabel path={block.path} openFile={rendering?.openFile} /><span>{block.rangeLabel}</span></div><NumberedLines lines={block.lines} />{block.truncated ? <p className="wb-conversation-block-notice">内容已截断</p> : null}</section>
+    if (block.kind === "text") return <pre className="wb-conversation-detail-pre" key={index}>{block.text}</pre>
+    if (block.kind === "json") return <HighlightedPreBlock key={index} text={block.text} language="json" />
+    if (block.kind === "file") {
+      return (
+        <section className="wb-conversation-block" key={index}>
+          <div className="wb-conversation-block-heading"><PathLabel path={block.path} openFile={rendering?.openFile} /><span>{block.rangeLabel}</span></div>
+          <NumberedLines lines={block.lines} language={resolveLanguageForPath(block.path)} />
+          {block.truncated ? <p className="wb-conversation-block-notice">内容已截断</p> : null}
+        </section>
+      )
+    }
     if (block.kind === "paths") return <div className="wb-conversation-block" key={index}>{block.paths.map((path, pathIndex) => <PathLabel key={pathIndex} path={path} openFile={rendering?.openFile} />)}</div>
-    if (block.kind === "matches") return <div className="wb-conversation-block" key={index}>{block.groups.map((group, groupIndex) => <section key={groupIndex}><PathLabel path={group.path} openFile={rendering?.openFile} /><NumberedLines lines={group.lines} /></section>)}</div>
-    if (block.kind === "diff") return <div className="wb-conversation-block" key={index}>{block.path ? <PathLabel path={block.path} openFile={rendering?.openFile} /> : null}<div className="wb-conversation-diff">{block.rows.map((row, rowIndex) => <div key={rowIndex} className={`wb-conversation-diff-${row.kind}`}><span aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "remove" ? "−" : " "}</span><span>{row.text || "\u00a0"}</span></div>)}</div></div>
-    if (block.kind === "terminal") return <div className="wb-conversation-block wb-conversation-terminal" key={index}>{block.command ? <div className="wb-conversation-terminal-command">$ {block.command}</div> : null}<pre className="wb-conversation-detail-pre">{block.lines.join("\n")}</pre>{block.truncated ? <p className="wb-conversation-block-notice">输出已截断</p> : null}</div>
+    if (block.kind === "matches") {
+      return (
+        <div className="wb-conversation-block" key={index}>
+          {block.groups.map((group, groupIndex) => (
+            <section key={groupIndex}>
+              <PathLabel path={group.path} openFile={rendering?.openFile} />
+              <NumberedLines lines={group.lines} language={resolveLanguageForPath(group.path)} />
+            </section>
+          ))}
+        </div>
+      )
+    }
+    if (block.kind === "diff") {
+      return (
+        <div className="wb-conversation-block" key={index}>
+          {block.path ? <PathLabel path={block.path} openFile={rendering?.openFile} /> : null}
+          <HighlightedDiffRows path={block.path} rows={block.rows} />
+        </div>
+      )
+    }
+    if (block.kind === "terminal") {
+      return (
+        <div className="wb-conversation-block wb-conversation-terminal" key={index}>
+          {block.command ? <div className="wb-conversation-terminal-command">$ {block.command}</div> : null}
+          <HighlightedPreBlock text={block.lines.join("\n")} language="bash" />
+          {block.truncated ? <p className="wb-conversation-block-notice">输出已截断</p> : null}
+        </div>
+      )
+    }
     return null
   })}</div>
 }

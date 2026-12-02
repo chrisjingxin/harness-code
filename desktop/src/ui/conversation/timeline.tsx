@@ -18,10 +18,21 @@ import { AnnotatedUserMessage } from "./annotations.js"
 import { Disclosure } from "./disclosure.js"
 import { MessageImagesBar } from "./image-attachments.js"
 import { SelectionToolbar } from "./selection-toolbar.js"
-import { deriveMinimapItems, splitTurnProcess, type ProcessSummary, type TimelineSegment } from "./timeline-model.js"
+import {
+  deriveMinimapItems,
+  deriveTurnChangedFiles,
+  isTurnActive,
+  shouldCollapseUserText,
+  splitTurnProcess,
+  summarizeReasoningText,
+  type ProcessSummary,
+  type TimelineSegment,
+  type TurnChangedFile,
+} from "./timeline-model.js"
 import { TimelineMinimap } from "./timeline-minimap.js"
 import { ConversationToolCard } from "./tool-card.js"
 import type { ConversationTimelineActivity, ConversationTimelineEntry, ConversationTimelineProps } from "./types.js"
+import { useScrollFade } from "./use-scroll-fade.js"
 import { useTimelineScroll } from "./use-timeline-scroll.js"
 
 type MessageEntry = Extract<ConversationTimelineEntry, { kind: "message" }>
@@ -96,27 +107,34 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
               <span className="wb-conversation-empty-title">开始与 Agent 协作</span>
               <span className="wb-conversation-empty-body">发送第一条消息后，这里会显示 Agent 的回答、工具调用与审批记录。</span>
             </div>
-          ) : groups.map((group, index) => (
-            <Fragment key={group[0].id}>
-            {props.revealTarget && group.some(entry => entry.id === props.revealTarget!.entryId) && <SearchMatchNotice target={props.revealTarget} />}
-            <TimelineGroup
-              revealEntryId={props.revealTarget?.entryId}
-              entries={group}
-              lastId={lastId}
-              isNewEntry={isNewEntry}
-              expandedTools={personal.expandedTools}
-              expandedOutputs={personal.expandedOutputs}
-              onToggleTool={onPersonalChange ? toggleTool : undefined}
-              onToggleOutput={onPersonalChange ? toggleOutput : undefined}
-              onResolveImagePreview={onResolveImagePreview}
-              rendering={rendering}
-              activity={index === groups.length - 1 ? activity : null}
-              shimmerStatus={index === groups.length - 1 && shimmerStatus}
-              shimmerEntryId={shimmerEntryId}
-              previousEntry={groups[index - 1]?.at(-1)}
-            />
-            </Fragment>
-          ))}
+          ) : groups.map((group, index) => {
+            const nextGroup = groups[index + 1]
+            const hasCheckpointCard = nextGroup?.length === 1
+              && nextGroup[0]?.kind === "extension"
+              && Boolean(nextGroup[0].coversChangedFiles)
+            return (
+              <Fragment key={group[0].id}>
+              {props.revealTarget && group.some(entry => entry.id === props.revealTarget!.entryId) && <SearchMatchNotice target={props.revealTarget} />}
+              <TimelineGroup
+                revealEntryId={props.revealTarget?.entryId}
+                entries={group}
+                lastId={lastId}
+                isNewEntry={isNewEntry}
+                expandedTools={personal.expandedTools}
+                expandedOutputs={personal.expandedOutputs}
+                onToggleTool={onPersonalChange ? toggleTool : undefined}
+                onToggleOutput={onPersonalChange ? toggleOutput : undefined}
+                onResolveImagePreview={onResolveImagePreview}
+                rendering={rendering}
+                activity={index === groups.length - 1 ? activity : null}
+                shimmerStatus={index === groups.length - 1 && shimmerStatus}
+                shimmerEntryId={shimmerEntryId}
+                previousEntry={groups[index - 1]?.at(-1)}
+                hasCheckpointCard={hasCheckpointCard}
+              />
+              </Fragment>
+            )
+          })}
           {/* 刚发出提问时，状态行先显示在提问下方。 */}
           {activity && !groups.at(-1)?.some(isAgentGroupEntry) ? (
             <div className="wb-conversation-agent-group">
@@ -224,6 +242,7 @@ function TimelineGroup({
   activity,
   shimmerStatus,
   previousEntry,
+  hasCheckpointCard = false,
 }: {
   revealEntryId?: string
   entries: readonly ConversationTimelineEntry[]
@@ -239,6 +258,7 @@ function TimelineGroup({
   activity?: ConversationTimelineActivity | null
   shimmerStatus: boolean
   previousEntry?: ConversationTimelineEntry
+  hasCheckpointCard?: boolean
 }): ReactElement {
   const agentGroup = entries.some(entry => isAgentContinuation(entry))
   const assistant = entries.find(isAssistant)
@@ -255,6 +275,7 @@ function TimelineGroup({
     ...(processSummary ? [processSummary.id] : []), ...processSegments.filter(segment => segment.kind === "tool-group").map(segment => segment.id)]
   const segmentProps = { groupIsNew, lastId, isNewEntry, expandedTools, expandedOutputs, onToggleTool, onToggleOutput, rendering, shimmerEntryId }
   const shimmerProcess = shimmerStatus && processSummary?.running === true
+  const changedFiles = !hasCheckpointCard && !isTurnActive(entries, activity) ? deriveTurnChangedFiles(entries) : []
   return (
     <div className="wb-conversation-agent-group" data-enter={groupIsNew || undefined}>
       {processSummary ? (
@@ -274,6 +295,7 @@ function TimelineGroup({
           rendering={rendering}
         />
       ) : null}
+      {changedFiles.length > 0 ? <TurnChangedFilePills files={changedFiles} openFile={rendering?.openFile} /> : null}
       {activity ? <ActivityStatus activity={activity} shimmer={shimmerStatus && !shimmerProcess} /> : null}
     </div>
   )
@@ -372,6 +394,17 @@ function ProcessGroupRows({
   const labelNode = (
     <span className="wb-conversation-process-label">
       {label}
+      {summary.changedFilesCount > 0 ? (
+        <span className="wb-conversation-process-stats">
+          {` · 改 ${summary.changedFilesCount} 个文件`}
+          {summary.diffAdded > 0 || summary.diffRemoved > 0 ? (
+            <span className="wb-conversation-diff-count">
+              {summary.diffAdded > 0 ? <span className="wb-conversation-diff-add-count">+{summary.diffAdded}</span> : null}
+              {summary.diffRemoved > 0 ? <span className="wb-conversation-diff-del-count">−{summary.diffRemoved}</span> : null}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
       {forced ? (
         <span
           ref={shimmer ? observeShimmer : undefined}
@@ -457,28 +490,11 @@ function ToolGroupRows({
   const forced = running
   const expanded = forced || expandedTools.includes(groupId)
   const detailsId = `${groupId}:body`.replaceAll(":", "-")
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  const stuckToBottom = useRef(true)
-  const [fadeTop, setFadeTop] = useState(false)
-  const [fadeBottom, setFadeBottom] = useState(false)
-
-  // 运行中贴底跟随；用户在组内向上滚过后停止跟随，滚回底部恢复。
-  useEffect(() => {
-    const body = bodyRef.current
-    if (body && running && stuckToBottom.current) body.scrollTop = body.scrollHeight
-  }, [tools, running, expanded])
-  useEffect(() => {
-    const body = bodyRef.current
-    if (!body) return
-    const update = () => {
-      stuckToBottom.current = body.scrollHeight - body.scrollTop - body.clientHeight < 24
-      setFadeTop(body.scrollTop > 4)
-      setFadeBottom(body.scrollHeight - body.scrollTop - body.clientHeight > 4)
-    }
-    update()
-    body.addEventListener("scroll", update)
-    return () => body.removeEventListener("scroll", update)
-  }, [expanded, tools.length])
+  const scroll = useScrollFade({
+    enabled: expanded,
+    followBottom: running,
+    refreshKey: tools.length,
+  })
 
   const label = `${tools.length} 个操作`
   return (
@@ -509,10 +525,10 @@ function ToolGroupRows({
       <Disclosure open={expanded}>
         <div
           id={detailsId}
-          ref={bodyRef}
+          ref={scroll.ref}
           className="wb-conversation-tool-group-body"
-          data-fade-top={fadeTop || undefined}
-          data-fade-bottom={fadeBottom || undefined}
+          data-fade-top={scroll.fadeTop || undefined}
+          data-fade-bottom={scroll.fadeBottom || undefined}
         >
           {tools.map(tool => (
             <ConversationToolCard
@@ -532,23 +548,30 @@ function ToolGroupRows({
   )
 }
 
-/** 思考行：进行中默认展开（收起只记组件本地），结束后按个人展开状态折叠。 */
 function ReasoningRow({
   entry,
   shimmer,
   enter,
   expanded,
   onToggle,
+  rendering,
 }: {
   entry: Extract<ConversationTimelineEntry, { kind: "reasoning" }>
   shimmer: boolean
   enter: boolean
   expanded: boolean
   onToggle?: () => void
+  rendering?: RenderingActions
 }): ReactElement {
   const [localCollapsed, setLocalCollapsed] = useState(false)
   const open = entry.active ? !localCollapsed : expanded
   const bodyId = `${entry.id.replaceAll(":", "-")}-body`
+  const scroll = useScrollFade({
+    enabled: open,
+    followBottom: entry.active,
+    refreshKey: entry.text,
+  })
+  const preview = !open && !entry.active ? summarizeReasoningText(entry.text) : ""
   return (
     <div data-conversation-entry-id={entry.id} data-enter={enter || undefined} className="wb-conversation-reasoning" data-active={entry.active || undefined}>
       <button
@@ -558,21 +581,143 @@ function ReasoningRow({
         aria-controls={open ? bodyId : undefined}
         onClick={() => { entry.active ? setLocalCollapsed(value => !value) : onToggle?.() }}
       >
-        <IconBrain aria-hidden="true" className="wb-conversation-tool-icon" />
+        <span className="wb-conversation-icon-slot" aria-hidden="true">
+          <IconBrain aria-hidden="true" className="wb-conversation-tool-icon" />
+          <IconChevronRight aria-hidden="true" focusable="false" className={open ? "wb-conversation-chevron is-expanded" : "wb-conversation-chevron"} />
+        </span>
         <span
           ref={shimmer ? observeShimmer : undefined}
           className={shimmer ? "wb-conversation-reasoning-label wb-conversation-shimmer" : "wb-conversation-reasoning-label"}
         >
           {entry.active ? "思考中" : "思考过程"}
         </span>
-        <IconChevronRight aria-hidden="true" focusable="false" className={open ? "wb-conversation-chevron is-expanded" : "wb-conversation-chevron"} />
+        {preview ? <span className="wb-conversation-reasoning-summary">{preview}</span> : null}
       </button>
       <Disclosure open={open}>
         <div id={bodyId} className="wb-conversation-reasoning-body" role={entry.active ? "status" : undefined} aria-live={entry.active ? "polite" : undefined}>
-          <div className="wb-conversation-reasoning-text">{entry.text}</div>
+          <div
+            ref={scroll.ref}
+            className="wb-conversation-reasoning-scroll"
+            data-fade-top={scroll.fadeTop || undefined}
+            data-fade-bottom={scroll.fadeBottom || undefined}
+          >
+            <div className="wb-conversation-reasoning-markdown">
+              <Markdown text={entry.text} actions={rendering} />
+            </div>
+          </div>
         </div>
       </Disclosure>
     </div>
+  )
+}
+
+const TURN_CHANGED_FILES_CAP = 5
+
+function TurnChangedFilePills({
+  files,
+  openFile,
+}: {
+  files: readonly TurnChangedFile[]
+  openFile?: RenderingActions["openFile"]
+}): ReactElement {
+  const [showAll, setShowAll] = useState(false)
+  const visibleFiles = showAll ? files : files.slice(0, TURN_CHANGED_FILES_CAP)
+  const hiddenCount = files.length - TURN_CHANGED_FILES_CAP
+  return (
+    <div className="wb-turn-changed-files" data-selection-ignore="true" aria-label="本轮变更文件">
+      {visibleFiles.map(file => {
+        const fileName = file.path.split("/").at(-1) || file.path
+        const stats = file.added > 0 || file.removed > 0 ? (
+          <span className="wb-conversation-diff-count">
+            {file.added > 0 ? <span className="wb-conversation-diff-add-count">+{file.added}</span> : null}
+            {file.removed > 0 ? <span className="wb-conversation-diff-del-count">−{file.removed}</span> : null}
+          </span>
+        ) : null
+        const content = (
+          <>
+            <FileTypeIcon name={fileName} size={13} />
+            <span className="wb-turn-changed-file-name">{fileName}</span>
+            {stats}
+          </>
+        )
+        return openFile ? (
+          <button
+            key={file.path}
+            type="button"
+            className="wb-turn-changed-file-pill"
+            title={file.path}
+            onClick={() => { void Promise.resolve(openFile(file.path)).catch(() => {}) }}
+          >
+            {content}
+          </button>
+        ) : (
+          <span key={file.path} className="wb-turn-changed-file-pill" title={file.path}>
+            {content}
+          </span>
+        )
+      })}
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          className="wb-turn-changed-files-more"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(value => !value)}
+        >
+          {showAll ? "收起" : `+${hiddenCount}`}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function UserMessageBody({
+  entry,
+  onResolveImagePreview,
+}: {
+  entry: MessageEntry
+  onResolveImagePreview?: (imageId: string) => Promise<string | null>
+}): ReactElement {
+  const [expanded, setExpanded] = useState(false)
+  const collapsible = Boolean(entry.text && shouldCollapseUserText(entry.text))
+  const collapsed = collapsible && !expanded
+  return (
+    <>
+      {entry.images?.length ? (
+        <MessageImagesBar images={entry.images} onResolvePreview={onResolveImagePreview} />
+      ) : null}
+      {entry.attachments?.length ? (
+        <div className="wb-message-attachments" data-selection-ignore="true" aria-label="附件">
+          {entry.attachments.map((item, idx) => (
+            <span
+              key={`${item.kind}:${item.path ?? item.label}:${idx}`}
+              className="wb-message-attachment-chip"
+              data-kind={item.kind}
+              title={item.path ?? item.label}
+            >
+              <span className="wb-message-attachment-icon" aria-hidden="true">
+                {item.kind === "directory" ? <IconFolder size={13} /> : <FileTypeIcon name={item.label} size={13} />}
+              </span>
+              <span className="wb-message-attachment-label">{item.label}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {entry.text || !entry.attachments?.length ? (
+        <div className="wb-message-user-text-wrap" data-collapsed={collapsed || undefined}>
+          <AnnotatedUserMessage text={entry.text} />
+        </div>
+      ) : null}
+      {collapsible ? (
+        <button
+          type="button"
+          className="wb-message-user-collapse-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}
+        >
+          {expanded ? "收起" : "展开全部"}
+        </button>
+      ) : null}
+    </>
   )
 }
 
@@ -618,37 +763,13 @@ function TimelineRow({
         role="group" aria-label={entry.role === "user" ? "用户消息" : "回复"}>
         <div className="wb-conversation-message-body">
           <div className="wb-conversation-message-content" data-streaming={isStreaming || undefined}>
-            {entry.role === "user" && entry.images?.length ? (
-              <MessageImagesBar images={entry.images} onResolvePreview={onResolveImagePreview} />
-            ) : null}
             {entry.role === "assistant"
               ? entry.text
                 ? <Markdown text={entry.text} actions={rendering} />
                 : isStreaming
                   ? <span className="wb-conversation-streaming-cursor" aria-hidden="true" />
                   : null
-              : (
-                <>
-                  {entry.attachments?.length ? (
-                    <div className="wb-message-attachments" data-selection-ignore="true" aria-label="附件">
-                      {entry.attachments.map((item, idx) => (
-                        <span
-                          key={`${item.kind}:${item.path ?? item.label}:${idx}`}
-                          className="wb-message-attachment-chip"
-                          data-kind={item.kind}
-                          title={item.path ?? item.label}
-                        >
-                          <span className="wb-message-attachment-icon" aria-hidden="true">
-                            {item.kind === "directory" ? <IconFolder size={13} /> : <FileTypeIcon name={item.label} size={13} />}
-                          </span>
-                          <span className="wb-message-attachment-label">{item.label}</span>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {entry.text || !entry.attachments?.length ? <AnnotatedUserMessage text={entry.text} /> : null}
-                </>
-              )}
+              : <UserMessageBody entry={entry} onResolveImagePreview={onResolveImagePreview} />}
           </div>
         </div>
         {entry.ephemeral && <small className="wb-conversation-enrichment">旁路问答 · 仅本机</small>}
@@ -685,6 +806,7 @@ function TimelineRow({
         enter={enter}
         expanded={expandedTools.includes(entry.id)}
         onToggle={onToggleTool ? () => onToggleTool(entry.id) : undefined}
+        rendering={rendering}
       />
     )
   }

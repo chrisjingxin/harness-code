@@ -4,7 +4,18 @@ import { test } from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ConversationTimeline } from "../src/ui/conversation/timeline.tsx"
-import { deriveMinimapItems, isTurnActive, segmentAgentEntries, splitTurnProcess } from "../src/ui/conversation/timeline-model.ts"
+import { ConversationToolCard } from "../src/ui/conversation/tool-card.tsx"
+import { CodeBlock } from "../src/ui/rendering/code-block.tsx"
+import {
+  deriveMinimapItems,
+  deriveTurnChangedFiles,
+  isTurnActive,
+  segmentAgentEntries,
+  shouldCollapseUserText,
+  splitTurnProcess,
+  summarizeReasoningText,
+  summarizeToolDiffs,
+} from "../src/ui/conversation/timeline-model.ts"
 import type { ConversationTimelineEntry } from "../src/ui/index.ts"
 
 const tool = (id: string, status: "running" | "completed" | "failed" = "completed"): ConversationTimelineEntry => ({
@@ -206,4 +217,287 @@ test("splitTurnProcess：末尾仅跟思考条目时不把助手最终回复吞�
   assert.equal(toolAfterMessage.finalEntry, undefined)
   assert.equal(toolAfterMessage.processSummary?.label, "思考 2 次 · 1 个操作")
   assert.equal(toolAfterMessage.processSegments.length, 4)
+})
+
+test("summarizeToolDiffs 与 deriveTurnChangedFiles 汇总变更文件与增删行数", () => {
+  assert.equal(summarizeToolDiffs(undefined), null)
+  assert.equal(summarizeToolDiffs([{ kind: "diff", path: "a.ts", rows: [{ kind: "context", text: "x" }] }]), null)
+  assert.deepEqual(
+    summarizeToolDiffs([
+      {
+        kind: "diff",
+        path: "a.ts",
+        rows: [
+          { kind: "remove", text: "old" },
+          { kind: "add", text: "new1" },
+          { kind: "add", text: "new2" },
+        ],
+      },
+    ]),
+    { added: 2, removed: 1 },
+  )
+
+  const changed = deriveTurnChangedFiles([
+    {
+      kind: "tool",
+      id: "t-1",
+      label: "Edit",
+      summary: "src/app.ts:12",
+      status: "completed",
+      tone: "write",
+      detail: {
+        blocks: [
+          {
+            kind: "diff",
+            path: "src/app.ts",
+            rows: [{ kind: "add", text: "line" }],
+          },
+        ],
+      },
+    },
+    {
+      kind: "tool",
+      id: "t-2",
+      label: "Edit",
+      summary: "src/app.ts",
+      status: "completed",
+      tone: "write",
+      detail: {
+        blocks: [
+          {
+            kind: "diff",
+            path: "src/app.ts",
+            rows: [{ kind: "remove", text: "old" }, { kind: "add", text: "new" }],
+          },
+        ],
+      },
+    },
+    {
+      kind: "tool",
+      id: "t-3",
+      label: "Write",
+      summary: "README.md",
+      status: "completed",
+      tone: "write",
+    },
+    {
+      kind: "tool",
+      id: "t-4",
+      label: "终端命令",
+      summary: "npm test",
+      status: "completed",
+      tone: "neutral",
+    },
+    {
+      kind: "tool",
+      id: "t-5",
+      label: "Edit",
+      summary: "src/failed.ts",
+      status: "failed",
+      tone: "write",
+      detail: {
+        blocks: [{ kind: "diff", path: "src/failed.ts", rows: [{ kind: "add", text: "nope" }] }],
+      },
+    },
+  ])
+  assert.deepEqual(changed, [
+    { path: "src/app.ts", added: 2, removed: 1 },
+    { path: "README.md", added: 0, removed: 0 },
+  ])
+})
+
+test("summarizeReasoningText 剥离 Markdown 标记并限制在 160 字符内", () => {
+  assert.equal(
+    summarizeReasoningText("### 标题\n- 查看 `src/a.ts` 中的 **核心逻辑** 与 [说明](https://example.com) 及 `foo_bar`"),
+    "标题 查看 src/a.ts 中的 核心逻辑 与 说明 及 foo_bar",
+  )
+  const long = "字".repeat(200)
+  const preview = summarizeReasoningText(long)
+  assert.equal(preview.length, 160)
+  assert.equal(preview.endsWith("…"), true)
+})
+
+test("shouldCollapseUserText 按 6 行或 420 字符阈值判断是否折叠", () => {
+  assert.equal(shouldCollapseUserText("1\n2\n3\n4\n5\n6"), false)
+  assert.equal(shouldCollapseUserText("1\n2\n3\n4\n5\n6\n7"), true)
+  assert.equal(shouldCollapseUserText("a".repeat(420)), false)
+  assert.equal(shouldCollapseUserText("a".repeat(421)), true)
+})
+
+test("ProcessSummary 保留原有 label 并附带文件改动统计，过程头展示语义统计", () => {
+  const entries: ConversationTimelineEntry[] = [
+    reasoning("r-1"),
+    {
+      kind: "tool",
+      id: "t-edit",
+      label: "Edit",
+      summary: "src/a.ts",
+      status: "completed",
+      tone: "write",
+      detail: {
+        blocks: [
+          {
+            kind: "diff",
+            path: "src/a.ts",
+            rows: [{ kind: "add", text: "a" }, { kind: "add", text: "b" }, { kind: "remove", text: "c" }],
+          },
+        ],
+      },
+    },
+    message("final"),
+  ]
+  const split = splitTurnProcess(entries)
+  assert.equal(split.processSummary?.label, "思考过程 · 1 个操作")
+  assert.equal(split.processSummary?.changedFilesCount, 1)
+  assert.equal(split.processSummary?.diffAdded, 2)
+  assert.equal(split.processSummary?.diffRemoved, 1)
+
+  const html = renderToStaticMarkup(createElement(ConversationTimeline, {
+    scope: { namespace: "test", accountId: "a", workspaceId: "w", conversationId: "c" },
+    visible: true,
+    contentRevision: 1,
+    entries,
+    personal: { expandedTools: [], expandedOutputs: [], scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null } },
+    onPersonalChange() {},
+  }))
+  assert.match(html, /class="wb-conversation-process-stats"/)
+  assert.match(html, /改 1 个文件/)
+  assert.match(html, /\+2/)
+  assert.match(html, /−1/)
+})
+
+test("ReasoningRow 折叠时显示单行纯文本摘要，展开后按 Markdown 渲染", () => {
+  const render = (expandedTools: readonly string[]) => renderToStaticMarkup(createElement(ConversationTimeline, {
+    scope: { namespace: "test", accountId: "a", workspaceId: "w", conversationId: "c" },
+    visible: true,
+    contentRevision: 1,
+    entries: [
+      { kind: "reasoning", id: "r-md", text: "### 推理标题\n查看 **关键点** 和 `foo`", active: false },
+      message("m-1"),
+    ],
+    personal: { expandedTools: [...expandedTools], expandedOutputs: [], scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null } },
+    onPersonalChange() {},
+  }))
+
+  const collapsedHtml = render([])
+  assert.match(collapsedHtml, /class="wb-conversation-icon-slot"/)
+  assert.match(collapsedHtml, /class="wb-conversation-reasoning-summary">推理标题 查看 关键点 和 foo<\/span>/)
+  assert.doesNotMatch(collapsedHtml, /<button[^>]*class="wb-conversation-reasoning-header"[^>]*>.*wb-conversation-chevron.*<\/button>$/)
+
+  const expandedHtml = render(["r-md"])
+  assert.doesNotMatch(expandedHtml, /class="wb-conversation-reasoning-summary"/)
+  assert.match(expandedHtml, /class="wb-conversation-reasoning-scroll"/)
+  assert.match(expandedHtml, /class="wb-conversation-reasoning-markdown"/)
+  assert.match(expandedHtml, /<strong><span>关键点<\/span><\/strong>/)
+  assert.match(expandedHtml, /<code>foo<\/code>/)
+})
+
+test("ConversationToolCard 扁平化详情、单槽位图标、diff 统计与耗时展示", () => {
+  const html = renderToStaticMarkup(createElement(ConversationToolCard, {
+    tool: {
+      kind: "tool",
+      id: "t-flat",
+      label: "Edit",
+      summary: "desktop/src/ui/conversation/tool-card.tsx",
+      status: "completed",
+      tone: "write",
+      durationMs: 250,
+      detail: {
+        argumentsText: '{"path":"desktop/src/ui/conversation/tool-card.tsx"}',
+        outputText: "updated",
+        copyText: "updated",
+        blocks: [
+          {
+            kind: "diff",
+            path: "desktop/src/ui/conversation/tool-card.tsx",
+            rows: [{ kind: "remove", text: "const a = 1" }, { kind: "add", text: "const a = 2" }],
+          },
+        ],
+      },
+    },
+    expanded: true,
+    outputExpanded: false,
+    onToggle() {},
+    onToggleOutput() {},
+    rendering: { copyText: async () => {} },
+  }))
+
+  assert.match(html, /class="wb-conversation-icon-slot"/)
+  assert.match(html, /class="wb-conversation-tool-summary-dir">desktop\/src\/ui\/conversation<\/span>/)
+  assert.match(html, /class="wb-conversation-tool-summary-sep">\/<\/span>/)
+  assert.match(html, /class="wb-conversation-tool-summary-name">tool-card\.tsx<\/span>/)
+  assert.match(html, /class="wb-conversation-diff-count"/)
+  assert.match(html, /class="wb-conversation-tool-duration">250ms<\/span>/)
+  assert.match(html, /class="wb-conversation-tool-surface"/)
+  assert.match(html, /wb-conversation-detail-copy-float/)
+  assert.match(html, /class="wb-conversation-diff-num"[^>]*>1<\/span>/)
+  assert.match(html, /class="wb-conversation-arguments"/)
+  assert.doesNotMatch(html, /wb-conversation-detail-card/)
+})
+
+test("长用户消息默认折叠，本轮变更文件在无 Checkpoint 卡时显示胶囊并最多展示 5 个", () => {
+  const longText = Array.from({ length: 8 }, (_, idx) => `第 ${idx + 1} 行内容`).join("\n")
+  const manyEditTools: ConversationTimelineEntry[] = Array.from({ length: 6 }, (_, idx) => ({
+    kind: "tool",
+    id: `t-${idx}`,
+    label: "Edit",
+    summary: `src/file-${idx}.ts`,
+    status: "completed",
+    tone: "write",
+    detail: {
+      blocks: [{ kind: "diff", path: `src/file-${idx}.ts`, rows: [{ kind: "add", text: "x" }] }],
+    },
+  }))
+
+  const html = renderToStaticMarkup(createElement(ConversationTimeline, {
+    scope: { namespace: "test", accountId: "a", workspaceId: "w", conversationId: "c" },
+    visible: true,
+    contentRevision: 1,
+    entries: [
+      userMessage("u-long", longText),
+      ...manyEditTools,
+      message("a-final"),
+    ],
+    personal: { expandedTools: [], expandedOutputs: [], scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null } },
+  }))
+
+  assert.match(html, /class="wb-message-user-text-wrap" data-collapsed="true"/)
+  assert.match(html, /class="wb-message-user-collapse-toggle"[^>]*>展开全部<\/button>/)
+  assert.match(html, /class="wb-turn-changed-files"/)
+  assert.equal((html.match(/class="wb-turn-changed-file-pill"/g) ?? []).length, 5)
+  assert.match(html, /class="wb-turn-changed-files-more"[^>]*>\+1<\/button>/)
+
+  const withCheckpointHtml = renderToStaticMarkup(createElement(ConversationTimeline, {
+    scope: { namespace: "test", accountId: "a", workspaceId: "w", conversationId: "c" },
+    visible: true,
+    contentRevision: 1,
+    entries: [
+      userMessage("u-short", "短消息"),
+      ...manyEditTools,
+      message("a-final"),
+      { kind: "extension", id: "turn-checkpoint:t1", coversChangedFiles: true, content: createElement("div", null, "checkpoint") },
+    ],
+    personal: { expandedTools: [], expandedOutputs: [], scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null } },
+  }))
+
+  assert.doesNotMatch(withCheckpointHtml, /wb-message-user-collapse-toggle/)
+  assert.doesNotMatch(withCheckpointHtml, /wb-turn-changed-files/)
+})
+
+test("CodeBlock 非 diff 代码块渲染行号与换行切换按钮，diff 保持原有 diff 行渲染", () => {
+  const codeHtml = renderToStaticMarkup(createElement(CodeBlock, {
+    code: "const a = 1\nconst b = 2",
+    language: "typescript",
+    actions: { copyText: async () => {} },
+  }))
+  assert.match(codeHtml, /data-line-numbers="true"/)
+  assert.equal((codeHtml.match(/class="code-block-line"/g) ?? []).length, 2)
+  assert.match(codeHtml, /aria-label="自动换行"[^>]*aria-pressed="false"/)
+
+  const diffHtml = renderToStaticMarkup(createElement(CodeBlock, {
+    code: "@@ -1,1 +1,1 @@\n-old\n+new",
+    language: "diff",
+  }))
+  assert.doesNotMatch(diffHtml, /data-line-numbers="true"/)
+  assert.match(diffHtml, /class="diff-code-line diff-code-add"/)
 })

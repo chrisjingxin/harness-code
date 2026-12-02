@@ -8,10 +8,13 @@ import { IconCheck, IconChevronRight, IconCopy, IconFilePencil, IconFileText, Ic
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode, Ref } from "react"
 
+import { formatDuration } from "../common/formatters.js"
 import type { RenderingActions } from "../rendering/types.js"
 import { Disclosure } from "./disclosure.js"
+import { summarizeToolDiffs } from "./timeline-model.js"
 import { ConversationToolBlocks, countToolBlockLines, usableToolBlocks } from "./tool-blocks.js"
 import type { ConversationTimelineEntry } from "./types.js"
+import { useScrollFade } from "./use-scroll-fade.js"
 
 type ConversationTextTool = Extract<ConversationTimelineEntry, { kind: "tool" }>
 type CopyStatus = "idle" | "copying" | "copied" | "error"
@@ -19,14 +22,17 @@ type CopyStatus = "idle" | "copying" | "copied" | "error"
 /** 原 Web 以 24 行作为展示“展开全部”的边界。 */
 const COLLAPSE_LINES = 24
 
-/** 摘要像路径时（含 /、无空白）拆成可省略的目录与完整显示的文件名。 */
+/** 摘要像路径时（含 /、无空白）拆成从前端省略的目录与完整显示的文件名。 */
 function PathSummary({ text }: { text: string }): ReactNode {
-  if (!text.includes("/") || /\s/.test(text)) return <span className="wb-conversation-tool-summary">{text}</span>
+  if (!text.includes("/") || /\s/.test(text)) return <span className="wb-conversation-tool-summary" title={text}>{text}</span>
   const cut = text.lastIndexOf("/")
+  const dir = text.slice(0, cut)
+  const name = text.slice(cut + 1)
   return (
-    <span className="wb-conversation-tool-summary">
-      <span className="wb-conversation-tool-summary-dir">{text.slice(0, cut + 1)}</span>
-      <span className="wb-conversation-tool-summary-name">{text.slice(cut + 1)}</span>
+    <span className="wb-conversation-tool-summary" dir="ltr" title={text}>
+      {dir ? <span className="wb-conversation-tool-summary-dir">{dir}</span> : null}
+      <span className="wb-conversation-tool-summary-sep">/</span>
+      <span className="wb-conversation-tool-summary-name">{name}</span>
     </span>
   )
 }
@@ -61,10 +67,18 @@ export function ConversationToolCard({
   const statusLabel = tool.status === "running" ? "运行中" : tool.status === "failed" ? "失败" : "已完成"
   const Icon = tool.tone === "read" ? IconFileText : tool.tone === "write" ? IconFilePencil : IconTool
   const failed = tool.status === "failed"
+  const diffStats = useMemo(() => summarizeToolDiffs(blocks), [blocks])
+  const durationText = formatDuration(tool.durationMs)
+  const canToggle = Boolean(expandable && onToggle)
 
   const head = (
     <>
-      <Icon aria-hidden="true" focusable="false" className="wb-conversation-tool-icon" data-failed={failed || undefined} />
+      <span className="wb-conversation-icon-slot" aria-hidden="true">
+        <Icon aria-hidden="true" focusable="false" className="wb-conversation-tool-icon" data-failed={failed || undefined} />
+        {canToggle ? (
+          <IconChevronRight aria-hidden="true" focusable="false" className={expanded ? "wb-conversation-chevron is-expanded" : "wb-conversation-chevron"} />
+        ) : null}
+      </span>
       <span
         ref={shimmerRef}
         className={shimmerRef ? "wb-conversation-tool-label wb-conversation-shimmer" : "wb-conversation-tool-label"}
@@ -73,18 +87,29 @@ export function ConversationToolCard({
         {tool.label}
       </span>
       {tool.summary ? <PathSummary text={tool.summary} /> : null}
-      <span className="wb-conversation-tool-status" role="img" aria-label={statusLabel} title={statusLabel}>
+      {diffStats ? (
+        <span className="wb-conversation-diff-count" aria-label={`新增 ${diffStats.added} 行，删除 ${diffStats.removed} 行`}>
+          {diffStats.added > 0 ? <span className="wb-conversation-diff-add-count">+{diffStats.added}</span> : null}
+          {diffStats.removed > 0 ? <span className="wb-conversation-diff-del-count">−{diffStats.removed}</span> : null}
+        </span>
+      ) : null}
+      <span
+        className="wb-conversation-tool-status"
+        role="img"
+        aria-label={durationText ? `${statusLabel} · ${durationText}` : statusLabel}
+        title={durationText ? `${statusLabel} · ${durationText}` : statusLabel}
+      >
         {tool.status === "running" ? <IconLoader2 aria-hidden="true" className="wb-conversation-spin" />
           : failed ? <span className="wb-conversation-tool-failed-badge">失败</span>
             : null}
+        {durationText ? <span className="wb-conversation-tool-duration">{durationText}</span> : null}
       </span>
-      {expandable && onToggle ? <IconChevronRight aria-hidden="true" focusable="false" className={expanded ? "wb-conversation-chevron is-expanded" : "wb-conversation-chevron"} /> : null}
     </>
   )
 
   return (
     <div className={`wb-conversation-tool-row wb-conversation-tool-${tool.status}`} data-tone={tool.tone} data-child-tool={Boolean(tool.parentToolId) || undefined}>
-      {expandable && onToggle ? (
+      {canToggle ? (
         <button
           type="button"
           className="wb-conversation-tool-header"
@@ -112,12 +137,12 @@ export function ConversationToolCard({
             ) : null}
             {hasExtension ? <div className="wb-conversation-tool-extension">{detail?.extension}</div> : null}
             {hasArguments ? (
-              <details className="wb-conversation-detail-card wb-conversation-arguments">
-                <summary className="wb-conversation-detail-header wb-conversation-arguments-summary">
-                  <span className="wb-conversation-detail-title">参数</span>
+              <details className="wb-conversation-arguments">
+                <summary className="wb-conversation-arguments-summary">
                   <IconChevronRight aria-hidden="true" className="wb-conversation-detail-chevron" />
+                  <span className="wb-conversation-detail-title">参数</span>
                 </summary>
-                <div className="wb-conversation-detail-body" data-clamped="false">
+                <div className="wb-conversation-arguments-body">
                   <pre className="wb-conversation-detail-pre">{prettifyObject(argumentsText) ?? argumentsText}</pre>
                 </div>
               </details>
@@ -148,6 +173,11 @@ function ConversationToolOutput({
   const displayed = prettifyObject(text) ?? text
   const lines = blocks.length ? countToolBlockLines(blocks) : displayed.split("\n").length
   const collapsible = lines > COLLAPSE_LINES
+  const clamped = collapsible && !expanded
+  const scroll = useScrollFade({
+    enabled: true,
+    refreshKey: `${blocks.length}:${displayed.length}:${expanded}`,
+  })
   const [status, setStatus] = useState<CopyStatus>("idle")
   const mounted = useRef(false)
   const request = useRef(0)
@@ -188,22 +218,24 @@ function ConversationToolOutput({
   }
 
   return (
-    <section className="wb-conversation-detail-card">
-      <header className="wb-conversation-detail-header">
-        <span className="wb-conversation-detail-title">输出</span>
-        <span className="wb-conversation-detail-meta">{lines} 行</span>
-        <button
-          type="button"
-          className={status === "copied" ? "wb-conversation-detail-copy is-copied" : "wb-conversation-detail-copy"}
-          aria-label="复制输出"
-          title={canCopy ? "复制输出" : "当前无法复制，请手动选择文本"}
-          disabled={!canCopy || status === "copying"}
-          onClick={() => { void copy() }}
-        >
-          {status === "copied" ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}
-        </button>
-      </header>
-      <div className="wb-conversation-detail-body" data-clamped={collapsible && !expanded}>
+    <section className="wb-conversation-tool-surface">
+      <button
+        type="button"
+        className={status === "copied" ? "wb-conversation-detail-copy wb-conversation-detail-copy-float is-copied" : "wb-conversation-detail-copy wb-conversation-detail-copy-float"}
+        aria-label="复制输出"
+        title={canCopy ? "复制输出" : "当前无法复制，请手动选择文本"}
+        disabled={!canCopy || status === "copying"}
+        onClick={() => { void copy() }}
+      >
+        {status === "copied" ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}
+      </button>
+      <div
+        ref={scroll.ref}
+        className="wb-conversation-detail-body"
+        data-clamped={clamped}
+        data-fade-top={scroll.fadeTop || undefined}
+        data-fade-bottom={scroll.fadeBottom || undefined}
+      >
         {blocks.length ? <ConversationToolBlocks blocks={blocks} rendering={rendering} /> : <pre className="wb-conversation-detail-pre">{displayed}</pre>}
       </div>
       {collapsible ? (
