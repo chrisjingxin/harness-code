@@ -278,6 +278,11 @@ export class PersonalStore {
   readonly #authorizing = new Map<string, Promise<PersonalResult<Authorized>>>()
   readonly #root: string
 
+  readonly #cacheListeners = new Set<(event: { readonly key: Extract<PersonalKey, { kind: "conversation" }>; readonly revision: number }) => void>()
+  /** 已主动同步的缓存成功落盘后通知，不触发任何远端正文读取。 */
+  onConversationCacheChanged(listener: (event: { readonly key: Extract<PersonalKey, { kind: "conversation" }>; readonly revision: number }) => void): () => void {
+    this.#cacheListeners.add(listener); return () => this.#cacheListeners.delete(listener)
+  }
   constructor(
     private readonly identity: CollaborationState,
     private readonly origin: string,
@@ -501,6 +506,9 @@ export class PersonalStore {
         entry.data = next
       }
       while (entry.flushed < (revision as number)) await this.#write(authorized.name, entry)
+      if (key.kind === "conversation" && (candidate as ConversationPersonal).syncCache && this.#current(authorized.identity)) {
+        for (const listener of this.#cacheListeners) { try { listener({ key: structuredClone(key), revision: revision as number }) } catch { /* 搜索投影故障不改变保存结果。 */ } }
+      }
       return ok(null)
     } catch { return fail("个人视图保存失败，请检查应用数据目录后重试。") }
   }

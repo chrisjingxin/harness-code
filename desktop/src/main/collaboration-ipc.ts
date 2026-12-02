@@ -58,6 +58,13 @@ import { bindInboxIpc } from "./inbox-ipc.js"
 import { bindWorkbenchContextIpc } from "./workbench-context/context-ipc.js"
 import { WorkbenchContextService } from "./workbench-context/service.js"
 import type { DeepLinkBroker } from "./deep-link.js"
+import { DesktopSearchRuntime } from "./search/desktop-runtime.js"
+import { isDesktopSearchRequest } from "./search/ipc.js"
+import { TaskDeliveryService } from "./task-delivery/service.js"
+import { isTaskDeliveryInput, isTaskDeliverySelection } from "./task-delivery/validation.js"
+import { AttachmentsService } from "./attachments/service.js"
+import { bindAttachmentsIpc } from "./attachments/ipc.js"
+import { attachmentChannels } from "../shared/attachments-host.js"
 
 const CONVERSATION_STATUSES = new Set(["idle", "running", "waiting_approval", "error"])
 const TASK_STATUSES = new Set(["todo", "doing", "review", "done", "cancelled"])
@@ -221,11 +228,13 @@ function isTaskStatus(value: unknown): value is TaskStatus {
 
 function isTaskTransitionRequest(value: unknown): value is TaskTransitionRequest {
   return isPlainObject(value)
+    && Object.keys(value).every(key => ["targetStatus", "expectedVersion", "requestId", "note", "delivery"].includes(key))
     && isTaskStatus(value.targetStatus)
-    && typeof value.expectedVersion === "number"
-    && typeof value.requestId === "string"
-    && (value.note === undefined || typeof value.note === "string")
-    && (value.commitSha === undefined || typeof value.commitSha === "string")
+    && isPositiveSafeInteger(value.expectedVersion)
+    && isUuid(value.requestId)
+    && (value.note === undefined || (typeof value.note === "string" && [...value.note].length <= 1024))
+    && (value.targetStatus !== "todo" || (typeof value.note === "string" && Boolean(value.note.trim())))
+    && (value.targetStatus === "review" ? isTaskDeliveryInput(value.delivery) : value.delivery === undefined)
 }
 
 function isTaskConversationRequest(value: unknown): value is TaskConversationRequest {
@@ -333,6 +342,12 @@ export function bindCollaborationIpc(
       })
     },
   })
+  const search = new DesktopSearchRuntime({ identity, client, origin: origin ?? "http://unconfigured.invalid", userData,
+    localConversations, personal, memory: context.store, workerUrl: new URL("./search-index-worker.js", import.meta.url) })
+  localConversations.prepareReferenceStore(() => search.prepareReferences())
+  const unwatchSearch = search.onChanged(status => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("workbench:search:changed", status)
+  })
   const unbindContext = bindWorkbenchContextIpc(window, trustedUrl, identity, context)
   const localImages = new LocalImageStore(join(app.getPath("userData"), "local-images"))
   const execution = createLocalExecutionCoordinator(window, identity, uploads, runtime, {
@@ -378,6 +393,7 @@ export function bindCollaborationIpc(
   const knowledgeDrafts=new KnowledgeDraftService(identity,localConversations,runtime,context,(scope,path,provider)=>execution.prepare(scope,path,provider),state=>{
     if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send("workbench:knowledge-drafts:state",state)
   },personal)
+  const taskDelivery = new TaskDeliveryService(identity, uploads, execution)
   const unbindKnowledgeDrafts=bindKnowledgeDraftIpc(window,trustedUrl,knowledgeDrafts)
   const unbindExecution = execution ? bindLocalExecutionIpc(window, trustedUrl, execution) : () => {}
   const unbindLocalConversations = bindLocalConversationsIpc(window, trustedUrl, identity, localConversations, uploads, undefined, {
@@ -394,6 +410,22 @@ export function bindCollaborationIpc(
   const unbindOrganization = bindOrganizationIpc(window, trustedUrl, identity)
   const unbindProjectUpdates = bindProjectUpdatesIpc(window, trustedUrl, identity, origin ?? "", workspaceId => context.knowledge.invalidate(workspaceId))
   const unbindInbox = bindInboxIpc(window, trustedUrl, identity, origin ?? "")
+  const attachmentService = new AttachmentsService({
+    identity,
+    root: join(userData, "shared-attachment-selections", originDigest(origin ?? "unconfigured")),
+    chooseFiles: async () => {
+      const result = await dialog.showOpenDialog(window, { title: "选择共享给项目成员的附件", properties: ["openFile", "multiSelections"] })
+      return result.canceled ? [] : result.filePaths
+    },
+    chooseSave: async name => {
+      const result = await dialog.showSaveDialog(window, { title: "另存共享附件", defaultPath: name })
+      return result.canceled ? null : result.filePath ?? null
+    },
+    notify: notice => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(attachmentChannels.notice, notice)
+    },
+  })
+  const unbindAttachments = bindAttachmentsIpc(window, trustedUrl, attachmentService)
   const unsubscribe = identity.onStateChanged(state => {
     if (state.status === "signedIn" && origin) {
       writePersistedIdentity(userData, origin, state.user, state.workspaces)
@@ -415,6 +447,8 @@ export function bindCollaborationIpc(
     },
   })
 
+  ipc.handle("workbench:search:query", 1, input => isDesktopSearchRequest(input) ? search.query(input) : formatIpcError("INVALID_REQUEST", "搜索条件无效。"))
+  ipc.handle("workbench:search:rebuild", 0, () => search.rebuildLocalIndex())
   ipc.handle("collaboration:get-state", 0, () => identity.getState())
   ipc.handle("collaboration:demo-users", 0, () => identity.listDemoUsers())
   ipc.handle("collaboration:sign-in", 1, userNo => typeof userNo === "string" && /^[0-9a-z][0-9a-z_-]{0,31}$/.test(userNo)
@@ -453,12 +487,23 @@ export function bindCollaborationIpc(
     isUuid(projectId) && isNullableUuid(afterId) ? c.listTasks(ws, projectId, afterId) : invalidAppRequest())
   handleApp("readTask", 3, (c, ws, [projectId, taskId]) =>
     isUuid(projectId) && isUuid(taskId) ? c.readTask(ws, projectId, taskId) : invalidAppRequest())
+  handleApp("listTaskSubmissions", 4, (c, ws, [projectId, taskId, afterNumber]) =>
+    isUuid(projectId) && isUuid(taskId) && (afterNumber === null || isPositiveSafeInteger(afterNumber))
+      ? c.listTaskSubmissions(ws, projectId, taskId, afterNumber) : invalidAppRequest())
+  handleApp("readTaskSubmission", 4, (c, ws, [projectId, taskId, submissionId]) =>
+    isUuid(projectId) && isUuid(taskId) && isUuid(submissionId) ? c.readTaskSubmission(ws, projectId, taskId, submissionId) : invalidAppRequest())
+  handleApp("prepareTaskDelivery", 4, (_c, ws, [projectId, taskId, selection]) =>
+    isUuid(projectId) && isUuid(taskId) && isTaskDeliverySelection(selection)
+      ? taskDelivery.prepare(ws, projectId, taskId, selection) : invalidAppRequest())
   handleApp("createTask", 3, (c, ws, [projectId, request]) =>
     isUuid(projectId) && isTaskCreateRequest(request) ? c.createTask(ws, projectId, request) : invalidAppRequest())
   handleApp("editTask", 4, (c, ws, [projectId, taskId, request]) =>
     isUuid(projectId) && isUuid(taskId) && isTaskPatchRequest(request) ? c.editTask(ws, projectId, taskId, request) : invalidAppRequest())
-  handleApp("transitionTask", 4, (c, ws, [projectId, taskId, request]) =>
-    isUuid(projectId) && isUuid(taskId) && isTaskTransitionRequest(request) ? c.transitionTask(ws, projectId, taskId, request) : invalidAppRequest())
+  handleApp("transitionTask", 4, async (c, ws, [projectId, taskId, request]) => {
+    if (!isUuid(projectId) || !isUuid(taskId) || !isTaskTransitionRequest(request)) return invalidAppRequest()
+    const verified = await taskDelivery.verify(ws, projectId, taskId, request)
+    return verified.ok ? c.transitionTask(ws, projectId, taskId, request) : verified
+  })
   handleApp("linkTaskConversation", 4, (c, ws, [projectId, taskId, request]) =>
     isUuid(projectId) && isUuid(taskId) && isTaskConversationRequest(request) ? c.linkTaskConversation(ws, projectId, taskId, request) : invalidAppRequest())
   handleApp("listKnowledge", 4, (c, ws, [query, afterId, options]) =>
@@ -568,6 +613,9 @@ export function bindCollaborationIpc(
     if (closeTimer) clearTimeout(closeTimer)
     unbindKnowledgeDrafts()
     void knowledgeDrafts.dispose().catch(()=>{})
+    taskDelivery.dispose()
+    unwatchSearch()
+    void search.dispose().catch(() => {})
     unbindContext()
     void context.dispose().catch(() => {})
     void execution.dispose().catch(() => {})
@@ -578,6 +626,7 @@ export function bindCollaborationIpc(
     unbindOrganization()
     unbindProjectUpdates()
     unbindInbox()
+    unbindAttachments()
     deepLinkBroker?.setSignedIn(false)
     identity.dispose()
     ipc.dispose()

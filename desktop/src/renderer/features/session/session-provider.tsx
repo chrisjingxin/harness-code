@@ -45,6 +45,9 @@ export type SessionPageController = {
   readonly currentUserId: string
   readonly conversations: readonly ProjectConversationSummary[]
   readonly syncStates: Readonly<Record<string, SessionSyncState>>
+  readonly searchReveals?: Readonly<Record<string, import("./contracts.js").SessionSearchReveal>>
+  onSyncSearchHit?(conversationId: string): Promise<import("./contracts.js").SearchRevealResult>
+  onCloseSearchReveal?(conversationId: string): void
   readonly localTurnsByConversation?: Readonly<Record<string, readonly LocalConversationTurn[]>>
   readonly personalStates: Readonly<Record<string, ConversationPersonalState>>
   readonly sentImagesByConversation?: Readonly<Record<string, Readonly<Record<string, readonly PersonalDraftImage[]>>>>
@@ -83,6 +86,7 @@ export type SessionPageController = {
   renderLocalRight?(context: { scope: ProjectNavigationScope; conversation: ProjectConversationSummary; slot: WorkbenchRightSlot }): ReactNode | null
   getCentralFiles?(context: { scope: ProjectNavigationScope; conversation: ProjectConversationSummary }): SessionCentralFilesState | undefined
   renderSessionHeader?(conversation: ProjectConversationSummary): ReactNode
+  renderAttachments?(conversation: ProjectConversationSummary): ReactNode
 }
 
 /** 根据实时控制器构造符合 HC-217 协议的会话页面提供者。 */
@@ -157,10 +161,12 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
         )
       }
 
-      const kind = classify(conversation)
+      const searchReveal = controller.searchReveals?.[conversation.conversationId]
+      const kind = searchReveal ? conversation.ownerUserId === controller.currentUserId ? "remote_self" : "remote_other" : classify(conversation)
       const ownerName = controller.resolveOwnerName(conversation.ownerUserId)
       const isLocal = kind === "local"
-      const syncState = controller.syncStates[conversation.conversationId] ?? emptySyncState()
+      const baseSyncState = controller.syncStates[conversation.conversationId] ?? emptySyncState()
+      const syncState = searchReveal?.readingWindow ? { ...baseSyncState, messages: searchReveal.readingWindow } : baseSyncState
       const syncStatus = deriveSyncStatus({
         kind,
         remoteSyncedSequence: conversation.syncedSequence,
@@ -196,6 +202,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
           <LocalSessionPage
             scope={convScope}
             headerBar={controller.renderSessionHeader?.(conversation)}
+            attachmentsSlot={controller.renderAttachments?.(conversation)}
             visible={visible}
             conversation={conversation}
             directoryPath={controller.directories[conversation.conversationId] ?? null}
@@ -234,6 +241,12 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
 
       return (
         <RemoteSessionPage
+          revealTarget={!searchReveal?.needsSync ? searchReveal?.target : null}
+          searchReveal={searchReveal}
+          onSyncSearchHit={controller.onSyncSearchHit ? () => controller.onSyncSearchHit!(conversation.conversationId) : undefined}
+          onQuoteSearchHit={searchReveal && !searchReveal.needsSync && controller.hooks?.onQuoteSearchMessage ? () => controller.hooks!.onQuoteSearchMessage!(conversation, searchReveal.locator.sequence) : undefined}
+          onCloseSearchReveal={controller.onCloseSearchReveal ? () => controller.onCloseSearchReveal!(conversation.conversationId) : undefined}
+          attachmentsSlot={controller.renderAttachments?.(conversation)}
           scope={convScope}
           visible={visible}
           kind={kind}

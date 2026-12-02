@@ -158,8 +158,21 @@ export type SessionReferenceDraftResult =
   | { readonly ok: true; readonly value: { readonly conversationId: string; readonly draftRevision: number } }
   | { readonly ok: false; readonly message: string; readonly preparedConversationId?: string }
 
+export type SearchRevealResult = { readonly status: "located" | "needs_sync" | "unavailable"; readonly message?: string }
+export interface SessionSearchReveal {
+  readonly locator: Extract<import("@workbench/collaboration-client/types").CloudSearchLocator, { kind: "shared_message" }>
+  readonly target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
+  readonly needsSync: boolean
+  readonly message: string
+  readonly readingWindow?: readonly HistoryMessage[]
+}
+
 /** 供 HC-219 / HC-220 消费的桌面前端内部集成能力。 */
 export type SessionIntegrationApi = {
+  /** 只重新授权并读已存缓存，首次定位不调用 history。 */
+  revealSearchHit(scope: ProjectNavigationScope, locator: SessionSearchReveal["locator"], target: SessionSearchReveal["target"]): Promise<SearchRevealResult>
+  /** 仅由用户明确按钮调用；过早的已裁剪目标使用有限阅读窗口。 */
+  syncAndRevealSearchHit(scope: ProjectNavigationScope, locator: SessionSearchReveal["locator"]): Promise<SearchRevealResult>
   /** 仅刷新项目会话列表元数据并对比生成“有更新”标记，绝不下载正文。 */
   refreshMetadata(scope: ProjectNavigationScope): Promise<void>
   /** 返回当前范围内已经取得的会话简报，供选择和定位。 */
@@ -180,6 +193,7 @@ export type SessionIntegrationApi = {
 export type SessionExternalHooks = {
   onCreateTaskFromConversation?(conversation: ProjectConversationSummary): void
   onQuoteConversation?(conversation: ProjectConversationSummary): void
+  onQuoteSearchMessage?(conversation: ProjectConversationSummary, sequence: number | null): void
   readonly onRequestCollaborationCandidates?: ConversationActions["onRequestCollaborationCandidates"]
   readonly onSelectCollaborationCandidate?: ConversationActions["onSelectCollaborationCandidate"]
   readonly onReferenceAction?: ConversationActions["onReferenceAction"]

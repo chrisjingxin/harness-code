@@ -26,7 +26,12 @@ public final class RouteCatalog {
     public enum Auth { PUBLIC, USER }
 
     /** 单个路由规格定义 */
-    public record Route(String pattern, Set<String> methods, Auth auth, int maxBody, Map<String, Pattern> query) {}
+    public record Route(String pattern, Set<String> methods, Auth auth, int maxBody, Map<String, Pattern> query) {
+        /** 只有这一条具名内容路径允许二进制；其他路由仍严格要求JSON。 */
+        public boolean acceptsBinary(String method) {
+            return "PUT".equals(method) && pattern.equals("/api/v1/workspaces/{workspaceId}/projects/{projectId}/attachments/{attachmentId}/content");
+        }
+    }
 
     /** 路由匹配命中结果 */
     public record Match(Route route, Map<String, String> path) {
@@ -94,8 +99,15 @@ public final class RouteCatalog {
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/snapshots/{snapshotId}", Set.of("GET"), Auth.USER, 0, NONE),
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks", Set.of("GET", "POST"), Auth.USER, 16384, TASK_PAGE),
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}", Set.of("GET", "PATCH"), Auth.USER, 16384, NONE),
-            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}/transitions", Set.of("POST"), Auth.USER, 16384, NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}/transitions", Set.of("POST"), Auth.USER, 65536, NONE),
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}/conversation", Set.of("PUT"), Auth.USER, 4096, NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/attachments", Set.of("GET", "POST"), Auth.USER, 4096,
+                    Map.of("afterId", ID, "limit", LIMIT, "sourceConversationId", ID)),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/attachments/{attachmentId}", Set.of("GET", "DELETE"), Auth.USER, 0, NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/attachments/{attachmentId}/content", Set.of("GET", "PUT"), Auth.USER, 20971520, NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}/submissions", Set.of("GET"), Auth.USER, 0,
+                    Map.of("afterNumber", Pattern.compile("[1-9][0-9]{0,15}"), "limit", LIMIT)),
+            new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/tasks/{taskId}/submissions/{submissionId}", Set.of("GET"), Auth.USER, 0, NONE),
             new Route("/api/v1/workspaces/{workspaceId}/knowledge", Set.of("GET", "POST"), Auth.USER, 131072, KNOWLEDGE_PAGE),
             new Route("/api/v1/workspaces/{workspaceId}/knowledge/{knowledgeId}", Set.of("GET", "PUT", "DELETE"), Auth.USER, 131072,
                     Map.of("expectedVersion", SEQUENCE, "requestId", ID)),
@@ -116,6 +128,7 @@ public final class RouteCatalog {
             new Route("/api/v1/workspaces/{workspaceId}/notifications/stream", Set.of("GET"), Auth.USER, 0, Map.of("afterId", SEQUENCE)),
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/conversations/{conversationId}/sync", Set.of("POST"), Auth.USER, 1048576, NONE),
             new Route("/api/v1/workspaces/{workspaceId}/projects/{projectId}/conversations/{conversationId}/stop-sharing", Set.of("POST"), Auth.USER, 0, NONE),
+            new Route("/api/v1/me/search", Set.of("POST"), Auth.USER, 65536, NONE),
             new Route("/api/v1/me/inbox", Set.of("GET"), Auth.USER, 0, INBOX_PAGE),
             new Route("/api/v1/me/notifications", Set.of("GET"), Auth.USER, 0, NOTIFICATION_PAGE),
             new Route("/api/v1/me/notifications/stream", Set.of("GET"), Auth.USER, 0, Map.of("afterId", SEQUENCE)),

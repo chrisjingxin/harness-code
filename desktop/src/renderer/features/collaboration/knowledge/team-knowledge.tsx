@@ -74,7 +74,7 @@ export interface TeamKnowledgeProps {
   readonly headerActions?: ReactNode
   readonly tabs?: ReactNode
   readonly initialItemId?: string
-  readonly selectedRequest?: { readonly itemId: string; readonly token: number }
+  readonly selectedRequest?: { readonly itemId: string; readonly versionId?: string; readonly snippet?: string; readonly token: number }
   versionExtras?(version: KnowledgeVersionContent): ReactNode
   onEditItem?(itemId: string): void
 }
@@ -143,6 +143,7 @@ function KnowledgePage({
 
   const selected = items.status === "ready" ? items.value.find(item => item.id === selectedId) : undefined
   const requestedTargetId = selectedRequest?.itemId || initialItemId
+  const searchNotice = selectedRequest?.versionId && selectedRequest.itemId === selectedId ? <p role="status">已打开搜索命中的固定知识版本。{selectedRequest.snippet}</p> : null
 
   useLayoutEffect(() => () => {
     contentRequest.current = null
@@ -157,7 +158,7 @@ function KnowledgePage({
   useEffect(() => {
     if (selectedRequest?.itemId) {
       setSelectedCategory("")
-      selectItem(selectedRequest.itemId)
+      selectItem(selectedRequest.itemId, selectedRequest.versionId)
     }
   }, [selectedRequest?.itemId, selectedRequest?.token])
   useEffect(() => {
@@ -211,12 +212,12 @@ function KnowledgePage({
     }
   }
 
-  function selectItem(itemId: string): void {
+  function selectItem(itemId: string, versionId?: string): void {
     selectedIdRef.current = itemId
     historyRequest.current = null
     setSelectedId(itemId)
     setHistory({ status: "closed" })
-    void loadContent(itemId)
+    void loadContent(itemId, versionId)
   }
 
   async function loadHistory(itemId: string): Promise<void> {
@@ -234,6 +235,7 @@ function KnowledgePage({
   const historyAvailable = Boolean(actions.readHistory && actions.readVersion)
   return (
     <section className="team-knowledge-page page-shell" aria-label="团队知识库">
+      {searchNotice}
       {tabs}
       <header className="page-head team-knowledge-head">
         <div>

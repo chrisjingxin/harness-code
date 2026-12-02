@@ -67,11 +67,14 @@ import { matchTurnSpans } from "./turn-checkpoint-model.js"
 import { PromptQueuePanel } from "./prompt-queue-panel.js"
 
 export type LocalSessionPageProps = {
+  readonly revealTarget?: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
   readonly scope: ConversationScope
   /** 个人未发布或无团队会话传入真实可空执行作用域；缺省时回退到 UI 作用域与 conversation.projectId。 */
   readonly executionScope?: SessionExecutionScope
   /** 可选顶部会话元信息栏（团队上下文芯片、可见性芯片与发布/停止共享操作）。 */
   readonly headerBar?: ReactNode
+  /** 项目共享资料区独立于聊天正文和输入附件，不自动发送给Agent。 */
+  readonly attachmentsSlot?: ReactNode
   readonly visible: boolean
   readonly conversation: ProjectConversationSummary
   readonly directoryPath: string | null
@@ -104,8 +107,10 @@ const PLAN_PRIORITY_LABEL = {
 
 export function LocalSessionPage({
   scope,
+  revealTarget,
   executionScope,
   headerBar,
+  attachmentsSlot,
   visible,
   conversation,
   directoryPath,
@@ -953,9 +958,11 @@ export function LocalSessionPage({
       <div className={`session-chat-split${viewingSplit ? " has-split" : ""}${viewingSplit && pvMax ? " is-max" : ""}`}>
         <div className="session-conversation-column">
           {headerBar}
+          {attachmentsSlot}
           <div className="session-conversation-wrap">
             {knowledgeWorkspaceId&&<div className="knowledge-draft-entry"><KnowledgeDraftButton key={JSON.stringify([scope.accountId,knowledgeWorkspaceId,scope.conversationId])} scope={{accountId:scope.accountId,workspaceId:knowledgeWorkspaceId,projectId:executionScope ? executionScope.projectId : conversation.projectId,conversationId:conversation.conversationId}} workspaceId={knowledgeWorkspaceId} accountId={scope.accountId} disabled={!visible||!execution.getAvailability(conversation.conversationId).available}/></div>}
             <ConversationView
+            revealTarget={revealTarget}
               {...view}
               entries={renderedEntries}
               scope={scope}

@@ -10,6 +10,7 @@ import workbench.collaboration.interfaces.dto.TaskDtos;
 import workbench.collaboration.interfaces.dto.KnowledgeDtos;
 import workbench.collaboration.interfaces.dto.BoardDtos;
 import workbench.collaboration.interfaces.dto.NotificationDtos;
+import workbench.collaboration.interfaces.dto.AttachmentDtos;
 
 import com.networknt.schema.*;
 import tools.jackson.databind.JsonNode;
@@ -212,8 +213,25 @@ public final class Contracts {
                 Map.entry("ConversationSyncResponse", ConversationDtos.ConversationSyncResponse.class),
                 Map.entry("SnapshotCreateRequest", SnapshotDtos.SnapshotCreateRequest.class),
                 Map.entry("SnapshotResponse", SnapshotDtos.SnapshotResponse.class),
+                Map.entry("GlobalSearchRequest", workbench.collaboration.interfaces.dto.GlobalSearchDtos.GlobalSearchRequest.class),
+                Map.entry("GlobalSearchResponse", workbench.collaboration.interfaces.dto.GlobalSearchDtos.GlobalSearchResponse.class),
+                Map.entry("CloudSearchSourceStatus", workbench.collaboration.interfaces.dto.GlobalSearchDtos.CloudSearchSourceStatus.class),
                 Map.entry("TaskCreateRequest", TaskDtos.TaskCreateRequest.class),
                 Map.entry("TaskTransitionRequest", TaskDtos.TaskTransitionRequest.class),
+                Map.entry("TaskDetail", TaskDtos.TaskDetail.class),
+                Map.entry("TaskTransition", TaskDtos.TaskTransition.class),
+                Map.entry("TaskDeliveryRepository", TaskDtos.TaskDeliveryRepository.class),
+                Map.entry("TaskConversationReceipt", TaskDtos.TaskConversationReceipt.class),
+                Map.entry("TaskDeliveryInput", TaskDtos.TaskDeliveryInput.class),
+                Map.entry("TaskSubmissionSummary", TaskDtos.TaskSubmissionSummary.class),
+                Map.entry("TaskSubmission", TaskDtos.TaskSubmission.class),
+                Map.entry("TaskSubmissionListResponse", TaskDtos.TaskSubmissionListResponse.class),
+                Map.entry("AttachmentCreateRequest", AttachmentDtos.AttachmentCreateRequest.class),
+                Map.entry("AttachmentSummary", AttachmentDtos.AttachmentSummary.class),
+                Map.entry("AttachmentDetail", AttachmentDtos.AttachmentDetail.class),
+                Map.entry("AttachmentListQuery", AttachmentDtos.AttachmentListQuery.class),
+                Map.entry("AttachmentUsage", AttachmentDtos.AttachmentUsage.class),
+                Map.entry("AttachmentListResponse", AttachmentDtos.AttachmentListResponse.class),
                 Map.entry("KnowledgeCreateRequest", KnowledgeDtos.KnowledgeCreateRequest.class),
                 Map.entry("KnowledgeProposalCreateRequest", KnowledgeDtos.KnowledgeProposalCreateRequest.class),
                 Map.entry("KnowledgeReadRequest", KnowledgeDtos.KnowledgeReadRequest.class),

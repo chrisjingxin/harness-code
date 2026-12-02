@@ -230,6 +230,33 @@ CREATE TABLE wb_snapshot (
 
 -- ============ 产品任务、固定引用、审计与请求回执 ============
 
+-- 文件字节由受控持久目录保存；本表只保存鉴权、预约容量与完整上传确认。
+CREATE TABLE wb_project_attachment (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  attachment_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  project_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  uploader_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  source_conversation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  display_name VARCHAR(180) NOT NULL COMMENT '仅用于展示，禁止参与文件路径拼接',
+  content_type VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  size_bytes BIGINT UNSIGNED NOT NULL,
+  sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  object_key VARCHAR(160) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '服务端生成的内部键，不对客户端公开',
+  status TINYINT UNSIGNED NOT NULL COMMENT '1 uploading, 2 ready, 3 removed',
+  request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  created_at DATETIME(3) NOT NULL,
+  ready_at DATETIME(3) NOT NULL COMMENT '未确认用应用时间哨兵',
+  expires_at DATETIME(3) NOT NULL COMMENT '仅上传预约有效，ready 用应用时间哨兵',
+  reclaimed_at DATETIME(3) NOT NULL COMMENT '物理字节回收确认时间；未回收仍占容量',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_attachment_id (attachment_id),
+  UNIQUE KEY uk_project_id_uploader_id_request_id (project_id, uploader_id, request_id),
+  KEY idx_project_id_status_attachment_id (project_id, status, attachment_id),
+  KEY idx_project_id_source_conversation_id_attachment_id (project_id, source_conversation_id, attachment_id),
+  KEY idx_status_expires_at (status, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='项目共享附件预约与确认';
+
 CREATE TABLE wb_task (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   task_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -264,10 +291,41 @@ CREATE TABLE wb_task_transition (
   to_assignee_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   previous_conversation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   commit_sha VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  submission_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' COMMENT '对应固定交付；旧记录为空',
   created_at DATETIME(3) NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_task_id_version (task_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 每次提交创建新版本；验收/退回记录引用该版本，不覆盖已提交内容。
+CREATE TABLE wb_task_submission (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  submission_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  task_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  project_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  submission_number BIGINT UNSIGNED NOT NULL,
+  task_version BIGINT UNSIGNED NOT NULL,
+  submitted_by CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  created_at DATETIME(3) NOT NULL,
+  delivery_json MEDIUMTEXT NOT NULL COMMENT '固定交付和附件展示元数据，保持单一线上形状',
+  content_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_submission_id (submission_id),
+  UNIQUE KEY uk_task_id_submission_number (task_id, submission_number),
+  UNIQUE KEY uk_task_id_task_version (task_id, task_version),
+  KEY idx_project_id_task_id (project_id, task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务不可变交付版本';
+
+CREATE TABLE wb_task_submission_attachment (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  submission_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  attachment_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_submission_id_attachment_id (submission_id, attachment_id),
+  KEY idx_attachment_id (attachment_id),
+  KEY idx_task_id (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='历次交付附件引用与删除保护';
 
 CREATE TABLE wb_task_link (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

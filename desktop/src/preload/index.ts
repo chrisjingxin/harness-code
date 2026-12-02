@@ -1,6 +1,8 @@
 import type { KnowledgeDraftsHost } from "../shared/index.js"
 /** 隔离桥只转发固定桌面/身份方法；不向页面暴露 Electron 事件、IPC 对象或 Node。 */
 import { contextBridge, ipcRenderer } from "electron"
+import { createSearchHost } from "./search-api.js"
+
 import type { CollaborationHost, IdentityState } from "@workbench/collaboration-client/types"
 import type {
   CollaborationAppsHost, DesktopHost, LocalConversationsHost, LocalDirectoryHost,
@@ -9,6 +11,10 @@ import type {
 import { createInboxHost } from "./inbox-api.js"
 import { createLocalExecutionHost } from "./local-execution-api.js"
 import { createProjectUpdatesHost } from "./project-updates-api.js"
+import { createAttachmentHost } from "./attachments-api.js"
+
+contextBridge.exposeInMainWorld("search", createSearchHost(ipcRenderer))
+contextBridge.exposeInMainWorld("attachments", createAttachmentHost(ipcRenderer))
 
 const host: DesktopHost = {
   chooseDirectory: () => ipcRenderer.invoke("workbench:choose-directory"),
@@ -63,6 +69,8 @@ const projectConversations: ProjectConversationHost = {
 contextBridge.exposeInMainWorld("projectConversations", projectConversations)
 
 const localConversations: LocalConversationsHost = {
+  createLocalReference: input => ipcRenderer.invoke("workbench:local-conversations:create-reference", input),
+  readLocalReference: referenceId => ipcRenderer.invoke("workbench:local-conversations:read-reference", referenceId),
   list: filter => ipcRenderer.invoke("workbench:local-conversations:list", filter),
   get: conversationId => ipcRenderer.invoke("workbench:local-conversations:get", conversationId),
   create: input => ipcRenderer.invoke("workbench:local-conversations:create", input),
@@ -106,6 +114,9 @@ const collaborationApps: CollaborationAppsHost = {
   readSnapshot: (workspaceId, projectId, snapshotId) => ipcRenderer.invoke("workbench:collaboration-apps:readSnapshot", workspaceId, projectId, snapshotId),
   listTasks: (workspaceId, projectId, afterId) => ipcRenderer.invoke("workbench:collaboration-apps:listTasks", workspaceId, projectId, afterId),
   readTask: (workspaceId, projectId, taskId) => ipcRenderer.invoke("workbench:collaboration-apps:readTask", workspaceId, projectId, taskId),
+  listTaskSubmissions: (workspaceId, projectId, taskId, afterNumber) => ipcRenderer.invoke("workbench:collaboration-apps:listTaskSubmissions", workspaceId, projectId, taskId, afterNumber),
+  readTaskSubmission: (workspaceId, projectId, taskId, submissionId) => ipcRenderer.invoke("workbench:collaboration-apps:readTaskSubmission", workspaceId, projectId, taskId, submissionId),
+  prepareTaskDelivery: (workspaceId, projectId, taskId, selection) => ipcRenderer.invoke("workbench:collaboration-apps:prepareTaskDelivery", workspaceId, projectId, taskId, selection),
   createTask: (workspaceId, projectId, request) => ipcRenderer.invoke("workbench:collaboration-apps:createTask", workspaceId, projectId, request),
   editTask: (workspaceId, projectId, taskId, request) => ipcRenderer.invoke("workbench:collaboration-apps:editTask", workspaceId, projectId, taskId, request),
   transitionTask: (workspaceId, projectId, taskId, request) => ipcRenderer.invoke("workbench:collaboration-apps:transitionTask", workspaceId, projectId, taskId, request),

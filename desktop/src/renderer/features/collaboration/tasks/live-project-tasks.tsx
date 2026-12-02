@@ -14,6 +14,10 @@ import type { ConversationSnapshot } from "../references/conversation-references
 import { ProjectTaskDetail, ProjectTaskList, TaskMaterialCard } from "./project-tasks.js"
 import type { ProjectTaskSummary, TaskMaterial, TaskMember } from "./project-tasks.js"
 import { PublishTaskDialog } from "./publish-task-dialog.js"
+import type { AttachmentHost } from "../../../../shared/attachments-host.js"
+import { SharedAttachments } from "../attachments/shared-attachments.js"
+import { TaskDeliveryForm } from "./task-delivery-form.js"
+import { TaskSubmissionCard } from "./task-submission-card.js"
 
 export const labels: Record<TaskStatus, string> = {
   todo: "待接收", doing: "进行中", review: "待验收", done: "已完成", cancelled: "已取消",
@@ -43,6 +47,8 @@ export function useProjectTaskMetadata(host: CollaborationAppsHost | undefined, 
 
 export type TasksContext = {
   readonly host: CollaborationAppsHost
+  readonly attachments?: AttachmentHost
+  readonly canManageAttachments?: boolean
   readonly scope: ProjectNavigationScope
   readonly projectName: string
   readonly projectActive: boolean
@@ -103,7 +109,8 @@ export function ProjectTaskPublication({ context, members, draftMaterials, sourc
         const reference = parseFixedReference(id)
         if (!reference) return { status: "rejected", message: "该固定材料已不可用。" }
         if (reference.kind === "snapshot") snapshotIds.push(reference.snapshotId)
-        else knowledgeRefs.push({ knowledgeId: reference.knowledgeId, versionId: reference.versionId })
+        else if (reference.kind === "knowledge") knowledgeRefs.push({ knowledgeId: reference.knowledgeId, versionId: reference.versionId })
+        else return { status: "rejected", message: "本机固定材料只用于本人会话，请选择项目快照或团队知识。" }
       }
       const result = await host.createTask(scope.workspaceId, scope.projectId, {
         title: input.title, description: input.description, assigneeId: input.assigneeId,
@@ -188,7 +195,6 @@ export function LiveTaskDetail({
   const applying = useRef(false)
   const [description, setDescription] = useState<string | null>(null)
   const [note, setNote] = useState("")
-  const [commitSha, setCommitSha] = useState("")
   const [linkId, setLinkId] = useState("")
   const [draftAction, setDraftAction] = useState<"reference" | "start" | null>(null)
   const back = () => {
@@ -256,7 +262,7 @@ export function LiveTaskDetail({
   const display = { ...taskView(task, ownerName), description: detail.description, materials }
 
   async function write(intent: object, send: (requestId: string) => Promise<CollaborationResult<TaskDetail>>) {
-    if (applying.current) return
+    if (applying.current) return false
     const signature = JSON.stringify([task.version, intent])
     if (replay.current?.signature !== signature) replay.current = { signature, requestId: crypto.randomUUID() }
     applying.current = true
@@ -264,19 +270,20 @@ export function LiveTaskDetail({
     setNotice("")
     try {
       const result = await send(replay.current.requestId)
-      if (!mounted.current) return
-      if (!result.ok) { setNotice(result.error.message); return }
+      if (!mounted.current) return false
+      if (!result.ok) { setNotice(result.error.message); return false }
       if (result.value.task.projectId !== projectId || result.value.task.taskId !== taskId) {
         setNotice("无法确认更新结果，可使用同一请求重试。")
-        return
+        return false
       }
       setDetail(result.value)
       setDescription(null)
       setNote("")
-      setCommitSha("")
       context.refreshTaskMetadata(scope)
+      return true
     } catch {
       if (mounted.current) setNotice("更新结果待确认，可使用同一请求重试。")
+      return false
     } finally {
       applying.current = false
       if (mounted.current) setBusy(false)
@@ -284,7 +291,9 @@ export function LiveTaskDetail({
   }
 
   const transition = (status: TaskStatus) => {
-    const extra = { ...(note.trim() ? { note: note.trim() } : {}), ...(status === "review" && commitSha.trim() ? { commitSha: commitSha.trim() } : {}) }
+    if (status === "review") return
+    if (status === "todo" && !note.trim()) { setNotice("退回任务须填写理由。"); return }
+    const extra = { ...(note.trim() ? { note: note.trim() } : {}) }
     void write({ status, ...extra }, requestId => host.transitionTask(workspaceId, projectId, taskId, {
       targetStatus: status, expectedVersion: task.version, requestId, ...extra,
     }))
@@ -297,6 +306,8 @@ export function LiveTaskDetail({
     statusTone={statusBadgeTones[task.status]}
     delegated={isDelegated}
   >
+    {context.attachments && <SharedAttachments key={JSON.stringify([scope, taskId])} host={context.attachments}
+      scope={scope} writable={projectActive} canManage={context.canManageAttachments} />}
     <section className="project-task-detail-section">
       <div className="project-task-section-head">
         <h2>任务操作</h2>
@@ -332,23 +343,27 @@ export function LiveTaskDetail({
             )}>关联会话</button>
           </>}
           <button type="button" className="wb-button wb-button-primary" disabled={!canStart} onClick={() => setDraftAction("start")}>在本机开始</button>
-          <label>验收说明<textarea value={note} onChange={event => setNote(event.target.value)} /></label>
-          <label>提交标识（可选）<input value={commitSha} onChange={event => setCommitSha(event.target.value)} /></label>
-          <button type="button" className="wb-button wb-button-secondary" disabled={Boolean(commitSha.trim() && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commitSha.trim()))}
-            onClick={() => transition("review")}>提交验收</button>
         </>}
         {creator && task.status === "review" && <>
-          <label>验收说明<textarea value={note} onChange={event => setNote(event.target.value)} /></label>
+          <label>验收说明 / 退回理由（退回时必填）<textarea maxLength={1024} value={note} onChange={event => setNote(event.target.value)} /></label>
           <div className="project-task-action-row">
-            <button type="button" className="wb-button wb-button-primary" onClick={() => transition("done")}>通过验收</button>
-            <button type="button" className="wb-button wb-button-secondary" onClick={() => transition("todo")}>退回待接收</button>
+            <button type="button" className="wb-button wb-button-primary" disabled={!detail.latestSubmission} onClick={() => transition("done")}>通过验收</button>
+            <button type="button" className="wb-button wb-button-secondary" disabled={!note.trim()} onClick={() => transition("todo")}>退回待接收</button>
           </div>
         </>}
         {creator && ["todo", "doing", "review"].includes(task.status) &&
           <button type="button" className="wb-button wb-button-secondary" onClick={() => transition("cancelled")}>取消任务</button>}
       </fieldset>
+      {assignee && task.status === "doing" && <TaskDeliveryForm key={JSON.stringify([scope, taskId, task.version])}
+        host={host} attachments={context.attachments} scope={scope} taskId={taskId} version={task.version}
+        snapshotIds={detail.snapshotIds} materials={materials} conversations={sessions.listProjectConversations(scope)}
+        onSubmit={async (delivery, preparation) => Boolean(await write({ delivery }, requestId => host.transitionTask(workspaceId, projectId, taskId, {
+          targetStatus: "review", expectedVersion: preparation.expectedVersion, requestId, delivery,
+        })))} />}
       {notice && <p className="project-task-error" role="alert">{notice}</p>}
     </section>
+    <TaskSubmissionCard key={JSON.stringify([scope, taskId])} host={host} attachments={context.attachments}
+      scope={scope} taskId={taskId} latest={detail.latestSubmission} transitions={detail.transitions} ownerName={ownerName} />
     <section className="project-task-detail-section">
       <h2>流转记录</h2>
       <ol className="project-task-transitions">{detail.transitions.map(item => <li key={item.version}>

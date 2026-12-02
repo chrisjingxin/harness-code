@@ -175,6 +175,7 @@ export function ConversationView(props: ConversationViewProps): ReactElement {
     <section className="wb-conversation-view" hidden={!visible} inert={!visible} aria-label="对话">
       {slots?.aboveTimeline}
       <ConversationTimeline
+        revealTarget={props.revealTarget}
         scope={scope}
         visible={visible}
         entries={interaction ? entries.filter(entry => entry.kind !== "interaction-history" || entry.id !== interaction.id) : entries}

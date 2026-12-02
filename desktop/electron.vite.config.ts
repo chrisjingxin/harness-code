@@ -19,7 +19,13 @@ export function desktopConfig(preview: PreviewTarget | null = null) {
         exclude: ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp"],
         include: ["ajv-formats", "tough-cookie", "@agentclientprotocol/sdk"],
       })],
-      build: { outDir: profile ? resolve(profile.output, "main") : "dist/main" },
+      build: {
+        outDir: profile ? resolve(profile.output, "main") : "dist/main",
+        rollupOptions: {
+          input: { index: resolve("src/main/index.ts"), "search-index-worker": resolve("src/main/search/index-worker.ts") },
+          output: { entryFileNames: "[name].js" },
+        },
+      },
     },
     preload: {
       build: {

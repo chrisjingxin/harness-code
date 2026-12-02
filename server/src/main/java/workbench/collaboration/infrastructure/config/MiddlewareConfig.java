@@ -114,6 +114,25 @@ public class MiddlewareConfig {
         return new ElasticsearchMessageStoreAdapter(properties.getMiddleware().getElasticsearch().getUrl());
     }
 
+    /** 搜索只读模块复用现有 ES adapter；standalone 明确不启用消息全文源。 */
+    @Bean
+    workbench.collaboration.infrastructure.persistence.GlobalSearchMetadataReader globalSearchMetadata(javax.sql.DataSource source) {
+        return new workbench.collaboration.infrastructure.persistence.GlobalSearchMetadataReader(source);
+    }
+    @Bean
+    workbench.collaboration.application.port.GlobalSearchReadPort globalSearchRead(
+            workbench.collaboration.infrastructure.persistence.GlobalSearchMetadataReader metadata,
+            ElasticsearchMessageStoreAdapter search, WorkbenchProperties properties) {
+        return new workbench.collaboration.infrastructure.search.GlobalSearchReadAdapter(metadata, properties.cluster() ? search : null);
+    }
+    @Bean
+    workbench.collaboration.application.service.GlobalSearchAppService globalSearchService(
+            workbench.collaboration.infrastructure.persistence.GlobalSearchMetadataReader metadata,
+            workbench.collaboration.application.port.GlobalSearchReadPort reader,
+            workbench.collaboration.infrastructure.contract.Contracts contracts) {
+        return new workbench.collaboration.application.service.GlobalSearchAppService(metadata, reader, contracts);
+    }
+
     /**
      * 注册检索索引监听订阅：集群模式下总线文档写入 ES（按文档 ID upsert，天然幂等）。
      */

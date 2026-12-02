@@ -30,6 +30,8 @@ import {
 } from "./inbox-model.js"
 import type { InboxStreamState } from "./use-inbox.js"
 import { useInboxTaskDetail } from "./use-inbox-task-detail.js"
+import { TaskSubmissionCard } from "../collaboration/tasks/task-submission-card.js"
+import "../collaboration/tasks/task-delivery.css"
 import "./inbox.css"
 
 export type InboxPageProps = {
@@ -252,6 +254,9 @@ export function InboxPage(props: InboxPageProps) {
         {taskDetail.loadError && detail && (
           <p className="inbox-inline-error" role="alert">{taskDetail.loadError}</p>
         )}
+        {detail && collaborationApps && <TaskSubmissionCard key={selectedItem.itemKey} host={collaborationApps}
+          attachments={window.attachments} scope={{ accountId: currentUserId, workspaceId: selectedItem.workspaceId, projectId: selectedItem.projectId! }}
+          taskId={detail.task.taskId} latest={detail.latestSubmission} transitions={detail.transitions} ownerName={resolveActorName} />}
         {taskDetail.actionError && (
           <p className="inbox-inline-error" role="alert">{taskDetail.actionError}</p>
         )}
@@ -273,8 +278,9 @@ export function InboxPage(props: InboxPageProps) {
               <input
                 type="text"
                 className="inbox-review-note"
-                aria-label="验收或退回说明（可选）"
-                placeholder="填写验收意见或退回原因（可选）…"
+                aria-label="验收说明或退回理由（退回必填）"
+                placeholder="退回须填写理由；通过可填验收意见…"
+                maxLength={1024}
                 value={taskDetail.note}
                 disabled={taskDetail.busy}
                 onChange={event => taskDetail.setNote(event.target.value)}
@@ -282,7 +288,7 @@ export function InboxPage(props: InboxPageProps) {
               <button
                 type="button"
                 className="wb-button wb-button-primary wb-button-small"
-                disabled={taskDetail.busy}
+                disabled={taskDetail.busy || !detail?.latestSubmission}
                 onClick={() => { void taskDetail.transition("done") }}
               >
                 通过验收
@@ -290,7 +296,7 @@ export function InboxPage(props: InboxPageProps) {
               <button
                 type="button"
                 className="wb-button wb-button-danger wb-button-small"
-                disabled={taskDetail.busy}
+                disabled={taskDetail.busy || !taskDetail.note.trim()}
                 onClick={() => { void taskDetail.transition("todo") }}
               >
                 退回修订

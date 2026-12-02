@@ -25,6 +25,8 @@ import type {
   NotificationPreferences, NotificationPreferencesUpdateRequest,
 } from "./types/index.js"
 import type * as K from "./types/collaboration.js"
+import type { GlobalSearchRequest, GlobalSearchResponse } from "./types/search.js"
+import { projectSharedMessage } from "./shared-message-projection.js"
 import { InvalidProjectNotification, readProjectNotifications } from "./project-notification-stream.js"
 import { isNotificationCursor } from "./project-notification-cursor.js"
 
@@ -78,7 +80,16 @@ const messages: Record<CollaborationError["code"], string> = {
   REVIEW_REASON_REQUIRED: "请填写审核或复核理由",
   PROPOSER_MEMBERSHIP_CHANGED: "提议人的团队资格已变化，请重新提议",
   REPOSITORY_UNAVAILABLE: "适用仓库已不可用，请重新选择",
-
+  ATTACHMENT_TOO_LARGE: "文件超过20 MiB，请选择较小文件",
+  ATTACHMENT_TYPE_UNSUPPORTED: "该文件格式不支持共享",
+  ATTACHMENT_CONTENT_MISMATCH: "文件内容、长度或摘要与预约不符，请重新选择",
+  ATTACHMENT_UPLOAD_EXPIRED: "上传预约已过期，请重新选择文件",
+  ATTACHMENT_NOT_READY: "文件尚未完成上传确认",
+  ATTACHMENT_REFERENCED: "历次交付已引用此附件，不能删除",
+  ATTACHMENT_QUOTA_EXCEEDED: "项目附件容量不足，可删除未引用文件后重试",
+  TASK_DELIVERY_REQUIRED: "请填写交付摘要并确认本次材料",
+  TASK_SYNC_PENDING: "所选材料尚无完整同步回执，请稍后重试或选择已确认快照",
+  ATTACHMENT_STORAGE_UNAVAILABLE: "附件存储暂不可用，请稍后重试",
 }
 class ClientProblem extends Error {
   constructor(readonly code: CollaborationError["code"]) { super(code) }
@@ -89,6 +100,8 @@ interface CallOptions {
   query?: Record<string, string>
   session?: Session
   signal?: AbortSignal
+  /** 仅具名附件内容方法设置，不接受调用方任意URL或路径。 */
+  binary?: { upload?: Uint8Array; download?: { sizeBytes: number; sha256: string }; onProgress?: (transferred: number, total: number) => void }
   notifications?: {
     afterId: number
     schema?: string
@@ -180,8 +193,9 @@ export class CollaborationClient {
     try {
       if (!active()) throw new ClientProblem("NETWORK_UNAVAILABLE")
       if (options.body !== undefined && options.inputSchema && !this.#validator(options.inputSchema)(options.body)) return this.#error("INVALID_REQUEST", requestId)
-      const body = options.body === undefined ? undefined : JSON.stringify(options.body)
-      if (body && Buffer.byteLength(body) > 1_048_576) return this.#error("PAYLOAD_TOO_LARGE", requestId)
+      const binary = options.binary
+      const body = binary?.upload ? new Uint8Array(binary.upload).buffer : (options.body === undefined ? undefined : JSON.stringify(options.body))
+      if (!binary && body && Buffer.byteLength(body) > 1_048_576) return this.#error("PAYLOAD_TOO_LARGE", requestId)
       const query = options.query ? "?" + new URLSearchParams(options.query).toString() : ""
       const headers: Record<string, string> = { Origin: this.#origin, "X-Workbench-Protocol-Version": "1", "X-Request-Id": requestId }
       if (notifications) {
@@ -192,9 +206,9 @@ export class CollaborationClient {
       if (cookie) headers.Cookie = cookie
       if (method !== "GET" && session.csrf) headers["X-CSRF-TOKEN"] = session.csrf
       if (!active()) throw new ClientProblem("NETWORK_UNAVAILABLE")
-      if (body) headers["Content-Type"] = "application/json"
+      if (body) headers["Content-Type"] = binary?.upload ? "application/octet-stream" : "application/json"
       // 每条通知流最多 60 秒。保留额外时间供最后一帧到达，普通请求仍用原限时。
-      const signals = [session.abort.signal, AbortSignal.timeout(notifications ? 75_000 : 10_000)]
+      const signals = [session.abort.signal, AbortSignal.timeout(notifications ? 75_000 : binary ? 120_000 : 10_000)]
       if (options.signal) signals.push(options.signal)
       const signal = AbortSignal.any(signals)
       const response = await this.#transport(`${this.#origin}${path}${query}`, { method, headers, body, redirect: "manual", signal })
@@ -209,6 +223,29 @@ export class CollaborationClient {
           if (!active()) throw new ClientProblem("NETWORK_UNAVAILABLE")
           await session.jar.setCookie(parsed, this.#origin, { http: true })
           if (!active()) throw new ClientProblem("NETWORK_UNAVAILABLE")
+        }
+        if (binary?.download && response.ok) {
+          const expected = binary.download
+          const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+          if (response.status !== 200 || type !== "application/octet-stream" || !response.body) throw new ClientProblem("INVALID_SERVER_RESPONSE")
+          const length = response.headers.get("content-length")
+          if (length !== null && length !== String(expected.sizeBytes)) throw new ClientProblem("INVALID_SERVER_RESPONSE")
+          const reader = response.body.getReader()
+          const bytes = new Uint8Array(expected.sizeBytes)
+          let offset = 0
+          try {
+            while (true) {
+              signal.throwIfAborted()
+              const { done, value } = await reader.read()
+              if (done) break
+              if (offset + value.byteLength > bytes.byteLength) { await reader.cancel(); throw new ClientProblem("INVALID_SERVER_RESPONSE") }
+              bytes.set(value, offset); offset += value.byteLength
+              binary.onProgress?.(offset, bytes.length)
+            }
+          } finally { reader.releaseLock() }
+          if (!active() || signal.aborted) throw new ClientProblem("NETWORK_UNAVAILABLE")
+          if (offset !== bytes.length || createHash("sha256").update(bytes).digest("hex") !== expected.sha256) throw new ClientProblem("INVALID_SERVER_RESPONSE")
+          return { ok: true, value: bytes as T }
         }
         if (notifications && response.ok) {
           const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
@@ -421,6 +458,67 @@ export class CollaborationClient {
     return this.#verifySnapshot(result, projectId, { sourceConversationId: request.sourceConversationId })
   }
 
+  /** 预约与内容上传分开；只有ready响应是文件共享成功的凭据。 */
+  async createAttachment(workspaceId: string, projectId: string, request: K.AttachmentCreateRequest, signal?: AbortSignal): Promise<CollaborationResult<K.AttachmentDetail>> {
+    if (!this.#validIds(workspaceId, projectId) || !this.#validator("collaboration#AttachmentCreateRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments`, "collaboration#AttachmentDetail", { body: request, signal })
+  }
+
+  async listAttachments(workspaceId: string, projectId: string, query: K.AttachmentListQuery = {}, signal?: AbortSignal): Promise<CollaborationResult<K.AttachmentListResponse>> {
+    if (!this.#validIds(workspaceId, projectId) || !this.#validator("collaboration#AttachmentListQuery")(query)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments`, "collaboration#AttachmentListResponse", "GET", {
+      query: Object.fromEntries(Object.entries(query).map(([key, value]) => [key, String(value)])), signal,
+    })
+  }
+
+  async readAttachment(workspaceId: string, projectId: string, attachmentId: string, signal?: AbortSignal): Promise<CollaborationResult<K.AttachmentDetail>> {
+    if (!this.#validIds(workspaceId, projectId, attachmentId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments/${attachmentId}`, "collaboration#AttachmentDetail", "GET", { signal })
+  }
+
+  /** 原始字节沿用同一Cookie/CSRF与切号取消机制；进度不代表服务端ready确认。 */
+  async uploadAttachmentContent(workspaceId: string, projectId: string, attachmentId: string, bytes: Uint8Array,
+    options: K.AttachmentTransferOptions = {}): Promise<CollaborationResult<K.AttachmentDetail>> {
+    if (!this.#validIds(workspaceId, projectId, attachmentId) || !(bytes instanceof Uint8Array) || !bytes.length) return this.#error("INVALID_REQUEST")
+    if (bytes.length > 20 * 1024 * 1024) return this.#error("ATTACHMENT_TOO_LARGE")
+    const fixed = new Uint8Array(bytes)
+    options.onProgress?.(0, fixed.length)
+    const result = await this.#write<K.AttachmentDetail>(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments/${attachmentId}/content`,
+      "collaboration#AttachmentDetail", { binary: { upload: fixed }, signal: options.signal }, "PUT")
+    if (result.ok) options.onProgress?.(fixed.length, fixed.length)
+    return result
+  }
+
+  /** 下载以先前主动读取的元数据为完整性依据，最多20MiB，不暴露任意URL下载方法。 */
+  async readAttachmentContent(workspaceId: string, projectId: string, attachmentId: string,
+    expected: Pick<K.AttachmentSummary, "sizeBytes" | "sha256">, options: K.AttachmentTransferOptions = {}): Promise<CollaborationResult<Uint8Array>> {
+    if (!this.#validIds(workspaceId, projectId, attachmentId) || !expected || !Number.isSafeInteger(expected.sizeBytes)
+      || expected.sizeBytes < 1 || expected.sizeBytes > 20 * 1024 * 1024 || !/^[0-9a-f]{64}$/.test(expected.sha256)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments/${attachmentId}/content`, null, "GET", {
+      binary: { download: { sizeBytes: expected.sizeBytes, sha256: expected.sha256 }, onProgress: options.onProgress }, signal: options.signal,
+    })
+  }
+
+  async deleteAttachment(workspaceId: string, projectId: string, attachmentId: string, signal?: AbortSignal): Promise<CollaborationResult<null>> {
+    if (!this.#validIds(workspaceId, projectId, attachmentId)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/attachments/${attachmentId}`, null, { signal }, "DELETE")
+  }
+
+  async listTaskSubmissions(workspaceId: string, projectId: string, taskId: string, afterNumber: number | null = null,
+    limit = 20, signal?: AbortSignal): Promise<CollaborationResult<K.TaskSubmissionListResponse>> {
+    if (!this.#validIds(workspaceId, projectId, taskId) || (afterNumber !== null && (!Number.isSafeInteger(afterNumber) || afterNumber < 1))
+      || !Number.isInteger(limit) || limit < 1 || limit > 100) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/submissions`, "collaboration#TaskSubmissionListResponse", "GET", {
+      query: { limit: String(limit), ...(afterNumber === null ? {} : { afterNumber: String(afterNumber) }) }, signal,
+    })
+  }
+
+  async readTaskSubmission(workspaceId: string, projectId: string, taskId: string, submissionId: string,
+    signal?: AbortSignal): Promise<CollaborationResult<K.TaskSubmission>> {
+    if (!this.#validIds(workspaceId, projectId, taskId, submissionId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/projects/${projectId}/tasks/${taskId}/submissions/${submissionId}`, "collaboration#TaskSubmission", "GET", { signal })
+  }
+
   async readSnapshot(workspaceId: string, projectId: string, snapshotId: string): Promise<CollaborationResult<SnapshotResponse>> {
     if (!this.#validIds(workspaceId, projectId, snapshotId)) {
       return this.#error("INVALID_REQUEST")
@@ -613,10 +711,13 @@ export class CollaborationClient {
     if (!this.#validator("Id")(workspaceId) || !this.#validator("Id")(projectId) || !this.#validator("Id")(conversationId)) {
       return Promise.resolve(this.#error("INVALID_REQUEST"))
     }
+    let projected: ConversationSyncRequest
+    try { projected = { ...request, messages: request.messages.map(projectSharedMessage) } }
+    catch { return Promise.resolve(this.#error("INVALID_REQUEST")) }
     return this.#write(
       `/api/v1/workspaces/${workspaceId}/projects/${projectId}/conversations/${conversationId}/sync`,
       "organization#ConversationSyncResponse",
-      { body: request, inputSchema: "organization#ConversationSyncRequest", signal },
+      { body: projected, inputSchema: "organization#ConversationSyncRequest", signal },
     )
   }
 
@@ -680,6 +781,15 @@ export class CollaborationClient {
   }
 
   /** 全局待办收件箱聚合查询：跨 Workspace / 跨 Project 返回当前用户待拍板、我发起及最近 30 天已处理条目。 */
+  /** 明确输入关键词后读取有限片段；复用当前 Cookie/CSRF 和统一 JSON 契约校验。 */
+  search(input: GlobalSearchRequest, signal?: AbortSignal): Promise<CollaborationResult<GlobalSearchResponse>> {
+    const query = input.query.trim().normalize("NFKC").toLowerCase()
+    if (!query || [...query].length > 128 || new Set(query.split(/\s+/u)).size > 8) return Promise.resolve(this.#error("INVALID_REQUEST"))
+    return this.#write("/api/v1/me/search", "collaboration#GlobalSearchResponse", {
+      body: input, inputSchema: "collaboration#GlobalSearchRequest", signal,
+    })
+  }
+
   async getInbox(query: InboxQuery = {}): Promise<CollaborationResult<InboxResponse>> {
     const params: Record<string, string> = {}
     if (query.bucket !== undefined) {

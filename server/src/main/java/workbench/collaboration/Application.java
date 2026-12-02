@@ -48,7 +48,8 @@ public class Application {
      * - 入参：args 命令行入参，支持通过 "--workbench.command={command}" 指定运行模式。
      *   - "start"（默认）：启动 HTTP 协作服务；
      *   - "contracts"：执行平台与中继服务双端 JSON Schema 契约自检，零外部网络与数据库依赖；
-     *   - "init-demo"：仅执行测试演示数据初始化，完成即退出。
+     *   - "init-demo"：仅执行测试演示数据初始化，完成即退出；
+     *   - "search-index"：按显式 action 维护既有 ES 搜索字段，完成即退出，不监听端口。
      * - 异常：若传入非法命令字，抛出 IllegalArgumentException。
      *
      * @param args 命令行入参
@@ -68,7 +69,7 @@ public class Application {
         }
 
         // 命令合法性防篡改防御
-        if (!Set.of("init-demo", "init-workspace-roles", "init-knowledge", "start").contains(command)) {
+        if (!Set.of("init-demo", "init-workspace-roles", "init-knowledge", "search-index", "start").contains(command)) {
             throw new IllegalArgumentException("未知运行命令");
         }
 

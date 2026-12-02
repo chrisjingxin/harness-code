@@ -33,6 +33,7 @@ export type AdminPageProps = {
   readonly userId: string
   readonly isOffline: boolean
   readonly memoryScope: LocalExecutionScope | null
+  readonly memoryReveal?: { readonly locator: import("../../../shared/search-host.js").LocalMemoryLocator; readonly snippet: string; readonly token: number } | null
   readonly memoryWorkspaceName: string | null
   readonly onReconnect: () => void
   readonly onBackToWorkbench: () => void
@@ -53,6 +54,7 @@ export function AdminPage({
   userId,
   isOffline,
   memoryScope,
+  memoryReveal,
   memoryWorkspaceName,
   onReconnect,
   onBackToWorkbench,
@@ -142,7 +144,7 @@ export function AdminPage({
         <p className="admin-panel-desc">
           两份 Markdown 由当前 Agent 或本人维护，仅保存在本机，适用于此会话所属团队。
         </p>
-        <ProjectMemory scope={memoryScope} host={contextBridge} />
+        <ProjectMemory scope={memoryScope} host={contextBridge} reveal={memoryReveal} />
       </div>
     ) : (
       <div className="panel admin-panel">

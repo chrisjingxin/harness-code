@@ -1,0 +1,12 @@
+.task-delivery-form { margin-block: 12px; padding: 12px; border: 1px solid var(--border-soft); border-radius: var(--radius-control, 6px); }
+.task-delivery-form h3 { margin: 0 0 8px; font-size: var(--text-md, 13px); }
+.task-delivery-repository { margin-block: 8px; padding: 10px; border: 1px solid var(--border-soft); border-radius: var(--radius-control, 6px); overflow-wrap: anywhere; }
+.task-delivery-repository label { display: grid; gap: 4px; margin-bottom: 6px; }
+.task-delivery-range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.project-task-fields label.task-delivery-check { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0; font-weight: 400; }
+.project-task-fields .task-delivery-check input { flex: 0 0 auto; width: auto; margin-top: 3px; }
+.task-delivery-turns, .task-delivery-files { max-height: 250px; overflow: auto; }
+.task-submission-history { padding-left: 18px; }
+.task-submission-history .wb-button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; white-space: normal; margin-block: 4px; }
+.task-submission-history .wb-button span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.task-submission-card pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }

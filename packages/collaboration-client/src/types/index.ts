@@ -8,3 +8,5 @@ export type * from "./collaboration.js"
 export * from "./scope.js"
 
 export * from "./workspace.js"
+
+export type * from "./search.js"

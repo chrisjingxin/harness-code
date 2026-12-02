@@ -311,8 +311,8 @@ export function useConversationReferences(
   ) : null
 
   return {
-    previewConversation(conversationId: string, mention?: ConversationMentionOrigin) {
-      if (!active.current && !cardAction.current) void load({ kind: "preview", conversationId }, mention)
+    previewConversation(conversationId: string, mention?: ConversationMentionOrigin, range?: SnapshotRequestedRange) {
+      if (!active.current && !cardAction.current) void load({ kind: "preview", conversationId, ...(range ? { range } : {}) }, mention)
     },
     previewFixed(referenceId: string, mention?: ConversationMentionOrigin) {
       if (!active.current && !cardAction.current) void load({ kind: "fixed", referenceId }, mention)
@@ -368,7 +368,7 @@ function ReferenceDialog({ flow, sessions, pendingDraft, onRange, onClose, onRet
       event.preventDefault()
       onClose()
     }}>
-      <h2 id={title}>{refreshing ? "刷新引用预览" : flow.request.kind === "fixed" ? "引用团队知识" : "会话引用预览"}</h2>
+      <h2 id={title}>{refreshing ? "刷新引用预览" : flow.request.kind === "fixed" ? "固定材料引用预览" : "会话引用预览"}</h2>
       {onRange && flow.request.kind === "preview" && (flow.phase === "preview" || flow.phase === "reading" || flow.phase === "read-error") &&
         <label>取材范围 <select value={rangeId} disabled={busy || flow.phase === "reading"}
           onChange={event => onRange(ranges.find(item => item.id === event.target.value)?.range)}>

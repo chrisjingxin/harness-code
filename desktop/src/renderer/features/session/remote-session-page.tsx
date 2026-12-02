@@ -53,6 +53,12 @@ const readonlyComposer: ConversationComposerView = {
 }
 
 export type RemoteSessionPageProps = {
+  readonly onQuoteSearchHit?: () => void
+  readonly searchReveal?: import("./contracts.js").SessionSearchReveal
+  readonly onSyncSearchHit?: () => Promise<import("./contracts.js").SearchRevealResult>
+  readonly onCloseSearchReveal?: () => void
+  readonly revealTarget?: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
+  readonly attachmentsSlot?: import("react").ReactNode
   readonly scope: ConversationScope
   readonly visible: boolean
   readonly kind: Exclude<SessionKind, "local">
@@ -74,6 +80,12 @@ export type RemoteSessionPageProps = {
 
 export function RemoteSessionPage({
   scope,
+  revealTarget,
+  searchReveal,
+  onQuoteSearchHit,
+  onSyncSearchHit,
+  onCloseSearchReveal,
+  attachmentsSlot,
   visible,
   kind,
   conversation,
@@ -114,6 +126,14 @@ export function RemoteSessionPage({
       className="session-center session-remote-readonly"
       aria-label={`${conversation.title || "未命名会话"}（只读）`}
     >
+      {attachmentsSlot}
+      {searchReveal && <div className="session-inline-notice" role="status">
+        {searchReveal.message || "已定位搜索消息 · 只读"}
+        {searchReveal.needsSync && onSyncSearchHit && <button type="button" className="wb-button wb-button-primary" disabled={busy} onClick={() => { void onSyncSearchHit().then(result => setNotice(result.message ?? (result.status === "located" ? "已定位所选消息。" : "同步尚未完成。"))) }}>同步并定位到此消息</button>}
+        {onQuoteSearchHit && <button type="button" className="wb-button wb-button-secondary" onClick={onQuoteSearchHit}>引用此消息</button>}
+        {onCloseSearchReveal && <button type="button" className="wb-button wb-button-secondary" onClick={onCloseSearchReveal}>关闭搜索定位</button>}
+      </div>}
+
       {hasDownloadedMessages ? (
         <>
           <div className="session-ro-strip-wrap">
@@ -157,6 +177,7 @@ export function RemoteSessionPage({
 
           <div className="session-conversation-wrap">
             <ConversationView
+            revealTarget={revealTarget}
               scope={scope}
               visible={visible}
               entries={entries}

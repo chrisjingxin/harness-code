@@ -54,7 +54,7 @@ interface LiveTeamKnowledgeProps {
   readonly ownerName: (id: string) => string
   readonly canReference: boolean
   readonly canManage: boolean
-  readonly requestedItem?: { readonly itemId: string; readonly token: number } | null
+  readonly requestedItem?: { readonly itemId: string; readonly versionId?: string; readonly snippet?: string; readonly token: number } | null
   previewFixed(id: string): void
   refreshMetadata(scope: ProjectNavigationScope): void
 }
@@ -71,7 +71,7 @@ export function LiveTeamKnowledge({
   const [items, setItems] = useState<KnowledgeList>({ status: "loading" })
   const [editing, setEditing] = useState<{ itemId?: string } | null>(null)
   const [updated, setUpdated] = useState<{ itemId?: string; revision: number }>()
-  const [targetRequest, setTargetRequest] = useState<{ readonly itemId: string; readonly token: number } | undefined>(
+  const [targetRequest, setTargetRequest] = useState<{ readonly itemId: string; readonly versionId?: string; readonly snippet?: string; readonly token: number } | undefined>(
     requestedItem ?? undefined,
   )
   useEffect(() => { if (!canManage) setEditing(null) }, [canManage])

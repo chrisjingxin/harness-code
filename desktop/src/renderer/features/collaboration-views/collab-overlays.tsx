@@ -1,6 +1,10 @@
 /**
  * 顶栏协作成员浮层与 ⌘K 全局搜索命令面板。
  */
+import { useGlobalSearch } from "../search/use-global-search.js"
+import { SearchResultList } from "../search/search-result-list.js"
+import { canQuoteSearchHit } from "../search/search-navigation.js"
+import { orderedSearchGroups } from "../search/search-model.js"
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import type { KnowledgeSummary, TaskSummary } from "@workbench/collaboration-client/types"
@@ -321,6 +325,10 @@ export function CollabMembersPopover({
 /** ⌘K 全局搜索命令面板：覆盖个人本机会话、当前团队协作项与跨页面直达。 */
 export function CommandPaletteModal({
   open,
+  searchHost,
+  searchIdentityKey = "",
+  onOpenHit,
+  onQuoteHit,
   projectName,
   personalSessions = [],
   members = [],
@@ -337,6 +345,10 @@ export function CommandPaletteModal({
   onSelectKnowledge,
 }: {
   readonly open: boolean
+  readonly searchHost?: import("../../../shared/search-host.js").SearchHost | null
+  readonly searchIdentityKey?: string
+  readonly onOpenHit?: (hit: import("../../../shared/search-host.js").DesktopSearchHit) => void
+  readonly onQuoteHit?: (hit: import("../../../shared/search-host.js").DesktopSearchHit) => void
   readonly projectName?: string
   readonly personalSessions?: readonly PalettePersonalSessionItem[]
   readonly members?: readonly NavigationMember[]
@@ -355,6 +367,10 @@ export function CommandPaletteModal({
   const [query, setQuery] = useState("")
   const [activeIdx, setActiveIdx] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const [sourceFilter, setSourceFilter] = useState<import("../../../shared/search-host.js").DesktopSearchKind | "all">("all")
+  const search = useGlobalSearch(searchHost ?? null, open, searchIdentityKey, { query, ...(sourceFilter === "all" ? {} : { types: [sourceFilter] }) })
+  const fulltext = !!searchHost && !!query.trim()
+  const searchHits = fulltext && search.response ? orderedSearchGroups(search.response.groups).flatMap(group => group.items) : []
 
   useEffect(() => {
     if (!open) return
@@ -381,7 +397,9 @@ export function CommandPaletteModal({
     [query, personalSessions, mySessions, peerSessions, tasks, activeKnowledge, quickActions, projectName, members],
   )
 
-  const flatItems = useMemo(() => groups.flatMap(g => g.items), [groups])
+  const visibleGroups = fulltext ? groups.filter(group => group.items.every(item => item.kind === "action")) : groups
+  const flatItems = visibleGroups.flatMap(group => group.items)
+  const totalResults = searchHits.length + flatItems.length
 
   const activateItem = (item: PaletteItem | undefined) => {
     if (!item) return
@@ -402,18 +420,22 @@ export function CommandPaletteModal({
         onClose()
         return
       }
-      if (!flatItems.length) return
+      if (e.target !== inputRef.current || !totalResults) return
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault()
-        setActiveIdx(prev => (prev + (e.key === "ArrowDown" ? 1 : flatItems.length - 1)) % flatItems.length)
+        setActiveIdx(prev => (prev + (e.key === "ArrowDown" ? 1 : totalResults - 1)) % totalResults)
       } else if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault()
-        activateItem(flatItems[activeIdx] ?? flatItems[0])
+        const hit = searchHits[activeIdx]
+        if (hit) {
+          if (e.metaKey || e.ctrlKey) { if (canQuoteSearchHit(hit)) onQuoteHit?.(hit) }
+          else { onClose(); onOpenHit?.(hit) }
+        } else activateItem(flatItems[Math.max(0, activeIdx - searchHits.length)] ?? flatItems[0])
       }
     }
     document.addEventListener("keydown", onKey, true)
     return () => document.removeEventListener("keydown", onKey, true)
-  }, [open, flatItems, activeIdx])
+  }, [open, flatItems, searchHits, activeIdx, totalResults, onOpenHit, onQuoteHit])
 
   if (!open) return null
 
@@ -437,7 +459,16 @@ export function CommandPaletteModal({
 
         <div className="palette-list" role="listbox" aria-label="搜索结果">
           {metadataMessage && <div className="p-hint" role="status">{metadataMessage}</div>}
-          {groups.length === 0 ? (
+          {fulltext && <>
+            <label className="p-hint search-source-filter">来源 <select className="search-source-select" aria-label="搜索来源" value={sourceFilter} onChange={event => { setSourceFilter(event.target.value as typeof sourceFilter); setActiveIdx(0) }}>
+              <option value="all">全部</option><option value="local_message">个人会话</option><option value="shared_message">共享会话</option><option value="local_memory">本机记忆</option><option value="knowledge">团队知识</option><option value="task">任务</option>
+            </select></label>
+            {search.pending && <p className="p-hint" role="status">正在搜索…</p>}
+            {search.message && <p className="p-hint" role="alert">{search.message}</p>}
+            {search.response && <SearchResultList response={search.response} pending={search.pending} activeKey={searchHits[activeIdx]?.key}
+              onOpen={hit => { onClose(); onOpenHit?.(hit) }} onQuote={hit => { onClose(); onQuoteHit?.(hit) }} onMore={source => { void search.loadMore(source) }} />}
+          </>}
+          {visibleGroups.length === 0 && !fulltext ? (
             <div className="pop-empty">
               没有匹配的内容。
               <br />
@@ -448,11 +479,11 @@ export function CommandPaletteModal({
               {!query.trim() && (
                 <div className="p-hint">默认展示最近条目与工作台直达 · 输入关键词可检索全部 {totalAll} 条记录</div>
               )}
-              {groups.map(group => (
+              {visibleGroups.map(group => (
                 <div key={group.label}>
                   <div className="p-group">{group.label}</div>
                   {group.items.map(item => {
-                    const idx = flatIdx++
+                    const idx = flatIdx++ + searchHits.length
                     const hl = idx === activeIdx
                     return (
                       <button

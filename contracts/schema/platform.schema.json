@@ -396,7 +396,17 @@
             "KNOWLEDGE_METADATA_REQUIRED",
             "REVIEW_REASON_REQUIRED",
             "PROPOSER_MEMBERSHIP_CHANGED",
-            "REPOSITORY_UNAVAILABLE"
+            "REPOSITORY_UNAVAILABLE",
+            "ATTACHMENT_TOO_LARGE",
+            "ATTACHMENT_TYPE_UNSUPPORTED",
+            "ATTACHMENT_CONTENT_MISMATCH",
+            "ATTACHMENT_UPLOAD_EXPIRED",
+            "ATTACHMENT_NOT_READY",
+            "ATTACHMENT_REFERENCED",
+            "ATTACHMENT_QUOTA_EXCEEDED",
+            "TASK_DELIVERY_REQUIRED",
+            "TASK_SYNC_PENDING",
+            "ATTACHMENT_STORAGE_UNAVAILABLE"
           ]
         },
         "requestId": {

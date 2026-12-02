@@ -41,6 +41,8 @@ public final class ElasticsearchMessageStoreAdapter {
     private final EsMessageRequests requests;
     private final OkHttpClient http;
     private final JsonMapper json = JsonMapper.builder().build();
+    private record PreparedAt(boolean prepared, long expiresAt) {}
+    private final java.util.concurrent.ConcurrentHashMap<String, PreparedAt> preparedIndices = new java.util.concurrent.ConcurrentHashMap<>();
 
     public ElasticsearchMessageStoreAdapter(String baseUrl) {
         this(new EsMessageRequests(baseUrl), new OkHttpClient.Builder().callTimeout(2000, TimeUnit.MILLISECONDS).build());
@@ -108,7 +110,7 @@ public final class ElasticsearchMessageStoreAdapter {
         if (batch == null || batch.isEmpty()) {
             return;
         }
-        Request request = requests.bulkIndexMessages(workspaceId, batch);
+        Request request = requests.bulkIndexMessages(workspaceId, batch, projectionPrepared(EsMessageRequests.MESSAGE_INDEX));
         try (Response response = http.newCall(request).execute()) {
             if (!response.isSuccessful() || response.body() == null) {
                 String body = response.body() == null ? "" : response.body().string();
@@ -176,7 +178,7 @@ public final class ElasticsearchMessageStoreAdapter {
                 if (!source.isObject()) {
                     throw searchUnavailable();
                 }
-                Message message = json.treeToValue(source, Message.class);
+                Message message = readMessage(source);
                 long expectedSequence = afterSequence + i + 1L;
                 if (!workspaceId.equals(message.workspaceId())
                         || !conversationId.equals(message.conversationId())
@@ -215,7 +217,7 @@ public final class ElasticsearchMessageStoreAdapter {
             for (JsonNode hit : result.path("hits").path("hits")) {
                 JsonNode source = hit.path("_source");
                 if (source.isObject()) {
-                    found.add(json.treeToValue(source, Message.class));
+                    found.add(readMessage(source));
                 }
             }
             return found;
@@ -233,12 +235,12 @@ public final class ElasticsearchMessageStoreAdapter {
         JsonNode doc = json.readTree(documentJson);
         String messageId = doc.path("messageId").asString("");
         if (!messageId.isEmpty()) {
-            execute(requests.index(workspaceId, messageId, documentJson));
+            execute(requests.index(workspaceId, messageId, projected(EsMessageRequests.MESSAGE_INDEX, doc)));
             return;
         }
         String conversationId = doc.path("conversationId").asString("");
         if (!conversationId.isEmpty()) {
-            execute(requests.indexConversation(workspaceId, conversationId, documentJson));
+            execute(requests.indexConversation(workspaceId, conversationId, projected(EsMessageRequests.CONVERSATION_INDEX, doc)));
         }
     }
 
@@ -259,7 +261,7 @@ public final class ElasticsearchMessageStoreAdapter {
             if (!source.isObject() || source.path("messageId").asString("").isEmpty()) {
                 return Optional.empty();
             }
-            return Optional.of(json.treeToValue(source, Message.class));
+            return Optional.of(readMessage(source));
         });
     }
 
@@ -281,7 +283,7 @@ public final class ElasticsearchMessageStoreAdapter {
                     for (JsonNode hit : json.readTree(raw).path("hits").path("hits")) {
                         JsonNode source = hit.path("_source");
                         if (source.isObject()) {
-                            found.add(json.treeToValue(source, Message.class));
+                            found.add(readMessage(source));
                         }
                     }
                     return found;
@@ -292,7 +294,7 @@ public final class ElasticsearchMessageStoreAdapter {
     public record KnowledgeHit(String id, long version) {}
 
     public boolean indexKnowledge(String workspaceId, String knowledgeId, long version, Object document) {
-        var request = requests.indexKnowledge(workspaceId, knowledgeId, version, json.writeValueAsString(document));
+        var request = requests.indexKnowledge(workspaceId, knowledgeId, version, projected(EsMessageRequests.KNOWLEDGE_INDEX, json.valueToTree(document)));
         try (Response response = http.newCall(request).execute()) {
             // 409 表示该文档已写入更新版本，该旧版本无需再投影。
             return response.isSuccessful() || response.code() == 409;
@@ -319,6 +321,51 @@ public final class ElasticsearchMessageStoreAdapter {
         } catch (IOException failure) {
             throw searchUnavailable();
         }
+    }
+
+    /** 只缓存静态字段准备状态，不缓存成员权限；未准备时保留事实写入，等待显式维护补投影。 */
+    private boolean projectionPrepared(String index) {
+        var cached = preparedIndices.get(index);
+        if (cached != null && cached.expiresAt() > System.currentTimeMillis()) return cached.prepared();
+        boolean prepared;
+        try { prepared = new SearchIndexMaintenance(this).mappingPrepared(index); }
+        catch (RuntimeException unavailable) { prepared = false; }
+        preparedIndices.put(index, new PreparedAt(prepared, System.currentTimeMillis() + 2000));
+        return prepared;
+    }
+    private String projected(String index, JsonNode document) {
+        return json.writeValueAsString(projectionPrepared(index) ? SearchIndexMaintenance.projectedDocument(index, document) : document);
+    }
+    /** 索引新增派生字段后，历史读取仍只消费 Message 自身的 canonical 字段。 */
+    private Message readMessage(JsonNode source) {
+        return new Message(source.path("messageId").asString(), source.path("workspaceId").asString(), source.path("conversationId").asString(),
+                source.path("type").asString(), source.path("sequence").asLong(), source.path("payload").asString(), source.path("occurredAtMs").asLong());
+    }
+    static String searchJson(Object value) { return JsonMapper.builder().build().writeValueAsString(value); }
+    /** 搜索与管理都沿现有 HTTP 连接；超时/分片失败不能伪装成空结果。 */
+    JsonNode searchExchange(String method, String index, String suffix, Object body) {
+        return searchExecute(requests.searchMaintenance(method, index, suffix, body == null ? null : json.writeValueAsString(body), false));
+    }
+    JsonNode searchExecute(Request request) {
+        try (Response response = http.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) throw searchUnavailable();
+            var result = json.readTree(response.body().string());
+            if (result.path("timed_out").asBoolean(false) || result.path("_shards").path("failed").asInt(0) > 0) throw searchUnavailable();
+            return result;
+        } catch (IOException failure) { throw searchUnavailable(); }
+    }
+    JsonNode searchScroll(String scroll) { return searchExchange("POST", "", "_search/scroll", Map.of("scroll", "1m", "scroll_id", scroll)); }
+    void clearSearchScroll(String scroll) { searchExchange("DELETE", "", "_search/scroll", Map.of("scroll_id", List.of(scroll))); }
+    long searchProjectionBulk(String index, String ndjson) {
+        var result = searchExecute(requests.searchMaintenance("POST", index, "/_bulk", ndjson, true));
+        long updated = 0;
+        for (var item : result.path("items")) {
+            int status = item.path("update").path("status").asInt();
+            if (status == 409) continue; // 并发新写已经持有更新原文，下一次 inspect/reproject 再补。
+            if (status < 200 || status >= 300) throw searchUnavailable();
+            updated++;
+        }
+        return updated;
     }
 
     private static ApiProblem searchUnavailable() {

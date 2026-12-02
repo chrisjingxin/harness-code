@@ -8,8 +8,11 @@ type View = { key: string; saved?: Ready; draft: string; editing: boolean; busy:
 const blank = (key: string): View => ({ key, draft: "", editing: false, busy: false, notice: "" })
 
 /** scope 必须来自当前用户的真实本人会话；所有异步结果以范围和请求代次再次隔离。 */
-export function ProjectMemory({ scope, host }: { scope: LocalExecutionScope; host: WorkbenchContextHost }) {
+export function ProjectMemory({ scope, host, reveal }: { scope: LocalExecutionScope; host: WorkbenchContextHost;
+  reveal?: { readonly locator: import("../../../shared/search-host.js").LocalMemoryLocator; readonly snippet: string; readonly token: number } | null }) {
   const [document, select] = useState<ProjectMemoryDocument>("team")
+  const locationRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (reveal?.locator.workspaceId === scope.workspaceId) select(reveal.locator.document) }, [reveal?.token, scope.workspaceId])
   const key = JSON.stringify([scope, document])
   const activeKey = useRef(key)
   activeKey.current = key
@@ -18,6 +21,7 @@ export function ProjectMemory({ scope, host }: { scope: LocalExecutionScope; hos
   // render 阶段即隔离旧范围，不等 effect 才隐藏上一账号正文。
   const view = state.key === key ? state : blank(key)
   const dirty = view.editing && view.draft !== view.saved?.content
+  useEffect(() => { if (view.saved && reveal?.locator.workspaceId === scope.workspaceId) locationRef.current?.scrollIntoView({ block: "center" }) }, [view.saved?.revision, reveal?.token])
   function patch(change: Partial<View>) { setState(previous => previous.key === key ? { ...previous, ...change } : previous) }
   async function read(preserveDraft: boolean) {
     const version = ++generation.current
@@ -65,6 +69,9 @@ export function ProjectMemory({ scope, host }: { scope: LocalExecutionScope; hos
       <option value="team">团队工程记忆 · team.md</option>
       <option value="personal">个人工程记忆 · personal.md</option>
     </select></label>
+    {view.saved && reveal?.locator.workspaceId === scope.workspaceId && reveal.locator.document === document && <p ref={locationRef} role="status">
+      {view.saved.revision === reveal.locator.sourceRevision ? `搜索定位 · 第 ${reveal.locator.paragraph + 1} 段：${reveal.snippet}` : "文档已变化，当前显示最新原文，请重新搜索定位。"}
+    </p>}
     {view.saved && <>
       {view.editing && <label>Markdown 正文<textarea rows={12} value={view.draft} onChange={event => patch({ draft: event.target.value })} /></label>}
       <details open={!view.editing}><summary>已保存正文</summary><Markdown text={view.saved.content || "（空文档）"} /></details>

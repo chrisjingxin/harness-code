@@ -88,6 +88,26 @@ public class ServerConfiguration {
         return new HikariDataSource(config);
     }
 
+    /** 显式维护命令才允许关闭索引或重投影，普通 start 不执行任何维护动作。 */
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "workbench.command", havingValue = "search-index")
+    org.springframework.boot.ApplicationRunner searchIndexCommand(
+            workbench.collaboration.infrastructure.search.ElasticsearchMessageStoreAdapter search,
+            WorkbenchProperties properties, Environment env) {
+        return arguments -> {
+            if (!"cluster".equalsIgnoreCase(properties.getMiddleware().getMode())) throw new IllegalArgumentException("索引维护需要显式 cluster 配置。");
+            String action = env.getRequiredProperty("workbench.search-action");
+            if (!java.util.Set.of("inspect", "prepare", "reproject").contains(action)) throw new IllegalArgumentException("未知搜索维护动作");
+            var maintenance = new workbench.collaboration.infrastructure.search.SearchIndexMaintenance(search);
+            for (String index : workbench.collaboration.infrastructure.search.SearchIndexMaintenance.INDICES) {
+                if (action.equals("prepare")) maintenance.prepare(index);
+                if (action.equals("reproject")) maintenance.reproject(index);
+                var result = maintenance.inspect(index);
+                System.out.println(index + " prepared=" + result.prepared() + " pendingDocuments=" + result.pendingDocuments());
+            }
+        };
+    }
+
     /**
      * 装配数据库基础验证器，并依据启动命令执行相应的生命周期动作。
      */
@@ -107,6 +127,7 @@ public class ServerConfiguration {
             }
             case "init-workspace-roles" -> { foundation.validate(); foundation.initializeRoles(env.getRequiredProperty("workbench.roles-mapping")); }
             case "init-knowledge" -> { foundation.validate(); foundation.validateRoles(); foundation.initializeKnowledge(); }
+            case "search-index" -> foundation.validate();
             case "start" -> { foundation.validate(); foundation.validateRoles(); foundation.validateKnowledgeMetadata(); }
             default -> throw new IllegalArgumentException("未知服务端命令");
         }

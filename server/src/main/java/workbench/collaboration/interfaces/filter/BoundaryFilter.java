@@ -48,7 +48,7 @@ import java.util.UUID;
  *        [载荷与流控防御]
  *        ├── Query 参数正则白名单过滤   ──> 400 INVALID_REQUEST
  *        ├── 请求体超出允许最大字节数   ──> 413 PAYLOAD_TOO_LARGE
- *        └── Content-Type 必须为 JSON   ──> 415 UNSUPPORTED_MEDIA_TYPE
+ *        └── Content-Type 为 JSON（仅附件内容PUT允许有界原始字节） ──> 415 UNSUPPORTED_MEDIA_TYPE
  *                  │
  *                  ▼
  *        封装 CachedBodyRequest ──> 保证后续过滤器与 Controller 可反复读取同一份原始字节流
@@ -113,6 +113,15 @@ public final class BoundaryFilter extends OncePerRequestFilter {
             int maxBody = (method.equals("POST") || method.equals("PATCH") || method.equals("PUT")) ? route.maxBody() : 0;
             if (request.getContentLengthLong() > maxBody) {
                 throw new ApiProblem(413, "PAYLOAD_TOO_LARGE");
+            }
+            if (route.acceptsBinary(method)) {
+                String contentType = request.getContentType();
+                if (contentType == null || !contentType.split(";", 2)[0].trim().equalsIgnoreCase("application/octet-stream")) {
+                    throw new ApiProblem(415, "UNSUPPORTED_MEDIA_TYPE");
+                }
+                // 先经过后续用户认证/CSRF和服务授权，再消费字节；未知长度也不能越过20MiB。
+                chain.doFilter(new BoundedBodyRequest(request, maxBody), response);
+                return;
             }
             byte[] bytes = request.getInputStream().readNBytes(maxBody + 1);
             if (bytes.length > maxBody) {
@@ -192,9 +201,32 @@ public final class BoundaryFilter extends OncePerRequestFilter {
         }
     }
 
-    /**
-     * 请求体缓存包装类，允许多次从流中读取请求正文字节。
-     */
+    /** 附件上传只暴露同一条有界流，不在认证前缓存文件，也不允许重复获得计数归零的新流。 */
+    private static final class BoundedBodyRequest extends HttpServletRequestWrapper {
+        private final ServletInputStream input;
+        BoundedBodyRequest(HttpServletRequest request, int limit) throws IOException {
+            super(request);
+            ServletInputStream source = request.getInputStream();
+            input = new ServletInputStream() {
+                private int consumed;
+                private void count(int n) {
+                    if (n > 0 && (consumed += n) > limit) throw new ApiProblem(413, "ATTACHMENT_TOO_LARGE");
+                }
+                @Override public int read() throws IOException { int b = source.read(); if (b >= 0) count(1); return b; }
+                @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+                    int n = source.read(buffer, offset, Math.min(length, limit - consumed + 1)); count(n); return n;
+                }
+                @Override public boolean isFinished() { return source.isFinished(); }
+                @Override public boolean isReady() { return source.isReady(); }
+                @Override public void setReadListener(ReadListener listener) { source.setReadListener(listener); }
+                @Override public void close() throws IOException { source.close(); }
+            };
+        }
+        @Override public ServletInputStream getInputStream() { return input; }
+        @Override public BufferedReader getReader() { throw new ApiProblem(415, "UNSUPPORTED_MEDIA_TYPE"); }
+    }
+
+    /** 请求体缓存包装类，允许反复读取原有JSON正文。 */
     private static final class CachedBodyRequest extends HttpServletRequestWrapper {
         private final byte[] body;
 
