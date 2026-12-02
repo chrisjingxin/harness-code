@@ -3,8 +3,10 @@
 .markdown { min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
-.markdown p { margin: 7px 0; }
-.markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 16px 0 7px; font-family: var(--font-display); font-weight: 600; letter-spacing: 0; line-height: var(--leading-tight, 1.35); text-wrap: balance; }
+.markdown p { margin: 9px 0; }
+.markdown :is(p, li, td):not(blockquote *) { color: color-mix(in srgb, var(--text) 90%, var(--muted)); }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 16px 0 7px; font-family: var(--font-display); font-weight: 600; letter-spacing: 0; line-height: var(--leading-tight, 1.35); text-wrap: balance; color: var(--text); }
+.markdown h1 { font-size: 1.35rem; margin: 18px 0 8px; }
 .markdown h2 { font-size: 1.25rem; }
 .markdown h3 { font-size: 1.1rem; }
 .markdown h4, .markdown h5, .markdown h6 { font-size: .95rem; }
@@ -56,6 +58,7 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
 /* CodeBlock 外壳：与工具输出同层的暖色内嵌面板，无窗格式双调头带；
    语言标签是安静的小字 caption，复制按钮 hover/聚焦才现身，触屏下常显。 */
 .code-block {
+  position: relative;
   margin: 12px 0;
   border: 0;
   border-radius: var(--radius-md);
@@ -68,7 +71,8 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 6px 0 12px;
+  min-height: 28px;
+  padding: 5px 8px 3px 12px;
   font-size: var(--text-2xs);
   color: var(--subtle);
 }
@@ -82,6 +86,7 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
   font-weight: normal;
   opacity: 0.7;
 }
+.code-block-action,
 .code-block-copy {
   width: 24px;
   height: 24px;
@@ -91,22 +96,23 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
   border: none;
   cursor: pointer;
   padding: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill, 999px);
   color: var(--muted);
-  opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
-.code-block:hover .code-block-copy,
-.code-block:focus-within .code-block-copy,
-.code-block-copy:focus-visible { opacity: 1; }
-@media (pointer: coarse) { .code-block-copy { opacity: 1; } }
+.code-block-action svg,
 .code-block-copy svg { width: 14px; height: 14px; }
-.code-block-copy:hover {
+.code-block-action:hover,
+.code-block-copy:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--accent-hover);
 }
+.code-block-action[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .code-block-body {
-  padding: 6px 12px 10px;
+  padding: 4px 12px 10px;
   overflow-x: auto;
 }
 .code-block-pre {
@@ -115,6 +121,33 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.65;
+}
+.code-block[data-wrap="true"] .code-block-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-block[data-line-numbers="true"] .code-block-pre {
+  counter-reset: code-line;
+}
+.code-block-line {
+  display: block;
+  min-height: 1.65em;
+}
+.code-block[data-line-numbers="true"] .code-block-line {
+  position: relative;
+  counter-increment: code-line;
+  padding-left: 3.1em;
+}
+.code-block[data-line-numbers="true"] .code-block-line::before {
+  content: counter(code-line);
+  position: absolute;
+  left: 0;
+  width: 2.3em;
+  text-align: right;
+  color: var(--subtle);
+  opacity: 0.72;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
 }
 .code-block-pre code {
   padding: 0;
@@ -134,7 +167,24 @@ button.markdown-file-reference:focus-visible, .markdown-file-options button:focu
 .diff-code-hunk { color: var(--accent); background: var(--surface-3); }
 
 
-.code-block-actions { display: flex; align-items: center; gap: 6px; }
+.code-block-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 0 1px var(--border-soft, var(--line));
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.code-block:hover .code-block-actions,
+.code-block:focus-within .code-block-actions,
+.code-block-actions:has([aria-pressed="true"]),
+.code-block-actions:has(.code-block-unavailable) { opacity: 1; }
+@media (pointer: coarse) { .code-block-actions { opacity: 1; } }
+.code-block-unavailable { padding-inline: 6px; }
 .code-block-unavailable, .code-block-error, .markdown-link-error { color: var(--muted); font-size: var(--text-2xs); }
 .code-block-error, .markdown-link-error { color: var(--danger-text); }
 .code-block-error { display: block; padding: 0 12px 8px; }

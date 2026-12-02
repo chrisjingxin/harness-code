@@ -221,9 +221,9 @@
   --file-image: #e5b0ae;
   --elev-ring: 0 0 0 1px var(--line);
   --elev-raised: 0 0 0 1px rgba(255, 255, 255, .09), 0 2px 4px rgba(0, 0, 0, .32);
-  --elev-pop: 0 0 0 1px rgba(255, 255, 255, .12), 0 16px 40px -12px rgba(0, 0, 0, .72);
-  --panel-shadow: 0 1px 3px rgba(0, 0, 0, .24), 0 0 0 1px var(--border);
-  --elev-card: 0 0 0 1px var(--line);
+  --elev-pop: inset 0 1px 0 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(255, 255, 255, .12), 0 16px 40px -12px rgba(0, 0, 0, .72);
+  --panel-shadow: inset 0 1px 0 0 rgba(255, 255, 255, .05), 0 1px 3px rgba(0, 0, 0, .24), 0 0 0 1px var(--border);
+  --elev-card: inset 0 1px 0 0 rgba(255, 255, 255, .05), 0 0 0 1px var(--line), 0 1px 3px rgba(0, 0, 0, .28);
   --popover-shadow: 0 0 0 1px var(--border-strong), 0 16px 38px -12px rgba(0, 0, 0, .68);
   --shadow: var(--elev-pop);
   --shadow-float: var(--elev-raised);
