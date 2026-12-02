@@ -698,3 +698,35 @@ test("HC-238 supportsImagePrompt 协商与 accepted images 透传到本地时间
   assert.ok(userMsg?.kind === "message" && userMsg.role === "user")
   assert.deepEqual(userMsg.images, [img])
 })
+
+test("工具从运行态到完成态记录 durationMs（>= 1ms）", async () => {
+  let state = applyLocalExecutionUpdate(accepted(), {
+    kind: "tool",
+    turnId: "t-1",
+    tool: tool("timed-1", { title: "Read a.ts", kind: "read", status: "in_progress" }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  state = applyLocalExecutionUpdate(state, {
+    kind: "tool",
+    turnId: "t-1",
+    tool: tool("timed-1", { status: "completed", output: "ok" }),
+  })
+  const completedEntry = state.entries.find(e => e.id === "local-execution:t-1:tool:timed-1")
+  assert.equal(completedEntry?.kind, "tool")
+  if (completedEntry?.kind !== "tool") return
+  assert.equal(typeof completedEntry.durationMs, "number")
+  assert.ok((completedEntry.durationMs ?? 0) >= 1)
+
+  let runningFinishState = applyLocalExecutionUpdate(accepted(), {
+    kind: "tool",
+    turnId: "t-1",
+    tool: tool("timed-2", { title: "Bash cmd", kind: "execute", status: "in_progress" }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  runningFinishState = applyLocalExecutionUpdate(runningFinishState, { kind: "finished", turnId: "t-1" })
+  const failedEntry = runningFinishState.entries.find(e => e.id === "local-execution:t-1:tool:timed-2")
+  assert.equal(failedEntry?.kind, "tool")
+  if (failedEntry?.kind !== "tool") return
+  assert.equal(failedEntry.status, "failed")
+  assert.ok((failedEntry.durationMs ?? 0) >= 1)
+})

@@ -70,6 +70,8 @@ export type LocalExecutionView = {
   readonly syncedTurnRanges?: Readonly<Record<string, SyncedTurnRange>>
   /** 保留单条工具调用的累计元数据，防止后续仅更新 status/output 时丢失先前 diff 或位置。 */
   readonly toolSnapshots?: Readonly<Record<string, LocalAcpTool>>
+  /** 记录单条工具首次进入运行态的时间戳（毫秒），用于在终态时计算持续耗时。 */
+  readonly toolStartedAtMs?: Readonly<Record<string, number>>
   /** 记录 permission:null 清屏时的条目下标，待 answerPermission 返回确认后在原时间点回插审批历史。 */
   readonly settledPermissionAnchors?: Readonly<Record<string, { readonly turnId: string; readonly entryIndex: number }>>
 }
@@ -341,6 +343,19 @@ export function applyLocalExecutionUpdate(state: LocalExecutionView, update: Loc
       locations: update.tool.locations ?? prevSnapshot?.locations,
     }
     const status = update.tool.status
+    const nextStatus: Tool["status"] = status === "completed" || status === "failed"
+      ? status
+      : status ? "running" : existing?.status ?? "running"
+    const prevStartedAtMs = state.toolStartedAtMs?.[id]
+    const startedAtMs = prevStartedAtMs ?? (nextStatus === "running" ? Date.now() : undefined)
+    let durationMs = existing?.durationMs
+    if ((nextStatus === "completed" || nextStatus === "failed") && durationMs === undefined && startedAtMs !== undefined) {
+      const elapsed = Date.now() - startedAtMs
+      if (elapsed >= 1) durationMs = elapsed
+    }
+    const nextToolStartedAtMs = startedAtMs !== undefined && prevStartedAtMs === undefined
+      ? { ...state.toolStartedAtMs, [id]: startedAtMs }
+      : state.toolStartedAtMs
     const detail = mergeToolDetail(existing?.detail, mergedTool)
     const header = splitToolTitle(mergedTool.title, mergedTool.locations, mergedTool.diffs, mergedTool.kind)
     const item: Tool = {
@@ -349,7 +364,8 @@ export function applyLocalExecutionUpdate(state: LocalExecutionView, update: Loc
       ...(header.originalName ? { originalName: header.originalName } : {}),
       ...(header.summary ? { summary: header.summary } : {}),
       tone: toneForKind(mergedTool.kind) ?? existing?.tone ?? "neutral",
-      status: status === "completed" || status === "failed" ? status : status ? "running" : existing?.status ?? "running",
+      status: nextStatus,
+      ...(durationMs !== undefined ? { durationMs } : {}),
       ...(detail ? { detail } : {}),
       ...(mergedTool.parentToolCallId && mergedTool.parentToolCallId !== mergedTool.id
         ? { parentToolId: entryPrefix + ":tool:" + mergedTool.parentToolCallId } : {}),
@@ -362,6 +378,7 @@ export function applyLocalExecutionUpdate(state: LocalExecutionView, update: Loc
       activeTurnAssistantBreak: state.activeTurnId === update.turnId ? true : state.activeTurnAssistantBreak,
       entries,
       toolSnapshots: { ...state.toolSnapshots, [id]: mergedTool },
+      ...(nextToolStartedAtMs ? { toolStartedAtMs: nextToolStartedAtMs } : {}),
       revision: state.revision + 1,
     }
   }
@@ -447,7 +464,13 @@ export function applyLocalExecutionUpdate(state: LocalExecutionView, update: Loc
       }
     }
     if (entry.kind === "tool" && entry.id.startsWith(`${entryPrefix}:tool:`) && entry.status === "running") {
-      return { ...entry, status: "failed" as const }
+      const startedAt = state.toolStartedAtMs?.[entry.id]
+      const elapsed = startedAt !== undefined ? Date.now() - startedAt : undefined
+      return {
+        ...entry,
+        status: "failed" as const,
+        ...(elapsed !== undefined && elapsed >= 1 ? { durationMs: elapsed } : {}),
+      }
     }
     if (entry.kind === "reasoning" && entry.id.startsWith(`${entryPrefix}:reasoning:`) && entry.active) {
       return { ...entry, active: false }

@@ -1,9 +1,10 @@
 /** 代码块：当前原文 → 可选高亮或 Diff → 用户主动复制；不直接访问宿主。 */
 import { useEffect, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
-import { IconCheck, IconCopy } from "@tabler/icons-react"
-import { renderSpans } from "./render-spans.js"
+import { IconCheck, IconCopy, IconTextWrap } from "@tabler/icons-react"
+import { renderSpans, sliceSpansPerLine } from "./render-spans.js"
 import { resolveLanguage } from "./syntax/language-catalog.js"
+import type { SyntaxSpan } from "./syntax/protocol.js"
 import { useSyntaxHighlight } from "./syntax/use-syntax-highlight.js"
 import type { CodeBlockProps } from "./types.js"
 
@@ -13,6 +14,7 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
   const diff = isDiff(language, code)
   const highlight = useSyntaxHighlight({ code, language: diff || canonical === "plaintext" ? null : canonical })
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
+  const [wrap, setWrap] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const currentCode = useRef(code)
   const currentRequest = useRef(0)
@@ -45,18 +47,28 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
   }
 
   const label = canonical !== "plaintext" ? canonical : (language || "文本")
-  return <div className="code-block">
+  return <div className="code-block" data-wrap={wrap || undefined} data-line-numbers={!diff || undefined}>
     <div className="code-block-header">
       <span className="code-block-lang">{label}{highlight.status === "loading" ? <span className="code-block-loading-hint"> (高亮中)</span> : null}</span>
       <div className="code-block-actions">
         {!actions?.copyText && <span className="code-block-unavailable">复制不可用，可手动选择</span>}
+        <button
+          type="button"
+          className="code-block-action"
+          aria-label={wrap ? "取消自动换行" : "自动换行"}
+          title={wrap ? "取消自动换行" : "自动换行"}
+          aria-pressed={wrap}
+          onClick={() => setWrap(value => !value)}
+        >
+          <IconTextWrap aria-hidden="true" />
+        </button>
         <button type="button" className="code-block-copy" aria-label={actions?.copyText ? "复制代码" : "复制不可用"} title={actions?.copyText ? "复制代码" : "复制不可用，请手动选择代码"} disabled={!actions?.copyText} onClick={() => { void copy() }}>
           {copyStatus === "copied" ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />}
         </button>
       </div>
     </div>
     <div className="code-block-body"><pre className="code-block-pre"><code data-language={language || undefined} className="wb-syntax">
-      {diff ? renderDiff(code) : highlight.status === "highlighted" ? renderSpans(code, highlight.spans) : code}
+      {diff ? renderDiff(code) : renderCodeLines(code, highlight.status === "highlighted" ? highlight.spans : null)}
     </code></pre></div>
     <span className="wb-sr-only" role="status" aria-live="polite">{copyStatus === "copied" ? "代码已复制" : copyStatus === "failed" ? "复制失败，请手动选择代码" : ""}</span>
     {copyStatus === "failed" && <span className="code-block-error">复制失败，请手动选择代码</span>}
@@ -65,6 +77,20 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
 
 function isDiff(language: string, code: string): boolean {
   return ["diff", "patch", "udiff", "unified-diff"].includes(language.trim().toLowerCase()) || /^(?:diff --git |@@ .* @@|\+\+\+ |--- )/m.test(code)
+}
+
+function renderCodeLines(code: string, spans: readonly SyntaxSpan[] | null): ReactNode {
+  const normalized = code.replace(/\n$/, "")
+  const lines = normalized.split("\n")
+  const lineSpans = spans ? sliceSpansPerLine(lines, spans) : null
+  return lines.map((line, index) => {
+    const spans = lineSpans?.[index]
+    return (
+      <span key={index} className="code-block-line">
+        {spans?.length ? renderSpans(line, spans) : (line || "\n")}
+      </span>
+    )
+  })
 }
 
 function renderDiff(code: string): ReactNode {

@@ -764,6 +764,7 @@ export function LocalSessionPage({
         renderedEntries.push({
           kind: "extension",
           id: `turn-checkpoint:${turn.turnId}`,
+          coversChangedFiles: true,
           content: (
             <TurnChangedFilesCard
               turn={turn}

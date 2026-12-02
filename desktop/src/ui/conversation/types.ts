@@ -53,6 +53,7 @@ export type ConversationTimelineEntry =
       readonly summary?: string
       readonly status: "running" | "completed" | "failed"
       readonly tone: "read" | "write" | "neutral"
+      readonly durationMs?: number
       readonly detail?: ConversationToolDetailView
     }
   | {
@@ -62,7 +63,7 @@ export type ConversationTimelineEntry =
       readonly statusLabel: string
       readonly description?: string
     }
-  | { readonly kind: "extension"; readonly id: string; readonly content: ReactNode }
+  | { readonly kind: "extension"; readonly id: string; readonly coversChangedFiles?: boolean; readonly content: ReactNode }
 
 /** 调用方已投影的工具显示内容；文本和路径均只展示，不触发文件读取。 */
 export type ConversationToolBlock =

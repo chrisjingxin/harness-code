@@ -3,7 +3,7 @@
  *
  * 分段只改变展示结构，不改条目顺序与 id；个人展开状态仍按组首工具 id 派生的 key 记录。
  */
-import type { ConversationTimelineActivity, ConversationTimelineEntry } from "./types.js"
+import type { ConversationTimelineActivity, ConversationTimelineEntry, ConversationToolBlock } from "./types.js"
 
 type ToolEntry = Extract<ConversationTimelineEntry, { kind: "tool" }>
 
@@ -52,7 +52,7 @@ export function isTurnActive(entries: readonly ConversationTimelineEntry[], acti
   )
 }
 
-/** 一轮正文前的过程摘要，完成后可带真实耗时与完成时间。 */
+/** 一轮正文前的过程摘要，完成后可带真实耗时、完成时间及文件变更统计。 */
 export type ProcessSummary = {
   readonly id: string
   readonly label: string
@@ -62,6 +62,111 @@ export type ProcessSummary = {
   readonly completedAtMs?: number
   readonly durationMs?: number
   readonly agentName?: string
+  readonly changedFilesCount: number
+  readonly diffAdded: number
+  readonly diffRemoved: number
+}
+
+/** 单个工具差异块的增删行数统计。 */
+export type ToolDiffStats = {
+  readonly added: number
+  readonly removed: number
+}
+
+function countDiffBlockRows(block: Extract<ConversationToolBlock, { kind: "diff" }>): ToolDiffStats {
+  let added = 0
+  let removed = 0
+  for (const row of block.rows) {
+    if (row.kind === "add") added += 1
+    else if (row.kind === "remove") removed += 1
+  }
+  return { added, removed }
+}
+
+/** 统计工具结构化差异块中的新增与删除行数；无实际增删时返回 null。 */
+export function summarizeToolDiffs(blocks?: readonly ConversationToolBlock[]): ToolDiffStats | null {
+  if (!blocks || blocks.length === 0) return null
+  let added = 0
+  let removed = 0
+  for (const block of blocks) {
+    if (block.kind !== "diff") continue
+    const stats = countDiffBlockRows(block)
+    added += stats.added
+    removed += stats.removed
+  }
+  return added > 0 || removed > 0 ? { added, removed } : null
+}
+
+/** 一轮内由工具改动的文件汇总（按路径去重累加）。 */
+export type TurnChangedFile = {
+  readonly path: string
+  readonly added: number
+  readonly removed: number
+}
+
+function extractFilePathFromSummary(summary: string | undefined): string | null {
+  if (!summary) return null
+  const cleaned = summary.trim().replace(/:\d+(?::\d+)?$/, "").trim()
+  if (!cleaned || /\s/.test(cleaned) || cleaned.startsWith("-") || cleaned.endsWith("/")) return null
+  if (/^[a-z]+:\/\//i.test(cleaned)) return null
+  return cleaned.includes("/") || /\.[a-z0-9_-]{1,12}$/i.test(cleaned) ? cleaned : null
+}
+
+/** 汇总一轮内工具修改过的文件及增删行数，按路径去重并累加变更行数。 */
+export function deriveTurnChangedFiles(entries: readonly ConversationTimelineEntry[]): readonly TurnChangedFile[] {
+  const byPath = new Map<string, { added: number; removed: number }>()
+  const record = (path: string, added: number, removed: number) => {
+    const current = byPath.get(path)
+    if (current) {
+      current.added += added
+      current.removed += removed
+    } else {
+      byPath.set(path, { added, removed })
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.kind !== "tool" || entry.status === "failed") continue
+    const summaryPath = extractFilePathFromSummary(entry.summary)
+    for (const block of entry.detail?.blocks ?? []) {
+      if (block.kind !== "diff") continue
+      const targetPath = block.path?.trim() || summaryPath
+      if (!targetPath) continue
+      const stats = countDiffBlockRows(block)
+      record(targetPath, stats.added, stats.removed)
+    }
+    if (entry.tone === "write" && summaryPath) {
+      record(summaryPath, 0, 0)
+    }
+  }
+
+  return Array.from(byPath.entries(), ([path, stats]) => ({
+    path,
+    added: stats.added,
+    removed: stats.removed,
+  }))
+}
+
+const REASONING_PREVIEW_MAX_CHARS = 160
+
+/** 剥离推理文本中的常见 Markdown 标记并折叠为空格分隔的单行预览（上限 160 字符）。 */
+export function summarizeReasoningText(text: string): string {
+  const plain = text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s{0,3}>\s?/gm, "")
+    .replace(/^\s{0,3}(?:[-*+]|\d+\.)\s+/gm, "")
+    .replace(/[*`~]+/g, "")
+    .replace(/(^|[^\w])_+|_+([^\w]|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (plain.length <= REASONING_PREVIEW_MAX_CHARS) return plain
+  return `${plain.slice(0, REASONING_PREVIEW_MAX_CHARS - 1).trimEnd()}…`
+}
+
+/** 用户消息超过 6 行或 420 字符时默认折叠，保留展开全部入口。 */
+export function shouldCollapseUserText(text: string): boolean {
+  return text.length > 420 || text.split("\n").length > 6
 }
 
 export type TurnProcessSplit = {
@@ -110,6 +215,8 @@ export function splitTurnProcess(
   let failedCount = 0
   let interactionCount = 0
   let stepRunning = false
+  let diffAdded = 0
+  let diffRemoved = 0
   for (const entry of processEntries) {
     if (entry.kind === "reasoning") {
       thoughtCount += 1
@@ -118,12 +225,18 @@ export function splitTurnProcess(
       toolCount += 1
       if (entry.status === "failed") failedCount += 1
       if (entry.status === "running") stepRunning = true
+      const stats = summarizeToolDiffs(entry.detail?.blocks)
+      if (stats) {
+        diffAdded += stats.added
+        diffRemoved += stats.removed
+      }
     } else if (entry.kind === "interaction-history") {
       interactionCount += 1
     } else if (entry.kind === "message" && entry.role === "assistant" && entry.streaming) {
       stepRunning = true
     }
   }
+  const changedFilesCount = deriveTurnChangedFiles(processEntries).length
   const parts: string[] = []
   if (thoughtCount > 0) parts.push(thoughtCount === 1 ? "思考过程" : `思考 ${thoughtCount} 次`)
   if (toolCount > 0) parts.push(`${toolCount} 个操作`)
@@ -138,6 +251,9 @@ export function splitTurnProcess(
       completedAtMs,
       durationMs,
       agentName: completedReply?.runSummary?.agentName,
+      changedFilesCount,
+      diffAdded,
+      diffRemoved,
     },
     processSegments,
     finalEntry,
