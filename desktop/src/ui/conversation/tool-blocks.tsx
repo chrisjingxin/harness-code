@@ -6,7 +6,7 @@ import { useMemo } from "react"
 import type { ReactElement } from "react"
 import { FileReference } from "../rendering/markdown.js"
 import { renderSpans, sliceSpansPerLine } from "../rendering/render-spans.js"
-import { resolveLanguageForPath } from "../rendering/syntax/language-catalog.js"
+import { looksLikeStructuredJson, resolveLanguageForPath } from "../rendering/syntax/language-catalog.js"
 import type { LanguageId } from "../rendering/syntax/language-catalog.js"
 import type { SyntaxSpan } from "../rendering/syntax/protocol.js"
 import { useSyntaxHighlight } from "../rendering/syntax/use-syntax-highlight.js"
@@ -57,13 +57,39 @@ function PathLabel({ path, openFile }: { path: string; openFile?: RenderingActio
   return <div className="wb-conversation-block-path"><FileReference path={path} openFile={openFile}>{path}</FileReference></div>
 }
 
-function HighlightedPreBlock({ text, language }: { text: string; language: LanguageId }): ReactElement {
+export function HighlightedPreBlock({ text, language }: { text: string; language: LanguageId }): ReactElement {
   const highlight = useSyntaxHighlight({ code: text, language })
   return (
     <pre className="wb-conversation-detail-pre">
       <code className="wb-syntax">{highlight.status === "highlighted" ? renderSpans(text, highlight.spans) : text}</code>
     </pre>
   )
+}
+
+/** 识别结构化文本的语法高亮语言：先识别 JSON，其次按路径/摘要后缀或命令行工具名回退。 */
+export function inferStructuredTextLanguage(
+  text: string,
+  hint?: { readonly pathOrSummary?: string; readonly tone?: "read" | "write" | "neutral"; readonly label?: string },
+): LanguageId {
+  const trimmed = text.trim()
+  if (looksLikeStructuredJson(trimmed)) return "json"
+  if (hint?.pathOrSummary) {
+    const cleaned = hint.pathOrSummary.trim().replace(/:\d+(?:-\d+|:\d+)?$/, "").trim()
+    if (cleaned && !/\s/.test(cleaned)) {
+      const resolved = resolveLanguageForPath(cleaned)
+      if (resolved !== "plaintext") return resolved
+    }
+  }
+  const label = hint?.label?.toLowerCase() ?? ""
+  if (
+    trimmed.startsWith("$ ")
+    || /\b(?:bash|sh|shell|zsh|terminal|command|exec|run_command)\b/.test(label)
+    || hint?.label?.includes("命令")
+    || hint?.label?.includes("终端")
+  ) {
+    return "bash"
+  }
+  return "plaintext"
 }
 
 function NumberedLines({ lines, language = "plaintext" }: { lines: readonly DisplayLine[]; language?: LanguageId }): ReactElement {
@@ -171,9 +197,30 @@ function HighlightedDiffRows({ path, rows }: { path?: string; rows: readonly Dif
   )
 }
 
-export function ConversationToolBlocks({ blocks, rendering }: { blocks: readonly ConversationToolBlock[]; rendering?: RenderingActions }): ReactElement {
+export function ConversationToolBlocks({
+  blocks,
+  rendering,
+  fallbackSummary,
+  fallbackTone,
+  fallbackLabel,
+}: {
+  blocks: readonly ConversationToolBlock[]
+  rendering?: RenderingActions
+  fallbackSummary?: string
+  fallbackTone?: "read" | "write" | "neutral"
+  fallbackLabel?: string
+}): ReactElement {
   return <div className="wb-conversation-blocks">{blocks.map((block, index) => {
-    if (block.kind === "text") return <pre className="wb-conversation-detail-pre" key={index}>{block.text}</pre>
+    if (block.kind === "text") {
+      const lang = inferStructuredTextLanguage(block.text, {
+        pathOrSummary: fallbackSummary,
+        tone: fallbackTone,
+        label: fallbackLabel,
+      })
+      return lang !== "plaintext"
+        ? <HighlightedPreBlock key={index} text={block.text} language={lang} />
+        : <pre className="wb-conversation-detail-pre" key={index}>{block.text}</pre>
+    }
     if (block.kind === "json") return <HighlightedPreBlock key={index} text={block.text} language="json" />
     if (block.kind === "file") {
       return (

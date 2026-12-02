@@ -1,5 +1,5 @@
 /** 渲染器共用的语言名称：只做字符串映射，不访问文件系统或旧终端解析器。 */
-export type LanguageId = "javascript" | "typescript" | "jsx" | "tsx" | "json" | "python" | "bash" | "go" | "java" | "c" | "cpp" | "html" | "css" | "yaml" | "markdown" | "plaintext"
+export type LanguageId = "javascript" | "typescript" | "jsx" | "tsx" | "json" | "python" | "bash" | "go" | "java" | "c" | "cpp" | "rust" | "sql" | "toml" | "xml" | "html" | "css" | "yaml" | "markdown" | "plaintext"
 
 const aliases: Record<string, LanguageId> = {
   javascript: "javascript", js: "javascript", mjs: "javascript", cjs: "javascript",
@@ -7,6 +7,7 @@ const aliases: Record<string, LanguageId> = {
   jsx: "jsx", tsx: "tsx", json: "json", jsonc: "json",
   python: "python", py: "python", bash: "bash", sh: "bash", shell: "bash", zsh: "bash",
   go: "go", java: "java", c: "c", h: "c", cpp: "cpp", "c++": "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", hxx: "cpp",
+  rust: "rust", rs: "rust", sql: "sql", toml: "toml", xml: "xml", svg: "xml",
   html: "html", htm: "html", css: "css", yaml: "yaml", yml: "yaml", markdown: "markdown", md: "markdown",
   plaintext: "plaintext", text: "plaintext", txt: "plaintext", plain: "plaintext",
 }
@@ -22,4 +23,18 @@ export function resolveLanguageForPath(path?: string | null): LanguageId {
   const name = path?.replaceAll("\\", "/").split("/").at(-1) ?? ""
   const dot = name.lastIndexOf(".")
   return dot > 0 && dot < name.length - 1 ? resolveLanguage(name.slice(dot + 1)) : "plaintext"
+}
+
+/** 判断文本是否为合法 JSON 对象或数组，供未声明语言的代码块与工具详情复用。 */
+export function looksLikeStructuredJson(text: string): boolean {
+  const trimmed = text.trim()
+  if (!((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))) {
+    return false
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === "object"
+  } catch {
+    return false
+  }
 }

@@ -2,7 +2,8 @@
 import type { LanguageId } from "./language-catalog.js"
 import type { SyntaxWorkerRequest, SyntaxWorkerResponse } from "./protocol.js"
 
-const TIMEOUT_MS = 1500
+const TIMEOUT_MS = 10_000
+const IDLE_CLOSE_MS = 5000
 const MAX_CACHE_SIZE = 128
 const MAX_CACHE_BYTES = 4 * 1024 * 1024
 const MAX_CODE_BYTES = 64 * 1024
@@ -80,12 +81,7 @@ class HighlightService {
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId)
-        this.recordFatal()
         resolve({ type: "plain", requestId, reason: "timeout" })
-        if (circuitBroken) {
-          this.worker?.terminate()
-          this.worker = null
-        }
       }, TIMEOUT_MS)
       this.pending.set(requestId, { timer, resolve: response => {
         if (response.type === "highlighted") this.remember(key, response, codeBytes)
@@ -124,13 +120,28 @@ class HighlightService {
 
 let service: HighlightService | null = null
 let users = 0
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
 export function acquireHighlightService(): HighlightService {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
   service ??= new HighlightService()
   users += 1
   return service
 }
+
 export function releaseHighlightService(instance: HighlightService): void {
   if (instance !== service) return
-  users -= 1
-  if (users === 0) { service = null; instance.close() }
+  users = Math.max(0, users - 1)
+  if (users === 0 && idleTimer === null) {
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (users === 0 && service === instance) {
+        service = null
+        instance.close()
+      }
+    }, IDLE_CLOSE_MS)
+  }
 }

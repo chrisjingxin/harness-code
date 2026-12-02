@@ -5,6 +5,8 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ConversationTimeline } from "../src/ui/conversation/timeline.tsx"
 import { ConversationToolCard } from "../src/ui/conversation/tool-card.tsx"
+import { inferStructuredTextLanguage } from "../src/ui/conversation/tool-blocks.tsx"
+import { resolveLanguage } from "../src/ui/rendering/syntax/language-catalog.ts"
 import { CodeBlock } from "../src/ui/rendering/code-block.tsx"
 import {
   deriveMinimapItems,
@@ -500,4 +502,37 @@ test("CodeBlock 非 diff 代码块渲染行号与换行切换按钮，diff 保�
   }))
   assert.doesNotMatch(diffHtml, /data-line-numbers="true"/)
   assert.match(diffHtml, /class="diff-code-line diff-code-add"/)
+
+  const untaggedJsonHtml = renderToStaticMarkup(createElement(CodeBlock, {
+    code: "{\"ok\":true}",
+    language: "",
+  }))
+  assert.match(untaggedJsonHtml, /<span class="code-block-lang">json/)
+})
+
+test("工具文本、参数以及新增语言支持按上下文进入语法高亮槽位", () => {
+  assert.equal(inferStructuredTextLanguage("{\"path\":\"a.ts\"}"), "json")
+  assert.equal(inferStructuredTextLanguage("const x = 1", { pathOrSummary: "src/app.ts:10-20", tone: "read" }), "typescript")
+  assert.equal(inferStructuredTextLanguage("npm test", { label: "运行命令", tone: "neutral" }), "bash")
+  assert.equal(inferStructuredTextLanguage("普通说明文本"), "plaintext")
+  assert.equal(resolveLanguage("rs"), "rust")
+  assert.equal(resolveLanguage("sql"), "sql")
+
+  const cardHtml = renderToStaticMarkup(createElement(ConversationToolCard, {
+    tool: {
+      kind: "tool",
+      id: "tool-raw-json",
+      label: "读取配置",
+      summary: "src/config.ts:1-5",
+      status: "completed",
+      tone: "read",
+      detail: {
+        argumentsText: "{\"path\":\"src/config.ts\"}",
+        outputText: "export const port = 18084",
+      },
+    },
+    expanded: true,
+    outputExpanded: true,
+  }))
+  assert.equal((cardHtml.match(/class="wb-syntax"/g) ?? []).length, 2)
 })

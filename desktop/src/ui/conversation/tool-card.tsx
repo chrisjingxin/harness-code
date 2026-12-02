@@ -12,7 +12,13 @@ import { formatDuration } from "../common/formatters.js"
 import type { RenderingActions } from "../rendering/types.js"
 import { Disclosure } from "./disclosure.js"
 import { summarizeToolDiffs } from "./timeline-model.js"
-import { ConversationToolBlocks, countToolBlockLines, usableToolBlocks } from "./tool-blocks.js"
+import {
+  ConversationToolBlocks,
+  countToolBlockLines,
+  HighlightedPreBlock,
+  inferStructuredTextLanguage,
+  usableToolBlocks,
+} from "./tool-blocks.js"
 import type { ConversationTimelineEntry } from "./types.js"
 import { useScrollFade } from "./use-scroll-fade.js"
 
@@ -130,6 +136,9 @@ export function ConversationToolCard({
                 text={output ?? ""}
                 blocks={blocks}
                 copyText={detail?.copyText}
+                summary={tool.summary}
+                tone={tool.tone}
+                toolLabel={tool.originalName ?? tool.label}
                 expanded={outputExpanded}
                 onToggle={onToggleOutput}
                 rendering={rendering}
@@ -143,7 +152,17 @@ export function ConversationToolCard({
                   <span className="wb-conversation-detail-title">参数</span>
                 </summary>
                 <div className="wb-conversation-arguments-body">
-                  <pre className="wb-conversation-detail-pre">{prettifyObject(argumentsText) ?? argumentsText}</pre>
+                  {(() => {
+                    const formattedArgs = prettifyObject(argumentsText) ?? argumentsText
+                    const argsLang = inferStructuredTextLanguage(formattedArgs, {
+                      pathOrSummary: tool.summary,
+                      tone: tool.tone,
+                      label: tool.originalName ?? tool.label,
+                    })
+                    return argsLang !== "plaintext"
+                      ? <HighlightedPreBlock text={formattedArgs} language={argsLang} />
+                      : <pre className="wb-conversation-detail-pre">{formattedArgs}</pre>
+                  })()}
                 </div>
               </details>
             ) : null}
@@ -159,6 +178,9 @@ function ConversationToolOutput({
   text,
   blocks,
   copyText,
+  summary,
+  tone,
+  toolLabel,
   expanded,
   onToggle,
   rendering,
@@ -166,11 +188,18 @@ function ConversationToolOutput({
   text: string
   blocks: ReturnType<typeof usableToolBlocks>
   copyText?: string
+  summary?: string
+  tone: ConversationTextTool["tone"]
+  toolLabel: string
   expanded: boolean
   onToggle?: () => void
   rendering?: RenderingActions
 }): ReactElement {
   const displayed = prettifyObject(text) ?? text
+  const outputLanguage = useMemo(
+    () => (blocks.length ? "plaintext" : inferStructuredTextLanguage(displayed, { pathOrSummary: summary, tone, label: toolLabel })),
+    [blocks.length, displayed, summary, tone, toolLabel],
+  )
   const lines = blocks.length ? countToolBlockLines(blocks) : displayed.split("\n").length
   const collapsible = lines > COLLAPSE_LINES
   const clamped = collapsible && !expanded
@@ -236,7 +265,11 @@ function ConversationToolOutput({
         data-fade-top={scroll.fadeTop || undefined}
         data-fade-bottom={scroll.fadeBottom || undefined}
       >
-        {blocks.length ? <ConversationToolBlocks blocks={blocks} rendering={rendering} /> : <pre className="wb-conversation-detail-pre">{displayed}</pre>}
+        {blocks.length
+          ? <ConversationToolBlocks blocks={blocks} rendering={rendering} fallbackSummary={summary} fallbackTone={tone} fallbackLabel={toolLabel} />
+          : outputLanguage !== "plaintext"
+            ? <HighlightedPreBlock text={displayed} language={outputLanguage} />
+            : <pre className="wb-conversation-detail-pre">{displayed}</pre>}
       </div>
       {collapsible ? (
         <button type="button" className="wb-conversation-detail-expand" disabled={!onToggle} onClick={onToggle}>

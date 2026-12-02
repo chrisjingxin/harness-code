@@ -6,12 +6,13 @@ import type { SyntaxScope, SyntaxSpan, SyntaxWorkerRequest, SyntaxWorkerResponse
 function colorToScope(color?: string): SyntaxScope {
   const hex = color?.toLowerCase()
   if (hex === "#6a9955" || hex === "#6e7781" || hex === "#8b949e") return "comment"
-  if (hex === "#569cd6" || hex === "#c586c0" || hex === "#cf222e" || hex === "#ff7b72" || hex === "#d73a49") return "keyword"
+  if (hex === "#569cd6" || hex === "#c586c0" || hex === "#cf222e" || hex === "#ff7b72" || hex === "#d73a49" || hex === "#6796e6") return "keyword"
   if (hex === "#dcdcaa" || hex === "#8250df" || hex === "#d2a8ff" || hex === "#6f42c1") return "function"
   if (hex === "#9cdcfe" || hex === "#4fc1ff" || hex === "#953800" || hex === "#ffa657" || hex === "#0550ae") return "variable"
   if (hex === "#ce9178" || hex === "#d7ba7d" || hex === "#0a3069" || hex === "#a5d6ff" || hex === "#032f62") return "string"
   if (hex === "#b5cea8" || hex === "#79c0ff" || hex === "#005cc5") return "number"
   if (hex === "#4ec9b0") return "type"
+  if (hex === "#808080") return "punctuation"
   return "plain"
 }
 

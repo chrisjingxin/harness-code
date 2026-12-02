@@ -15,8 +15,12 @@ import json from "shiki/langs/json.mjs"
 import jsx from "shiki/langs/jsx.mjs"
 import markdown from "shiki/langs/markdown.mjs"
 import python from "shiki/langs/python.mjs"
+import rust from "shiki/langs/rust.mjs"
+import sql from "shiki/langs/sql.mjs"
+import toml from "shiki/langs/toml.mjs"
 import tsx from "shiki/langs/tsx.mjs"
 import typescript from "shiki/langs/typescript.mjs"
+import xml from "shiki/langs/xml.mjs"
 import yaml from "shiki/langs/yaml.mjs"
 
 import darkPlus from "shiki/themes/dark-plus.mjs"
@@ -40,6 +44,10 @@ export async function getShikiHighlighter(): Promise<HighlighterCore> {
         java,
         c,
         cpp,
+        rust,
+        sql,
+        toml,
+        xml,
         html,
         css,
         yaml,

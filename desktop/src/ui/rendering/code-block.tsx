@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { IconCheck, IconCopy, IconTextWrap } from "@tabler/icons-react"
 import { renderSpans, sliceSpansPerLine } from "./render-spans.js"
-import { resolveLanguage } from "./syntax/language-catalog.js"
+import { looksLikeStructuredJson, resolveLanguage } from "./syntax/language-catalog.js"
 import type { SyntaxSpan } from "./syntax/protocol.js"
 import { useSyntaxHighlight } from "./syntax/use-syntax-highlight.js"
 import type { CodeBlockProps } from "./types.js"
@@ -12,7 +12,14 @@ import type { CodeBlockProps } from "./types.js"
 export function CodeBlock({ code, language = "", actions }: CodeBlockProps): ReactElement {
   const canonical = resolveLanguage(language)
   const diff = isDiff(language, code)
-  const highlight = useSyntaxHighlight({ code, language: diff || canonical === "plaintext" ? null : canonical })
+  const effectiveLanguage = diff
+    ? null
+    : canonical !== "plaintext"
+      ? canonical
+      : looksLikeStructuredJson(code)
+        ? "json"
+        : null
+  const highlight = useSyntaxHighlight({ code, language: effectiveLanguage })
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
   const [wrap, setWrap] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -46,7 +53,7 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
     timer.current = setTimeout(() => setCopyStatus("idle"), 1500)
   }
 
-  const label = canonical !== "plaintext" ? canonical : (language || "文本")
+  const label = effectiveLanguage ?? (language || "文本")
   return <div className="code-block" data-wrap={wrap || undefined} data-line-numbers={!diff || undefined}>
     <div className="code-block-header">
       <span className="code-block-lang">{label}{highlight.status === "loading" ? <span className="code-block-loading-hint"> (高亮中)</span> : null}</span>
