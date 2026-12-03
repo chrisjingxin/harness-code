@@ -12,7 +12,7 @@ scope: 在 Workspace 层维护团队级 Skills 与受控 MCP Server 配置目录
 acceptance: 开发者提交 Skill 包或 MCP 配置后进入待审核，命中高危安全规则时被拦截并展示具体风险项，未审核条目不进入他人目录；管理员审核发布后，同团队成员在资产页一键启用，下一轮本机 ACP 会话实际加载该 Skill/MCP；管理员停用或下架后成员收到更新提示且不再自动透传。
 user_docs: docs/user/独立桌面工作台.md
 developer_docs: docs/developer/spec/HC-245-团队技能与MCP配置分发.md；docs/developer/plan/HC-245-团队技能与MCP配置分发.md；docs/developer/todo/HC-245-团队技能与MCP配置分发.md；docs/developer/architecture/团队资产分发.md；docs/developer/project/团队资产部署.md
-test_evidence: 2026-12-02统筹复核A/B/C源码接点、8项运行时与7项上下文发送检查及隔离正式桌面/ACP进程/HTTP MCP证据通过，本期待验收；真实模型自主效果与目标环境矩阵归HC-204
+test_evidence: 2026-12-03经用户授权部署现有服务器，Java构建101项测试通过；30表保数据升级38表、1007条原记录摘要一致，真实账号提交与本人/管理员待审查询通过，测试提议已撤回；既有A/B/C隔离桌面与ACP/MCP证据沿用，真实模型自主效果与目标环境矩阵归HC-204
 references: docs/developer/architecture/个人与团队协同用户旅程.md；docs/developer/task/HC-234-桌面通用能力上移与ACP收口.md；docs/developer/task/HC-240-Workspace角色管理.md；docs/developer/task/HC-241-知识分级与审核沉淀.md
 completed_at: -
 ---
@@ -21,7 +21,7 @@ completed_at: -
 
 ## 当前阶段
 
-**2026-12-02 当前：A/B/C 本期实现及必要隔离验证已由统筹复核通过，整卡标为待验收。已接通资产提议/审核/固定版本、本机订阅配置、正式发送中的技能读取与受控 HTTP MCP 调用，以及配置变化后的继续对话；真实模型自主效果、Windows、目标 TDSQL/完整中间件和完整组合矩阵留 HC-204。尚未提交、推送或线上部署。** 下列设计审查记录保留阶段历史，不能据其“尚未实施”表述覆盖当前状态。
+**2026-12-03 当前：A/B/C 本期实现及必要隔离验证已由统筹复核通过，整卡保持待验收。实现已提交并推送为 `fcb381d0`，本日经用户明确授权部署到既有演示服务器；健康检查、38表结构、原30表1007条记录内容保留，以及真实账号提交与待审查询均通过。已接通资产提议/审核/固定版本、本机订阅配置、正式发送中的技能读取与受控 HTTP MCP 调用，以及配置变化后的继续对话；真实模型自主效果、Windows、目标 TDSQL/完整中间件和完整组合矩阵仍留 HC-204。** 下列设计审查记录保留阶段历史，不能据其“尚未实施”或“尚未部署”表述覆盖当前状态。
 
 2026-11-23 结合企业级多团队协作演进需求拆解立项，当时待认领。
 
@@ -210,3 +210,14 @@ B 经统筹复核后明确派发 C，沿 runtime → main/context → 既有状�
 独立核对 `/private/tmp/hc245-c-live.7Kka4e/c-consumption-evidence.json` 与两份实际进程日志：ACP 中 3 次用户 prompt、2 次新建、6 次 Skill/资源读取记录及 2 次 MCP 成功记录，HTTP 端点恰有 2 次实际 ping；纯 Skill 换版保持原生会话和 token，移除 MCP 后下一轮不再调用该服务。运行时 8/8、上下文/共同发送 7/7 的已完成日志与必要类型/构建/边界结果复用，统筹未再次启动服务或桌面，也未重跑无影响检查。
 
 这些是隔离真实 Java/MySQL、正式 Electron 和受控 ACP 子进程的实现与主路径证据，不能替代真实模型自主发现/理解技能、真实团队 stdio 程序、Windows 或目标 TDSQL 的验证。原生 CUA 结果由实施对话提供，统筹本轮做源码与证据复核；完整验收仍按 HC-204。临时进程已由实施对话退出，数据和证据保留；没有操作正式 A/B、线上或用户现库，没有自动提交、推送、归档或升版。
+
+## 既有服务器部署（2026-12-03）
+
+用户明确授权部署到当前桌面使用的 `http://101.34.239.51:18084`。核对发现远端仍为30表版本，团队资产路由404；按实际差异迁移，而不是直接套用33表演练脚本。
+
+- **构建与测试修复**：正常 `npm run server:build` 首次发现 `FoundationTest` 仍使用33表/旧回执名，99项中两项失败。实施对话仅修正该测试夹具，补旧回执残留和缺失扫描报告列的定向断言，生产校验未改。重新完整构建101项测试全部通过。构建日志 `tmp/hc245-deploy-20261203/build-final.log`。
+- **备份与保数据升级**：停止原Java写入后备份程序、配置、SQL、systemd单元及数据库。显式重命名回执表，按唯一schema新增三张附件/交付表和五张资产表，给任务流转补 `submission_id` 默认空列。升级前后按原列、原主键顺序逐表核对摘要，原30表1007条记录一致；实际结构38表，旧回执名不存在。备份 `/opt/collaboration-server/backups/hc245-20261203T023505Z`，数据库压缩备份权限0600、目录0700。
+- **服务切换**：部署与当前契约/规则一致的Java制品，保留原cluster模式与现有数据库、Redis/Kafka/ES连接配置，仅显式增加持久附件路径 `/opt/collaboration-server/data/attachments`。systemd正常运行，`/health` 返回UP，既有 `server:deploy --check` 通过。Java SHA-256：`491385f954279a7c0d5ce61ea4411f724c4f6e027df4cc4ad0e6b5db153e03bd`。
+- **真实接口冒烟**：独立Cookie会话登录沈北辰、张景新，原团队资产目录、本人提议、管理员待审核接口均返回200。在既有「HC240隔离验收」团队提交合成Skill，确认本人列表和另一账号的管理员待审列表可见后由作者撤回；测试提议 `77ff962c-5493-4ae2-b882-22cff7e2514f`，未发布资产、未触发Agent。记录 `tmp/hc245-deploy-20261203/service-smoke.json` 和 `deployment-result.json`，不保存Cookie或登录密码。
+
+这次补齐服务器部署与提交/查询验证，不替代桌面真实模型使用技能/MCP或其他任务卡的完整验收。用户可在两个桌面重新登录后继续资产中心测试；卡片保持待验收。
