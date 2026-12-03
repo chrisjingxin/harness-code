@@ -1,6 +1,6 @@
 # HC-164 Plan 模式产品化实施计划
 
-关联：[Task](../task/HC-164-Plan模式产品化.md) · [Spec](../spec/HC-164-Plan模式产品化.md) · [Todo](../todo/HC-164-Plan模式产品化.md)
+关联：[Task](../task/archive/HC-164-Plan模式产品化.md) · [Spec](../spec/HC-164-Plan模式产品化.md) · [Todo](../todo/HC-164-Plan模式产品化.md)
 
 不新增范围。一次只做到下一个可演示停点。行为以 Spec 为准。
 

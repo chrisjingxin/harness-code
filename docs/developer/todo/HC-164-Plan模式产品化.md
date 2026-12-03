@@ -1,6 +1,6 @@
 # HC-164 Plan 模式产品化执行清单
 
-关联：[Task](../task/HC-164-Plan模式产品化.md) · [Spec](../spec/HC-164-Plan模式产品化.md) · [Plan](../plan/HC-164-Plan模式产品化.md)
+关联：[Task](../task/archive/HC-164-Plan模式产品化.md) · [Spec](../spec/HC-164-Plan模式产品化.md) · [Plan](../plan/HC-164-Plan模式产品化.md)
 
 每项写清改什么、跑哪条测试、期望看见什么。一个停点做完即停，勾选并写 `tmp/handoff.md`，等用户看过再做下一段。
 

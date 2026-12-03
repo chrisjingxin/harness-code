@@ -1,6 +1,6 @@
 # HC-164 Plan 模式产品化规格
 
-关联任务：[HC-164](../task/HC-164-Plan模式产品化.md)  
+关联任务：[HC-164](../task/archive/HC-164-Plan模式产品化.md)  
 调研：[163-Plan模式产品化](../research/163-Plan模式产品化.md)  
 架构入口：[架构总览](../architecture/架构总览.md)
 

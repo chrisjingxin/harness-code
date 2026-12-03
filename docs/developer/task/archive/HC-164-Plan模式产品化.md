@@ -5,16 +5,16 @@ feature_area: 会话内 Plan 模式
 parent_task: -
 decomposed_by: Grok
 priority: P1
-status: 进行中
+status: 已完成
 owner: Grok
 branch: feat_hc_164_Plan模式产品化
 scope: 在 Build 工作模式把已有 plan 审批模式做成可走完的产品闭环：/plan 进出与带目标开跑、规划中只写会话计划文件、滚动审计划后批准/打回/放弃、批准后恢复进入前权限并开始实现；TUI 与 Web 一致。同一 Task 后段再补点头才进计划、行批注与再打开计划、计划模式下只读命令。
 acceptance: Build 下 /plan、/plan <目标>、/plan exit 可用且 Compose 不出现；Shift+Tab 仍含 plan；规划中项目文件不可改、计划文件可写；交出来可滚动预览并三选一；批准后回到进入前审批档位并开始改代码；打回留在 plan；放弃退出 plan 且不写代码；正在跑的一轮不被 /plan 取消；进 plan 不卸 Skill/MCP、不换系统提示词主体。
 user_docs: docs/user/交互使用.md、docs/user/安全与沙箱.md
 developer_docs: docs/developer/spec/HC-164-Plan模式产品化.md、docs/developer/plan/HC-164-Plan模式产品化.md、docs/developer/todo/HC-164-Plan模式产品化.md、docs/developer/research/163-Plan模式产品化.md、docs/developer/architecture/架构总览.md
-test_evidence: -
+test_evidence: 同名 Todo 停点 1–5（29/29）已勾选；2026-12-02 按用户指令确认完结归档
 references: docs/developer/research/163-Plan模式产品化.md、docs/developer/task/HC-161-内置子代理可用化.md、docs/developer/task/archive/HC-163-本地诊断日志体系.md
-completed_at: -
+completed_at: 2026-12-02
 ---
 
 # HC-164 Plan 模式产品化
@@ -119,10 +119,10 @@ completed_at: -
 
 ## 与其它任务的关系
 
-- [HC-161](./HC-161-内置子代理可用化.md) 禁止子代理拥有 `enter_plan_mode` / `exit_plan_mode`。本任务只把主 Agent 这两扇门做成真能力，**不**把它们下放给子代理。
-- Compose 流程见 [HC-155](./archive/HC-155-重做Compose流程.md)；本任务不改 Compose 的 Plan 确认门。
-- 调研：[163-Plan模式产品化](../research/163-Plan模式产品化.md)（含 Qwen / Oh My Pi）。grill 中补充对照了 Grok Build 的计划文件、三动作审批与「身份不动、权限收紧」。产品取 Grok 的审计划方式，不取 Qwen 在卡上选下一档权限。
+- [HC-161](HC-161-内置子代理可用化.md) 禁止子代理拥有 `enter_plan_mode` / `exit_plan_mode`。本任务只把主 Agent 这两扇门做成真能力，**不**把它们下放给子代理。
+- Compose 流程见 [HC-155](HC-155-重做Compose流程.md)；本任务不改 Compose 的 Plan 确认门。
+- 调研：[163-Plan模式产品化](../../research/163-Plan模式产品化.md)（含 Qwen / Oh My Pi）。grill 中补充对照了 Grok Build 的计划文件、三动作审批与「身份不动、权限收紧」。产品取 Grok 的审计划方式，不取 Qwen 在卡上选下一档权限。
 
 ## 文档与架构
 
-用户可感知变更写入 `docs/user/交互使用.md`（命令与三个动作）和 `docs/user/安全与沙箱.md`（plan 模式下计划文件例外、命令/MCP 边界）。规格见 [Spec](../spec/HC-164-Plan模式产品化.md)，步骤见 [Plan](../plan/HC-164-Plan模式产品化.md)，勾选见 [Todo](../todo/HC-164-Plan模式产品化.md)。架构结论增量写入 `docs/developer/architecture/` 中审批模式或交互相关文档，不另起平行 ADR。
+用户可感知变更写入 `docs/user/交互使用.md`（命令与三个动作）和 `docs/user/安全与沙箱.md`（plan 模式下计划文件例外、命令/MCP 边界）。规格见 [Spec](../../spec/HC-164-Plan模式产品化.md)，步骤见 [Plan](../../plan/HC-164-Plan模式产品化.md)，勾选见 [Todo](../../todo/HC-164-Plan模式产品化.md)。架构结论增量写入 `docs/developer/architecture/` 中审批模式或交互相关文档，不另起平行 ADR。

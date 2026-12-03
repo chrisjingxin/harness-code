@@ -50,7 +50,7 @@ completed_at: -
 
 ## 与其他任务的关系
 
-- [HC-131](HC-131-统筹弱模型优先的文件读写可靠性.md) 继续作为文件读写可靠性的事实入口，保留 prepared plan、Snapshot 和 CAS 语义。
+- [HC-131](./archive/HC-131-统筹弱模型优先的文件读写可靠性.md) 继续作为文件读写可靠性的事实入口，保留 prepared plan、Snapshot 和 CAS 语义。
 - [HC-141](archive/HC-141-安全初始化空文件.md) 的空文件初始化采用同一有界审批预览语义。
 - [HC-143](archive/HC-143-Snapshot并发一致性.md) 只处理 Snapshot Store 并发一致性，与本决策无关。
 
