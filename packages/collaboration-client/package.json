@@ -11,8 +11,8 @@
     "dist"
   ],
   "scripts": {
-    "sync:schemas": "node -e \"const fs=require('node:fs'),p=require('node:path');fs.mkdirSync('src/schema',{recursive:true});for(const n of['platform','organization','collaboration'])fs.copyFileSync(p.join('../../contracts/schema',n+'.schema.json'),p.join('src/schema',n+'.schema.json'))\"",
-    "build": "npm run sync:schemas && tsc -p tsconfig.json && node -e \"const fs=require('node:fs'),p=require('node:path');fs.mkdirSync('dist/schema',{recursive:true});for(const n of['platform','organization','collaboration'])fs.copyFileSync(p.join('src/schema',n+'.schema.json'),p.join('dist/schema',n+'.schema.json'))\"",
+    "sync:schemas": "node -e \"const fs=require('node:fs'),p=require('node:path');fs.mkdirSync('src/schema',{recursive:true});for(const n of['platform','organization','collaboration'])fs.copyFileSync(p.join('../../contracts/schema',n+'.schema.json'),p.join('src/schema',n+'.schema.json'))\" && node -e \"const fs=require('node:fs');fs.mkdirSync('src/rules',{recursive:true});fs.copyFileSync('../../contracts/rules/team-assets.rules.json','src/rules/team-assets.rules.json')\"",
+    "build": "npm run sync:schemas && tsc -p tsconfig.json && node -e \"const fs=require('node:fs'),p=require('node:path');fs.mkdirSync('dist/schema',{recursive:true});for(const n of['platform','organization','collaboration'])fs.copyFileSync(p.join('src/schema',n+'.schema.json'),p.join('dist/schema',n+'.schema.json'))\" && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/rules',{recursive:true});fs.copyFileSync('../../contracts/rules/team-assets.rules.json','dist/rules/team-assets.rules.json')\"",
     "prepack": "npm run build",
     "typecheck": "npm run sync:schemas && tsc -p tsconfig.json --noEmit",
     "test": "npm run sync:schemas && node --no-warnings --experimental-loader ../../scripts/typescript_loader.mjs --test tests/*.test.ts"

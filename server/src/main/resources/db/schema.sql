@@ -514,7 +514,7 @@ CREATE TABLE wb_knowledge_proposal_event (
   PRIMARY KEY (id), KEY idx_proposal_event (proposal_id,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE wb_knowledge_request (
+CREATE TABLE wb_workspace_operation_request (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   workspace_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   actor_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -562,4 +562,72 @@ CREATE TABLE wb_knowledge_review_event (
   note VARCHAR(1000) NOT NULL,
   created_at DATETIME(3) NOT NULL,
   PRIMARY KEY (id), KEY idx_knowledge_review (knowledge_id,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- HC-245：团队资产。仅管理员审核后的不可变版本进入公开目录；本机订阅/凭据不上云。
+CREATE TABLE wb_team_asset_item (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  asset_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  workspace_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  withdrawn_by VARCHAR(32) CHARACTER SET ascii NOT NULL DEFAULT '',
+  withdraw_reason VARCHAR(1024) NOT NULL DEFAULT '',
+  asset_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  kind VARCHAR(8) NOT NULL,
+  title VARCHAR(80) NOT NULL,
+  current_version_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  state VARCHAR(16) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY(id), UNIQUE KEY uk_asset(asset_id), UNIQUE KEY uk_workspace_asset_key(workspace_id,asset_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE wb_team_asset_version (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  version_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  asset_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  number BIGINT UNSIGNED NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  scan_report MEDIUMTEXT NOT NULL,
+  content_digest CHAR(64) CHARACTER SET ascii NOT NULL,
+  scope_kind VARCHAR(16) NOT NULL,
+  proposer_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  reviewer_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  proposal_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  published_at DATETIME(3) NOT NULL,
+  PRIMARY KEY(id), UNIQUE KEY uk_asset_version(version_id), UNIQUE KEY uk_asset_number(asset_id,number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE wb_team_asset_version_repository (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  version_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  repository_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY(id), UNIQUE KEY uk_asset_version_repo(version_id,repository_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE wb_team_asset_proposal (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  proposal_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  workspace_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  proposer_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  proposer_member_version BIGINT UNSIGNED NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  scan_report MEDIUMTEXT NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  created_at DATETIME(3) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  submitted_at DATETIME(3) NULL,
+  last_reason VARCHAR(1024) NOT NULL,
+  published_asset_id VARCHAR(36) CHARACTER SET ascii NOT NULL,
+  published_version_id VARCHAR(36) CHARACTER SET ascii NOT NULL,
+  reviewer_id VARCHAR(32) CHARACTER SET ascii NOT NULL,
+  PRIMARY KEY(id), UNIQUE KEY uk_asset_proposal(proposal_id), KEY idx_asset_proposal_ws(workspace_id,status,proposal_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE wb_team_asset_proposal_event (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  proposal_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  actor_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  note VARCHAR(1024) NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  scan_report MEDIUMTEXT NOT NULL,
+  occurred_at DATETIME(3) NOT NULL,
+  PRIMARY KEY(id), KEY idx_asset_proposal_event(proposal_id,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

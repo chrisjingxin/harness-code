@@ -1,3 +1,4 @@
+import type { AssetScanReport } from "./team-assets.js"
 import type { WorkspaceRole, WorkspaceAccess, WorkspaceMemberAddRequest, WorkspaceRoleChangeRequest, WorkspaceMemberChangeResponse, WorkspaceRemovalPreview, WorkspaceMemberRemovalRequest, WorkspaceMemberRemovalResponse } from "./workspace.js"
 /**
  * 【功能定义】云端平台身份与统一错误/结果契约类型定义。
@@ -44,14 +45,15 @@ export type ServerErrorCode =
   | "ATTACHMENT_UPLOAD_EXPIRED" | "ATTACHMENT_NOT_READY" | "ATTACHMENT_REFERENCED" | "ATTACHMENT_QUOTA_EXCEEDED"
   | "TASK_DELIVERY_REQUIRED" | "TASK_SYNC_PENDING" | "ATTACHMENT_STORAGE_UNAVAILABLE"
   | "WORKSPACE_ADMIN_REQUIRED" | "LAST_WORKSPACE_ADMIN" | "HANDOFF_PREVIEW_STALE" | "HANDOFF_INCOMPLETE" | "PROJECT_SUCCESSOR_CONFIRMATION_REQUIRED" | "WORKSPACE_MEMBER_LIMIT"
+  | "ASSET_SCAN_BLOCKED" | "ASSET_BASE_CHANGED" | "ASSET_WITHDRAWN" | "ASSET_RULESET_UNSUPPORTED" | "ASSET_LOCAL_CONFIGURATION_REQUIRED" | "ASSET_KEY_EXISTS"
   | "KNOWLEDGE_ARCHIVED"
   | "PROPOSAL_STATE_CONFLICT" | "KNOWLEDGE_BASE_CHANGED" | "KNOWLEDGE_KEY_EXISTS" | "IDEMPOTENCY_CONFLICT" | "RULE_BODY_TOO_LARGE" | "KNOWLEDGE_METADATA_REQUIRED" | "REVIEW_REASON_REQUIRED" | "PROPOSER_MEMBERSHIP_CHANGED" | "REPOSITORY_UNAVAILABLE"
 /** 安全错误不包含响应头、Cookie、数据库诊断或原生 Error 对象。 */
-export interface CollaborationError { code: ServerErrorCode | "NETWORK_UNAVAILABLE" | "TLS_ERROR" | "INVALID_SERVER_RESPONSE"; message: string; requestId: string; retryable: boolean; expectedSequence?: number }
+export interface CollaborationError { code: ServerErrorCode | "NETWORK_UNAVAILABLE" | "TLS_ERROR" | "INVALID_SERVER_RESPONSE"; message: string; requestId: string; retryable: boolean; expectedSequence?: number; scanReport?: AssetScanReport }
 /** 统一响应包络：所有 HTTP 接口报文最外层结构；成功 returnCode=SUC0000。 */
 export interface BeeResponseEntity<T> { returnCode: string; errorMsg: string; body: T }
 /** 失败包络 body 的错误明细；文案由顶层 errorMsg 承载。 */
-export interface ErrorDetail { code: ServerErrorCode; requestId: string; retryable: boolean; expectedSequence?: number }
+export interface ErrorDetail { code: ServerErrorCode; requestId: string; retryable: boolean; expectedSequence?: number; scanReport?: AssetScanReport }
 /** 失败响应包络：returnCode 为 CLB 分段平台码。 */
 export interface ErrorEnvelope { returnCode: string; errorMsg: string; body: ErrorDetail }
 export type CollaborationResult<T> = { ok: true; value: T } | { ok: false; error: CollaborationError }

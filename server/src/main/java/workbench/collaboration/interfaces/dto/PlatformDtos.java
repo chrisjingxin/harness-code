@@ -77,7 +77,9 @@ public final class PlatformDtos {
             String requestId,
             boolean retryable,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            Long expectedSequence
+            Long expectedSequence,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            TeamAssetDtos.AssetScanReport scanReport
     ) {}
 
     /** 平台通用消息协议头 */

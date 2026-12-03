@@ -70,6 +70,17 @@ public final class RouteCatalog {
     );
 
     private final List<Route> routes = List.of(
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets",Set.of("GET"),Auth.USER,0,Map.of("kind",Pattern.compile("skill|mcp"),"q",Pattern.compile(".{1,200}"),"state",Pattern.compile("published|withdrawn"),"scopeMode",Pattern.compile("all|applicable"),"repositoryIds",Pattern.compile(ID.pattern()+"(,"+ID.pattern()+"){0,19}"),"afterId",ID,"limit",LIMIT)),
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets/resolve",Set.of("POST"),Auth.USER,65536,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets/{assetId}",Set.of("GET"),Auth.USER,0,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets/{assetId}/versions",Set.of("GET"),Auth.USER,0,ID_PAGE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets/{assetId}/versions/{versionId}",Set.of("GET"),Auth.USER,0,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-assets/{assetId}/withdraw",Set.of("POST"),Auth.USER,16384,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-asset-proposals",Set.of("GET","POST"),Auth.USER,2097152,PROPOSAL_PAGE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-asset-proposals/{proposalId}",Set.of("GET","PATCH"),Auth.USER,2097152,EVENT_PAGE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-asset-proposals/{proposalId}/submit",Set.of("POST"),Auth.USER,16384,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-asset-proposals/{proposalId}/withdraw",Set.of("POST"),Auth.USER,16384,NONE),
+            new Route("/api/v1/workspaces/{workspaceId}/team-asset-proposals/{proposalId}/review",Set.of("POST"),Auth.USER,65536,NONE),
             new Route("/health", Set.of("GET"), Auth.PUBLIC, 0, NONE),
             new Route("/api/v1/meta", Set.of("GET"), Auth.PUBLIC, 0, NONE),
             new Route("/api/v1/auth/csrf", Set.of("GET"), Auth.PUBLIC, 0, NONE),

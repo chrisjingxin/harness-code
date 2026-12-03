@@ -17,3 +17,5 @@ export type * from "./knowledge-drafts-host.js"
 export * from "./attachments-host.js"
 
 export * from "./search-host.js"
+
+export * from "./team-assets-host.js"

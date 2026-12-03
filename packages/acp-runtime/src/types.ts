@@ -189,13 +189,16 @@ export type LocalAcpSessionUsage = {
 
 export type LocalAcpRestoreReason = "session-restore-unsupported" | "session-restore-failed"
 
+/** 本地配置变化沿现有重置事件，不增加 ACP 线上方法。 */
+export type LocalAcpResetReason = LocalAcpRestoreReason | "session-configuration-changed"
+
 export type LocalAcpRestoreStatus =
   | { readonly kind: "none" }
   | { readonly kind: "restored"; readonly sessionId: string }
   | { readonly kind: "new"; readonly sessionId: string }
   | {
       readonly kind: "reset"
-      readonly reason: LocalAcpRestoreReason
+      readonly reason: LocalAcpResetReason
       readonly previousSessionId: string
       readonly sessionId: string
     }
@@ -273,7 +276,7 @@ export type LocalAcpSessionUpdateEvent =
   | { readonly type: "session-opened"; readonly state: LocalAcpSessionState }
   | {
       readonly type: "session-reset"
-      readonly reason: LocalAcpRestoreReason
+      readonly reason: LocalAcpResetReason
       readonly previousSessionId: string
       readonly sessionId: string
     }

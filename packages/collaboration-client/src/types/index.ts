@@ -10,3 +10,5 @@ export * from "./scope.js"
 export * from "./workspace.js"
 
 export type * from "./search.js"
+
+export * from "./team-assets.js"

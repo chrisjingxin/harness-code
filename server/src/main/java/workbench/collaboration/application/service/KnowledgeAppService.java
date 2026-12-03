@@ -7,7 +7,7 @@ import workbench.collaboration.application.port.NotificationPort;
 import workbench.collaboration.domain.access.ProjectAccessPolicy;
 import workbench.collaboration.infrastructure.contract.Contracts;
 import workbench.collaboration.infrastructure.persistence.KnowledgeStore;
-import workbench.collaboration.infrastructure.persistence.KnowledgeWorkflowStore;
+import workbench.collaboration.infrastructure.persistence.WorkspaceOperationRequests;
 import workbench.collaboration.interfaces.ApiProblem;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -21,20 +21,20 @@ import static workbench.collaboration.interfaces.dto.KnowledgeDtos.*;
 public class KnowledgeAppService {
     private final ProjectAccessPolicy policy;
     private final KnowledgeStore store;
-    private final KnowledgeWorkflowStore workflow;
+    private final WorkspaceOperationRequests requests;
     private final NotificationPort notifications;
     private final Contracts contracts;
-    public KnowledgeAppService(ProjectAccessPolicy policy,KnowledgeStore store,KnowledgeWorkflowStore workflow,NotificationPort notifications,Contracts contracts){this.policy=policy;this.store=store;this.workflow=workflow;this.notifications=notifications;this.contracts=contracts;}
+    public KnowledgeAppService(ProjectAccessPolicy policy,KnowledgeStore store,WorkspaceOperationRequests requests,NotificationPort notifications,Contracts contracts){this.policy=policy;this.store=store;this.requests=requests;this.notifications=notifications;this.contracts=contracts;}
     private <T> T decode(String type,String raw,Class<T> target){if(!contracts.valid(type,raw))throw new ApiProblem(400,"INVALID_REQUEST");return contracts.decode(type,raw,target);}
     @Transactional
     public String create(String actor,String workspace,String raw){
         policy.requireWorkspaceAdmin(workspace,actor);var in=decode("KnowledgeCreateRequest",raw,KnowledgeCreateRequest.class);
-        return workflow.once(workspace,actor,in.requestId(),"create",in,()->contracts.encode("KnowledgeDetail",publish(actor,workspace,null,null,null,new KnowledgeCandidate(in.termKey(),in.category(),in.title(),in.text(),in.level(),in.scope(),in.contentType()),List.of(actor),null)));
+        return requests.once(workspace,actor,in.requestId(),"create",in,()->contracts.encode("KnowledgeDetail",publish(actor,workspace,null,null,null,new KnowledgeCandidate(in.termKey(),in.category(),in.title(),in.text(),in.level(),in.scope(),in.contentType()),List.of(actor),null)));
     }
     @Transactional
     public String edit(String actor,String workspace,String id,String raw){
         policy.requireWorkspaceAdmin(workspace,actor);var in=decode("KnowledgeUpdateRequest",raw,KnowledgeUpdateRequest.class);
-        return workflow.once(workspace,actor,in.requestId(),"edit:"+id,in,()->{var before=find(workspace,id);return contracts.encode("KnowledgeDetail",publish(actor,workspace,id,in.expectedVersion(),before.currentVersionId(),new KnowledgeCandidate(before.termKey(),in.category(),in.title(),in.text(),in.level(),in.scope(),in.contentType()),List.of(actor),null));});
+        return requests.once(workspace,actor,in.requestId(),"edit:"+id,in,()->{var before=find(workspace,id);return contracts.encode("KnowledgeDetail",publish(actor,workspace,id,in.expectedVersion(),before.currentVersionId(),new KnowledgeCandidate(before.termKey(),in.category(),in.title(),in.text(),in.level(),in.scope(),in.contentType()),List.of(actor),null));});
     }
     /** 调用者必须处于写事务；重新检查管理员与当前版本，不相信提议页面上的旧判断。 */
     @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
@@ -63,7 +63,7 @@ public class KnowledgeAppService {
     }
     @Transactional
     public String archive(String actor,String workspace,String id,long expected,String requestId){
-        policy.requireWorkspaceAdmin(workspace,actor);return workflow.once(workspace,actor,requestId,"archive:"+id,Map.of("expectedVersion",expected),()->archivePublished(actor,workspace,id,expected));
+        policy.requireWorkspaceAdmin(workspace,actor);return requests.once(workspace,actor,requestId,"archive:"+id,Map.of("expectedVersion",expected),()->archivePublished(actor,workspace,id,expected));
     }
     /** 审核事务内部归档，外层已保存同一审核请求回执，不重复占用 requestId。 */
     @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)

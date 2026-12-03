@@ -406,7 +406,13 @@
             "ATTACHMENT_QUOTA_EXCEEDED",
             "TASK_DELIVERY_REQUIRED",
             "TASK_SYNC_PENDING",
-            "ATTACHMENT_STORAGE_UNAVAILABLE"
+            "ATTACHMENT_STORAGE_UNAVAILABLE",
+            "ASSET_SCAN_BLOCKED",
+            "ASSET_BASE_CHANGED",
+            "ASSET_WITHDRAWN",
+            "ASSET_RULESET_UNSUPPORTED",
+            "ASSET_LOCAL_CONFIGURATION_REQUIRED",
+            "ASSET_KEY_EXISTS"
           ]
         },
         "requestId": {
@@ -418,6 +424,9 @@
         "expectedSequence": {
           "type": "integer",
           "minimum": 1
+        },
+        "scanReport": {
+          "$ref": "https://workbench.invalid/schema/collaboration.schema.json#/$defs/AssetScanReport"
         }
       },
       "required": [
@@ -425,7 +434,38 @@
         "requestId",
         "retryable"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "ASSET_SCAN_BLOCKED"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "scanReport"
+            ],
+            "properties": {
+              "scanReport": {
+                "$ref": "https://workbench.invalid/schema/collaboration.schema.json#/$defs/AssetScanReport"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "scanReport"
+              ],
+              "properties": {
+                "scanReport": {}
+              }
+            }
+          }
+        }
+      ]
     },
     "ErrorEnvelope": {
       "type": "object",

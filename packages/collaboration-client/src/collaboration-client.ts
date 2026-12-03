@@ -24,6 +24,7 @@ import type {
   InboxQuery, InboxResponse, UserNotificationEvent, UserNotificationPage,
   NotificationPreferences, NotificationPreferencesUpdateRequest,
 } from "./types/index.js"
+import type * as A from "./types/team-assets.js"
 import type * as K from "./types/collaboration.js"
 import type { GlobalSearchRequest, GlobalSearchResponse } from "./types/search.js"
 import { projectSharedMessage } from "./shared-message-projection.js"
@@ -37,6 +38,12 @@ const messages: Record<CollaborationError["code"], string> = {
   WORKSPACE_ADMIN_REQUIRED: "此操作需要团队管理员权限", LAST_WORKSPACE_ADMIN: "团队至少需要一名有效管理员，请先设置另一名管理员",
   HANDOFF_PREVIEW_STALE: "工作或成员权限已变化，请重新查看交接清单", HANDOFF_INCOMPLETE: "仍有任务或项目需要接手人",
   PROJECT_SUCCESSOR_CONFIRMATION_REQUIRED: "接手人尚不在该项目，请明确确认其阅读权限", WORKSPACE_MEMBER_LIMIT: "团队成员数量已达上限",
+  ASSET_SCAN_BLOCKED: "资产未通过静态检查，请查看风险项",
+  ASSET_BASE_CHANGED: "资产基准已变化，请重新比较",
+  ASSET_WITHDRAWN: "资产已下架",
+  ASSET_RULESET_UNSUPPORTED: "规则版本不一致，请更新桌面并重新检查",
+  ASSET_LOCAL_CONFIGURATION_REQUIRED: "请完成本机配置",
+  ASSET_KEY_EXISTS: "团队资产名称已存在，请改为更新提议",
   INVALID_REQUEST: "请求参数无效", AUTHENTICATION_REQUIRED: "请先登录", DEMO_LOGIN_REJECTED: "演示账号不存在或已停用",
   CSRF_INVALID: "请求凭据已刷新，请重新执行操作", REQUEST_SOURCE_REJECTED: "请求来源不允许", RESOURCE_NOT_FOUND: "资源不可用",
   METHOD_NOT_ALLOWED: "请求方法不支持", UNSUPPORTED_MEDIA_TYPE: "请求正文必须使用 JSON", ALREADY_AUTHENTICATED: "请先退出当前账号",
@@ -95,6 +102,8 @@ class ClientProblem extends Error {
   constructor(readonly code: CollaborationError["code"]) { super(code) }
 }
 interface CallOptions {
+  /** 仅资产固定正文具名入口放宽，其他接口保持1MiB。 */
+  responseLimit?: number
   body?: unknown
   inputSchema?: string
   query?: Record<string, string>
@@ -165,7 +174,7 @@ export class CollaborationClient {
   #error(code: CollaborationError["code"], requestId = randomUUID()): { ok: false; error: CollaborationError } {
     return { ok: false, error: { code, message: messages[code], requestId, retryable: code === "NETWORK_UNAVAILABLE" || code === "SERVICE_UNAVAILABLE" } }
   }
-  async #readJson(response: Response): Promise<unknown> {
+  async #readJson(response: Response, limit = 1_048_576): Promise<unknown> {
     if (!response.headers.get("content-type")?.toLowerCase().startsWith("application/json") || !response.body) throw new ClientProblem("INVALID_SERVER_RESPONSE")
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []
@@ -175,7 +184,7 @@ export class CollaborationClient {
         const { done, value } = await reader.read()
         if (done) break
         size += value.byteLength
-        if (size > 1_048_576) { await reader.cancel(); throw new ClientProblem("INVALID_SERVER_RESPONSE") }
+        if (size > limit) { await reader.cancel(); throw new ClientProblem("INVALID_SERVER_RESPONSE") }
         chunks.push(value)
       }
     } finally { reader.releaseLock() }
@@ -266,7 +275,7 @@ export class CollaborationClient {
           if (schema !== null || method === "GET") throw new ClientProblem("INVALID_SERVER_RESPONSE")
           return { ok: true, value: null as T }
         }
-        const data = await this.#readJson(response)
+        const data = await this.#readJson(response, options.responseLimit)
         if (!active()) throw new ClientProblem("NETWORK_UNAVAILABLE")
         if (!response.ok) {
           if (!this.#validator("ErrorEnvelope")(data)) throw new ClientProblem("INVALID_SERVER_RESPONSE")
@@ -852,4 +861,70 @@ export class CollaborationClient {
     }
     return this.#write("/api/v1/me/notification-preferences", "collaboration#NotificationPreferences", { body: request }, "PUT")
   }
+  /** 团队资产listTeamAssets：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async listTeamAssets(workspaceId: string, query: A.TeamAssetQuery = {}): Promise<CollaborationResult<A.TeamAssetListResponse>> {
+    if (!this.#validIds(workspaceId) || !this.#validator("TeamAssetQuery")(query)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-assets`, "collaboration#TeamAssetListResponse", "GET", {query:{...(query.kind?{kind:query.kind}:{}),...(query.q?.trim()?{q:query.q.trim()}:{}),...(query.state?{state:query.state}:{}),...(query.scopeMode?{scopeMode:query.scopeMode}:{}),...(query.repositoryIds?.length?{repositoryIds:query.repositoryIds.join(",")}:{}),...(query.afterId?{afterId:query.afterId}:{}),...(query.limit?{limit:String(query.limit)}:{})}})
+  }
+  /** 团队资产readTeamAsset：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async readTeamAsset(workspaceId: string, assetId: string): Promise<CollaborationResult<A.TeamAssetDetail>> {
+    if (!this.#validIds(workspaceId,assetId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-assets/${assetId}`, "collaboration#TeamAssetDetail", "GET", {responseLimit:4_194_304})
+  }
+  /** 团队资产listTeamAssetVersions：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async listTeamAssetVersions(workspaceId: string, assetId: string, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetVersionListResponse>> {
+    if (!this.#validIds(workspaceId,assetId) || afterId !== null && !this.#validIds(afterId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-assets/${assetId}/versions`, "collaboration#TeamAssetVersionListResponse", "GET", {query:{...(afterId?{afterId}:{})}})
+  }
+  /** 团队资产readTeamAssetVersion：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async readTeamAssetVersion(workspaceId: string, assetId: string, versionId: string): Promise<CollaborationResult<A.TeamAssetVersion>> {
+    if (!this.#validIds(workspaceId,assetId,versionId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-assets/${assetId}/versions/${versionId}`, "collaboration#TeamAssetVersion", "GET", {responseLimit:4_194_304})
+  }
+  /** 团队资产resolveTeamAssets：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async resolveTeamAssets(workspaceId: string, request: A.TeamAssetResolveRequest): Promise<CollaborationResult<A.TeamAssetResolveResponse>> {
+    if (!this.#validIds(workspaceId) || !this.#validator("TeamAssetResolveRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-assets/resolve`, "collaboration#TeamAssetResolveResponse", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产withdrawTeamAsset：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async withdrawTeamAsset(workspaceId: string, assetId: string, request: A.TeamAssetWithdrawRequest): Promise<CollaborationResult<A.TeamAssetDetail>> {
+    if (!this.#validIds(workspaceId,assetId) || !this.#validator("TeamAssetWithdrawRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-assets/${assetId}/withdraw`, "collaboration#TeamAssetDetail", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产createTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async createTeamAssetProposal(workspaceId: string, request: A.TeamAssetProposalCreateRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId) || !this.#validator("TeamAssetProposalCreateRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-asset-proposals`, "collaboration#TeamAssetProposalDetail", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产editTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async editTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalUpdateRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId,proposalId) || !this.#validator("TeamAssetProposalUpdateRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-asset-proposals/${proposalId}`, "collaboration#TeamAssetProposalDetail", {body:request,responseLimit:4_194_304}, "PATCH")
+  }
+  /** 团队资产submitTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async submitTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalActionRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId,proposalId) || !this.#validator("TeamAssetProposalActionRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-asset-proposals/${proposalId}/submit`, "collaboration#TeamAssetProposalDetail", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产withdrawTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async withdrawTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalActionRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId,proposalId) || !this.#validator("TeamAssetProposalActionRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-asset-proposals/${proposalId}/withdraw`, "collaboration#TeamAssetProposalDetail", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产reviewTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async reviewTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalReviewRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId,proposalId) || !this.#validator("TeamAssetProposalReviewRequest")(request)) return this.#error("INVALID_REQUEST")
+    return this.#write(`/api/v1/workspaces/${workspaceId}/team-asset-proposals/${proposalId}/review`, "collaboration#TeamAssetProposalDetail", {body:request,responseLimit:4_194_304}, "POST")
+  }
+  /** 团队资产listTeamAssetProposals：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async listTeamAssetProposals(workspaceId: string, view: "mine" | "review", status: A.TeamAssetProposal["status"] | null = null, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetProposalListResponse>> {
+    if (!this.#validIds(workspaceId) || !["mine","review"].includes(view) || status !== null && !["draft","submitted","returned","published","withdrawn"].includes(status) || afterId !== null && !this.#validIds(afterId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-asset-proposals`, "collaboration#TeamAssetProposalListResponse", "GET", {query:{view,...(status?{status}:{}),...(afterId?{afterId}:{})}})
+  }
+  /** 团队资产readTeamAssetProposal：先校验封闭契约，再使用当前登录会话的同源通道。 */
+  async readTeamAssetProposal(workspaceId: string, proposalId: string, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetProposalDetail>> {
+    if (!this.#validIds(workspaceId,proposalId) || afterId !== null && !/^[0-9]{1,19}$/.test(afterId)) return this.#error("INVALID_REQUEST")
+    return this.#call(`/api/v1/workspaces/${workspaceId}/team-asset-proposals/${proposalId}`, "collaboration#TeamAssetProposalDetail", "GET", {responseLimit:4_194_304,query:{...(afterId?{afterId}:{})}})
+  }
+
 }

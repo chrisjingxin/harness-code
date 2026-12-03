@@ -51,3 +51,6 @@ benchmark/
 # OpenWiki local agent artifacts; may contain repository excerpts
 conversation_history/
 large_tool_results/
+
+# 唯一 contracts 规则在构建时同步，不维护第二份源。
+packages/collaboration-client/src/rules/

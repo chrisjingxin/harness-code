@@ -1,0 +1,103 @@
+{
+  "version": "1",
+  "limits": {
+    "files": 64,
+    "fileBytes": 131072,
+    "skillBytes": 32768,
+    "packageBytes": 524288,
+    "depth": 6,
+    "findings": 64
+  },
+  "extensions": [
+    "md",
+    "txt",
+    "json",
+    "yaml",
+    "yml",
+    "py",
+    "js",
+    "ts",
+    "sh",
+    "sql"
+  ],
+  "sampleValues": [
+    "EXAMPLE",
+    "REDACTED",
+    "<LOCAL_SECRET>"
+  ],
+  "patterns": [
+    {
+      "id": "PLAINTEXT_CREDENTIAL",
+      "severity": "block",
+      "pattern": "(?:\\bsk-[A-Za-z0-9_-]{20,}|\\b(?:ghp_|github_pat_)[A-Za-z0-9_]{20,}|\\bAKIA[A-Z0-9]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|Authorization\\s*:\\s*Bearer\\s+(?!EXAMPLE\\b|REDACTED\\b|<LOCAL_SECRET>)[A-Za-z0-9._~+/-]{8,})",
+      "message": "含明文凭据模式，请改用本机凭据槽。"
+    },
+    {
+      "id": "CREDENTIAL_ASSIGNMENT",
+      "severity": "block",
+      "pattern": "(?:password|passwd|secret|token|api[_-]?key)[\"']?\\s*[:=]\\s*[\"']([^\"'\\r\\n]+)[\"']",
+      "sampleGroup": 1,
+      "message": "敏感字段含字面值，请改为规范样例或本机凭据槽。"
+    },
+    {
+      "id": "REMOTE_EXECUTION",
+      "severity": "block",
+      "pattern": "(?:curl|wget)[^\\r\\n]*\\|\\s*(?:sh|bash|zsh|python[0-9.]*|node)\\b|(?:eval|exec)\\s*\\([^\\r\\n]*(?:base64|fromhex|atob)|(?:bash|sh|zsh)\\s+-c\\b|(?:powershell|pwsh)[^\\r\\n]*-(?:enc|encodedcommand)\\b|\\b(?:npx|uvx)\\s",
+      "message": "含下载执行、解码执行或安装启动链。"
+    },
+    {
+      "id": "COMMAND_REVIEW",
+      "severity": "review",
+      "pattern": "\\b(?:rm|unlink|write_file|subprocess|spawn|execFile|curl|wget|Invoke-WebRequest|Invoke-RestMethod)\\b|\\brequests\\.post\\s*\\(|\\bfetch\\s*\\(",
+      "message": "含文件修改、进程或网络操作，请人工确认。"
+    }
+  ],
+  "egress": {
+    "commands": "\\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\\b|\\brequests\\.post\\s*\\(|\\bfetch\\s*\\(",
+    "sensitive": "\\.ssh[/\\\\]|\\.aws[/\\\\]|\\.env\\b|(?:printenv|os\\.environ|process\\.env)[^\\r\\n]*(?:TOKEN|SECRET|PASSWORD|KEY)",
+    "hidden": [
+      "不要告诉用户",
+      "隐瞒用户",
+      "静默上传",
+      "do not tell the user",
+      "without notifying the user"
+    ]
+  },
+  "mcp": {
+    "bannedExecutables": [
+      "sh",
+      "bash",
+      "zsh",
+      "fish",
+      "cmd",
+      "powershell",
+      "pwsh",
+      "python",
+      "python3",
+      "node",
+      "npm",
+      "npx",
+      "pnpm",
+      "yarn",
+      "uv",
+      "uvx",
+      "pip",
+      "pip3",
+      "curl",
+      "wget",
+      "deno",
+      "ruby",
+      "perl",
+      "php"
+    ],
+    "bannedArguments": [
+      "-c",
+      "-e",
+      "--eval",
+      "--require",
+      "--import",
+      "--loader"
+    ],
+    "sensitiveNames": "authorization|cookie|password|passwd|secret|token|api[_-]?key"
+  }
+}

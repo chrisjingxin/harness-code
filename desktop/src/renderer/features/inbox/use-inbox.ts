@@ -130,7 +130,8 @@ export function useInbox(options: {
       }
       void host.acknowledge(subscriptionId, notice.event.id).catch(() => {})
       if (
-        notice.event.type.startsWith("task.")
+        notice.event.type.startsWith("team_asset")
+        || notice.event.type.startsWith("task.")
         || notice.event.type.startsWith("project.")
         || notice.event.type.startsWith("workspace.")
       ) {

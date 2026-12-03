@@ -1,0 +1,191 @@
+/* 团队资产局部页面；沿用管理台、主题字体与既有按钮，不影响中央对话和右侧视图。 */
+.admin-stage[data-assets] > .page-shell {
+  max-width: 1180px;
+}
+.team-assets {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.team-assets p {
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.team-assets h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+.team-assets .ta-muted {
+  color: var(--muted);
+}
+.team-assets .ta-tabs,
+.team-assets .ta-actions,
+.team-assets .ta-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.team-assets .ta-actions {
+  align-items: end;
+}
+.team-assets .ta-columns {
+  display: grid;
+  grid-template-columns: minmax(180px, 25%) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.team-assets .ta-list {
+  padding: 8px;
+  gap: 6px;
+}
+.team-assets .ta-row {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 5px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 12px;
+  font: inherit;
+  cursor: pointer;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.team-assets .ta-row:hover,
+.team-assets .ta-row.is-active {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.team-assets .ta-row small,
+.team-assets .ta-row span {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.team-assets .ta-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-assets label,
+.ta-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.team-assets input,
+.team-assets select,
+.team-assets textarea,
+.ta-workspace select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.team-assets textarea {
+  resize: vertical;
+}
+.team-assets input:focus-visible,
+.team-assets select:focus-visible,
+.team-assets textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.team-assets input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.team-assets .ta-check {
+  flex-direction: row;
+  align-items: start;
+  line-height: 1.6;
+}
+.team-assets .ta-editor,
+.team-assets .ta-form,
+.team-assets .ta-content,
+.team-assets .ta-scan,
+.team-assets .ta-local,
+.team-assets .ta-review {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.team-assets .ta-local,
+.team-assets .ta-review {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.team-assets .ta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.team-assets .ta-banner {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.team-assets fieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.team-assets .ta-scan ul {
+  padding-left: 20px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.team-assets .ta-scan small {
+  color: var(--muted);
+}
+.team-assets .ta-value-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.team-assets pre {
+  max-width: 100%;
+  overflow: auto;
+}
+.team-assets details {
+  padding-top: 8px;
+}
+.team-assets summary {
+  cursor: pointer;
+}
+@media (max-width: 1000px) {
+  .team-assets .ta-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team-assets .ta-list {
+    max-height: 260px;
+    overflow: auto;
+  }
+}
+@media (max-width: 650px) {
+  .team-assets .ta-grid,
+  .team-assets .ta-value-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

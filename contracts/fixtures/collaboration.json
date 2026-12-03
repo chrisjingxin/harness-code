@@ -1549,5 +1549,51 @@
       "state": "updating",
       "message": "索引正在准备。"
     }
+  },
+  {
+    "name": "asset-proposal-create",
+    "schema": "TeamAssetProposalCreateRequest",
+    "valid": true,
+    "data": {
+      "content": {
+        "intent": "new",
+        "targetAssetId": null,
+        "baseVersionId": null,
+        "expectedAssetRevision": null,
+        "candidate": {
+          "kind": "skill",
+          "key": "review-code",
+          "title": "代码审查",
+          "description": "审查代码",
+          "scope": {
+            "kind": "workspace",
+            "repositoryIds": []
+          },
+          "declaredHosts": [],
+          "skill": {
+            "files": [
+              {
+                "path": "SKILL.md",
+                "text": "---\nname: review-code\ndescription: 审查代码\n---\n阅读变更并总结问题。\n",
+                "sha256": "012ddd1ec4390a06813fb0b490a8ab82ea277c713ef1bf61fb90a2b7dfd3fac1"
+              }
+            ],
+            "sha256": "dbc6aece45406c48967e0bcfa23651cb6a95022ed7d341fa206cee7ff4243e2e"
+          },
+          "mcp": null
+        }
+      },
+      "submit": true,
+      "requestId": "00000000-0000-4000-8000-0000000000a1"
+    }
+  },
+  {
+    "name": "asset-secret-extra-field",
+    "schema": "TeamMcpTemplate",
+    "valid": false,
+    "data": {
+      "transport": "http",
+      "token": "must-not-be-accepted"
+    }
   }
 ]

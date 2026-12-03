@@ -1,6 +1,7 @@
 import type { KnowledgeDraftsHost } from "../shared/index.js"
 /** 隔离桥只转发固定桌面/身份方法；不向页面暴露 Electron 事件、IPC 对象或 Node。 */
 import { contextBridge, ipcRenderer } from "electron"
+import { createTeamAssetsHost } from "./team-assets-api.js"
 import { createSearchHost } from "./search-api.js"
 
 import type { CollaborationHost, IdentityState } from "@workbench/collaboration-client/types"
@@ -13,6 +14,7 @@ import { createLocalExecutionHost } from "./local-execution-api.js"
 import { createProjectUpdatesHost } from "./project-updates-api.js"
 import { createAttachmentHost } from "./attachments-api.js"
 
+contextBridge.exposeInMainWorld("teamAssets", createTeamAssetsHost(ipcRenderer))
 contextBridge.exposeInMainWorld("search", createSearchHost(ipcRenderer))
 contextBridge.exposeInMainWorld("attachments", createAttachmentHost(ipcRenderer))
 

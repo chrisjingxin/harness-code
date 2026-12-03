@@ -15,6 +15,7 @@ declare global {
     workbench: DesktopHost
     collaboration: CollaborationHost
     collaborationApps: CollaborationAppsHost
+    teamAssets: import("../shared/team-assets-host.js").TeamAssetsHost
     attachments: AttachmentHost
     projectUpdates: ProjectUpdatesHost
     inbox?: InboxHost

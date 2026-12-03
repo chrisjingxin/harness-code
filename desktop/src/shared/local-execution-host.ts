@@ -55,6 +55,7 @@ export type LocalExecutionSessionState = Pick<
   | "setupDiagnostics"
 > & {
   readonly providerId: string
+  readonly teamAssets?: readonly import("./team-assets-host.js").TeamAssetUseState[]
   readonly sessionTitle?: string | null
   /** 从 AgentCapabilities.promptCapabilities.image 派生的图片提示支持标志。 */
   readonly supportsImagePrompt?: boolean

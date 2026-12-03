@@ -405,12 +405,15 @@ export class AgentProcess {
     return task
   }
 
-  async closeNativeSession(nativeId: string): Promise<void> {
+  async closeNativeSession(nativeId: string): Promise<{ confirmed: boolean }> {
     this.#byNativeId.delete(nativeId)
+    let confirmed = false
     if (!this.disconnected && !this.#stopping && this.#initializeResult?.agentCapabilities?.sessionCapabilities?.close) {
-      await within(this.connection.closeSession({ sessionId: nativeId }), CLOSE_SESSION_TIMEOUT_MS).catch(() => {})
+      try { await within(this.connection.closeSession({ sessionId: nativeId }), CLOSE_SESSION_TIMEOUT_MS); confirmed = true }
+      catch { /* 宿主仍须释放本地映射；调用方决定如何说明未确认的外部连接。 */ }
     }
     await this.capabilities.cleanupTerminals(nativeId).catch(() => {})
+    return { confirmed }
   }
 
   /** 空闲或 LRU 淘汰：从池中摘除并通知各会话恢复未连接待命态，然后优雅停止子进程。 */

@@ -51,6 +51,22 @@ public class NotificationStore implements UserNotificationQueryPort {
                 """, String.class, workspace, actor, project, project, creator, creator, assignee);
     }
 
+    /** 资产提议仅作者/当前管理员接收，不广播尚未审核对象的 ID。 */
+    public List<String> assetProposalRecipients(String workspace,String actor,String author) {
+        return jdbc.queryForList("SELECT m.user_id FROM wb_workspace_member m JOIN wb_user u ON u.user_id=m.user_id AND u.enabled=1 WHERE m.workspace_id=? AND m.status=1 AND m.user_id<>? AND (m.user_id=? OR m.role=1)",String.class,workspace,actor,author);
+    }
+
+    /** 所有读取/游标共用现态谓词；只限制资产审核事件，不改变已公开事件。 */
+    private static final String ASSET_VISIBILITY = """
+        AND (n.event_type <> 'team_asset_proposal.updated' OR EXISTS (
+          SELECT 1 FROM wb_team_asset_proposal ap
+          JOIN wb_workspace_member am ON am.workspace_id=ap.workspace_id AND am.user_id=n.user_id AND am.status=1
+          JOIN wb_user au ON au.user_id=am.user_id AND au.enabled=1
+          WHERE ap.workspace_id=n.workspace_id AND ap.proposal_id=n.object_id AND ap.submitted_at IS NOT NULL
+            AND (ap.proposer_id=n.user_id OR am.role=1)
+        ))
+        """;
+
     /** 调用方必须已开启业务事务。同一事件对同一用户只写入一次。 */
     public void append(String workspace, String project, String eventId, String type, String subject, long now,
                        List<String> recipients) {
@@ -71,8 +87,7 @@ public class NotificationStore implements UserNotificationQueryPort {
                 FROM wb_notification_outbox n WHERE n.workspace_id=? AND n.user_id=? AND n.id>?
                   AND (n.project_id='' OR EXISTS (SELECT 1 FROM wb_project_member p
                        WHERE p.project_id=n.project_id AND p.user_id=n.user_id AND p.status=1))
-                ORDER BY n.id LIMIT ?
-                """, (row, index) -> {
+                """ + ASSET_VISIBILITY + " ORDER BY n.id LIMIT ?", (row, index) -> {
             String project = trim(row.getString("project_id"));
             return new NotificationEvent(
                     row.getLong("id"),
@@ -98,8 +113,7 @@ public class NotificationStore implements UserNotificationQueryPort {
                     SELECT 1 FROM wb_project_member p
                     WHERE p.project_id = n.project_id AND p.user_id = n.user_id AND p.status = 1
                   ))
-                ORDER BY n.id LIMIT ?
-                """, USER_EVENT, userId, cursor, limit);
+                """ + ASSET_VISIBILITY + " ORDER BY n.id LIMIT ?", USER_EVENT, userId, cursor, limit);
     }
 
     /** 按指定团队独立游标读取可见通知，消除跨团队事务提交 id 交错导致的漏读风险。 */
@@ -115,8 +129,7 @@ public class NotificationStore implements UserNotificationQueryPort {
                     SELECT 1 FROM wb_project_member p
                     WHERE p.project_id = n.project_id AND p.user_id = n.user_id AND p.status = 1
                   ))
-                ORDER BY n.id LIMIT ?
-                """, USER_EVENT, workspaceId, userId, cursor, limit);
+                """ + ASSET_VISIBILITY + " ORDER BY n.id LIMIT ?", USER_EVENT, workspaceId, userId, cursor, limit);
     }
 
     /** 查询用户当前可见通知的最大 outbox id 水位，供全局 Inbox 初始化后续 SSE 起点。 */
@@ -132,7 +145,7 @@ public class NotificationStore implements UserNotificationQueryPort {
                     SELECT 1 FROM wb_project_member p
                     WHERE p.project_id = n.project_id AND p.user_id = n.user_id AND p.status = 1
                   ))
-                """, Long.class, userId);
+                """ + ASSET_VISIBILITY, Long.class, userId);
         return cursor == null ? 0L : cursor;
     }
 }

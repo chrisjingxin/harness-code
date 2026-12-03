@@ -3,7 +3,7 @@
  * 仅收敛当前桌面端与服务端已真实落地的设置分区，不预留未接入后端的空壳占位项。
  */
 
-export type AdminSectionId = "appearance" | "agents" | "notifications" | "memory" | "account" | "team"
+export type AdminSectionId = "appearance" | "agents" | "notifications" | "memory" | "account" | "team" | "assets"
 
 export type AdminNavItem = {
   readonly id: AdminSectionId
@@ -30,6 +30,7 @@ export const ADMIN_NAV_GROUPS: readonly AdminNavGroup[] = [
     items: [
       { id: "account", label: "账号与登录" },
       { id: "team", label: "成员角色与仓库" },
+      { id: "assets", label: "团队资产中心" },
     ],
   },
 ]
@@ -54,6 +55,10 @@ export const ADMIN_SECTION_META: Readonly<Record<AdminSectionId, { readonly titl
   account: {
     title: "账号与登录",
     subtitle: "查看当前登录身份、协作服务连接地址，或切换与退出当前账号。",
+  },
+  assets: {
+    title: "团队资产中心",
+    subtitle: "提议、审核团队技能与受控 MCP，选择本人本机使用的固定版本与配置。",
   },
   team: {
     title: "成员角色与仓库",

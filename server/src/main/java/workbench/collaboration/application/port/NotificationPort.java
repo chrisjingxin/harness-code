@@ -17,7 +17,7 @@ public interface NotificationPort {
      *
      * @param eventType 事件类型（如 "conversation.brief_updated"）
      * @param subjectId 事件主体标识（如会话 ID）
-     * @param payload 路由字段（workspaceId、actorId、可选 projectId 及任务两方 ID），正文禁止进入端口
+     * @param payload 路由字段（workspaceId、actorId、可选 projectId 及任务两方 ID）；资产审核事件另带 assetProposalAuthorId 限定作者/管理员受众，正文禁止进入端口
      */
     void publish(String eventType, String subjectId, Map<String, Object> payload);
 }
