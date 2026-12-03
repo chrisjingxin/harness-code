@@ -87,6 +87,16 @@ export type LocalPromptContextResult = {
 }
 
 export type LocalExecutionContextAssembler = {
+  /** 正式发送先固定资产/必要重配，再装配上下文；手动和队列共用。 */
+  activateForTurn?(input: {
+    scope: LocalExecutionScope
+    bindingId: string
+    directoryPath: string
+    turnId: string
+    runtime: LocalAcpSession
+  }): Promise<void>
+  teamAssetState?(scope: LocalExecutionScope): readonly import("../shared/team-assets-host.js").TeamAssetUseState[]
+
   /** 仅在材料已纳入本轮实际 blocks 且 ACP 受理后登记；不触发工具读取命中。 */
   registerFixedKnowledge?(scope: LocalExecutionScope, turnId: string, materials: readonly FixedKnowledgeMaterial[]): void
   /** 仅在 ACP 受理 sendPrompt 后提交本轮已送达基线或差量快照。 */
@@ -498,7 +508,7 @@ export function createLocalExecutionCoordinator(
       scope,
       bindingId: binding.id,
       kind: "session-state",
-      state: toExecutionSessionState(binding.providerId, state, binding.contextDiagnostic),
+      state: { ...toExecutionSessionState(binding.providerId, state, binding.contextDiagnostic), teamAssets:options?.contextAssembler?.teamAssetState?.(scope) },
     })
   }
 
@@ -700,6 +710,19 @@ export function createLocalExecutionCoordinator(
     await binding.contextPending
     if (!isCurrent(login)) return forbidden()
 
+    if (scope.workspaceId !== null && options?.contextAssembler?.activateForTurn) {
+      try {
+        await options.contextAssembler.activateForTurn({
+          scope, bindingId: binding.id, directoryPath: binding.directory.path,
+          turnId: requestId, runtime: binding.session,
+        })
+      } catch (error) {
+        publishSessionSnapshot(login, scope, binding)
+        return ok({ status: "rejected", reason: error instanceof Error ? error.message : "团队资产配置未生效，本轮尚未发送。" })
+      }
+      if (!isCurrent(login)) return forbidden()
+      publishSessionSnapshot(login, scope, binding)
+    }
     let imageBlocks: readonly LocalAcpPromptBlock[] = []
     let claimedImages: readonly PersonalDraftImage[] = []
     if (images.length > 0) {
@@ -1799,6 +1822,11 @@ export function createLocalExecutionCoordinator(
       return ok(null)
     },
 
+    /** 主进程上下文服务在真实正文交付后请求刷新既有状态区，不新增renderer调用端口。 */
+    refreshContextState(scope: LocalExecutionScope, bindingId: string): void {
+      const binding = [...bindings.values()].find(b => b.id === bindingId && b.scope.accountId === scope.accountId && b.scope.conversationId === scope.conversationId)
+      if (binding && isCurrent(binding.login)) publishSessionSnapshot(binding.login, binding.currentScope, binding)
+    },
     /** 该会话当前是否有进行中的轮次；供会话归档/删除的 busy 判定调用。 */
     hasActiveTurn(accountId: string, conversationId: string): boolean {
       const key = localExecutionKey({ accountId, workspaceId: null, projectId: null, conversationId })

@@ -921,7 +921,9 @@
             "knowledge.updated",
             "project.member_changed",
             "workspace.member_changed",
-            "attachment.changed"
+            "attachment.changed",
+            "team_asset.updated",
+            "team_asset_proposal.updated"
           ]
         },
         "objectId": {
@@ -1248,7 +1250,9 @@
             "knowledge.updated",
             "project.member_changed",
             "workspace.member_changed",
-            "attachment.changed"
+            "attachment.changed",
+            "team_asset.updated",
+            "team_asset_proposal.updated"
           ]
         },
         "objectId": {
@@ -3448,6 +3452,1307 @@
         "authorizedCachedSources",
         "authorizedWorkspaceIds"
       ],
+      "additionalProperties": false
+    },
+    "AssetFinding": {
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "severity": {
+          "enum": [
+            "block",
+            "review"
+          ]
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "ruleId",
+        "severity",
+        "location",
+        "line",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "AssetScanReport": {
+      "type": "object",
+      "properties": {
+        "ruleSetVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "contentDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "checkedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "blocked"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssetFinding"
+          },
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "ruleSetVersion",
+        "contentDigest",
+        "checkedAtMs",
+        "verdict",
+        "findings"
+      ],
+      "additionalProperties": false
+    },
+    "SkillFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 131072
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "path",
+        "text",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "SkillBundle": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillFile"
+          },
+          "maxItems": 64
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "files",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "AssetLocalValue": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "literal",
+            "localSecret"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "AssetNamedValue": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "binding": {
+          "$ref": "#/$defs/AssetLocalValue"
+        }
+      },
+      "required": [
+        "name",
+        "binding"
+      ],
+      "additionalProperties": false
+    },
+    "AssetSecretSlot": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "key",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "TeamMcpTemplate": {
+      "type": "object",
+      "properties": {
+        "transport": {
+          "enum": [
+            "http",
+            "stdio"
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executableLabel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 8192
+          },
+          "maxItems": 128
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssetNamedValue"
+          },
+          "maxItems": 16
+        },
+        "env": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssetNamedValue"
+          },
+          "maxItems": 128
+        },
+        "secretSlots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssetSecretSlot"
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "transport",
+        "url",
+        "executableLabel",
+        "args",
+        "headers",
+        "env",
+        "secretSlots"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetCandidate": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "skill",
+            "mcp"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "scope": {
+          "$ref": "#/$defs/KnowledgeScope"
+        },
+        "declaredHosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$",
+            "maxLength": 253
+          },
+          "maxItems": 16
+        },
+        "skill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillBundle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mcp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamMcpTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "title",
+        "description",
+        "scope",
+        "declaredHosts",
+        "skill",
+        "mcp"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "skill"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "skill": {
+                "$ref": "#/$defs/SkillBundle"
+              },
+              "mcp": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "mcp": {
+                "$ref": "#/$defs/TeamMcpTemplate"
+              },
+              "skill": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TeamAsset": {
+      "type": "object",
+      "properties": {
+        "assetId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "kind": {
+          "enum": [
+            "skill",
+            "mcp"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "currentVersionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "enum": [
+            "published",
+            "withdrawn"
+          ]
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "withdrawnBy": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "withdrawReason": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "assetId",
+        "workspaceId",
+        "kind",
+        "key",
+        "title",
+        "currentVersionId",
+        "revision",
+        "state",
+        "updatedAtMs",
+        "withdrawnBy",
+        "withdrawReason"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetVersion": {
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "assetId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "contentDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "candidate": {
+          "$ref": "#/$defs/TeamAssetCandidate"
+        },
+        "scanReport": {
+          "$ref": "#/$defs/AssetScanReport"
+        },
+        "proposerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "reviewerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "publishedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "proposalId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "versionId",
+        "assetId",
+        "number",
+        "contentDigest",
+        "candidate",
+        "scanReport",
+        "proposerId",
+        "reviewerId",
+        "publishedAtMs",
+        "proposalId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetDetail": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/TeamAsset"
+        },
+        "current": {
+          "$ref": "#/$defs/TeamAssetVersion"
+        }
+      },
+      "required": [
+        "item",
+        "current"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetListResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAsset"
+          },
+          "maxItems": 100
+        },
+        "nextAfterId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextAfterId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetVersionListResponse": {
+      "type": "object",
+      "properties": {
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAssetVersionSummary"
+          },
+          "maxItems": 100
+        },
+        "nextAfterId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "versions",
+        "nextAfterId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalContent": {
+      "type": "object",
+      "properties": {
+        "intent": {
+          "enum": [
+            "new",
+            "update"
+          ]
+        },
+        "targetAssetId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseVersionId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedAssetRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate": {
+          "$ref": "#/$defs/TeamAssetCandidate"
+        }
+      },
+      "required": [
+        "intent",
+        "targetAssetId",
+        "baseVersionId",
+        "expectedAssetRevision",
+        "candidate"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalCreateRequest": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/TeamAssetProposalContent"
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "content",
+        "submit",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/TeamAssetProposalContent"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "content",
+        "expectedRevision",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalActionRequest": {
+      "type": "object",
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmShare": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "confirmShare",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalReviewRequest": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "enum": [
+            "approve",
+            "return"
+          ]
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "baseVersionId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedAssetRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ruleSetVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "contentDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "confirmedRiskIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "maxItems": 1024
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "decision",
+        "expectedRevision",
+        "baseVersionId",
+        "expectedAssetRevision",
+        "ruleSetVersion",
+        "contentDigest",
+        "confirmedRiskIds",
+        "note",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetWithdrawRequest": {
+      "type": "object",
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "requestId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "note",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposal": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "proposerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "content": {
+          "$ref": "#/$defs/TeamAssetProposalContent"
+        },
+        "scanReport": {
+          "$ref": "#/$defs/AssetScanReport"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "submitted",
+            "returned",
+            "published",
+            "withdrawn"
+          ]
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "submittedAtMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "publishedAssetId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publishedVersionId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewerId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposerActive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "proposalId",
+        "workspaceId",
+        "proposerId",
+        "content",
+        "scanReport",
+        "revision",
+        "status",
+        "createdAtMs",
+        "updatedAtMs",
+        "submittedAtMs",
+        "lastReason",
+        "publishedAssetId",
+        "publishedVersionId",
+        "reviewerId",
+        "proposerActive"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalEvent": {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "pattern": "^[0-9]{1,19}$"
+        },
+        "kind": {
+          "enum": [
+            "draft",
+            "submitted",
+            "returned",
+            "published",
+            "withdrawn"
+          ]
+        },
+        "actorId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "scanReport": {
+          "$ref": "#/$defs/AssetScanReport"
+        },
+        "occurredAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "contentDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "eventId",
+        "kind",
+        "actorId",
+        "note",
+        "scanReport",
+        "occurredAtMs",
+        "contentDigest"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalDetail": {
+      "type": "object",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/TeamAssetProposal"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAssetProposalEvent"
+          },
+          "maxItems": 100
+        },
+        "nextAfterId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{1,19}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "proposal",
+        "events",
+        "nextAfterId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalListResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAssetProposalSummary"
+          },
+          "maxItems": 100
+        },
+        "nextAfterId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "nextAfterId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetResolveSelection": {
+      "type": "object",
+      "properties": {
+        "assetId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "versionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "assetId",
+        "versionId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetResolveRequest": {
+      "type": "object",
+      "properties": {
+        "selections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAssetResolveSelection"
+          },
+          "maxItems": 16
+        },
+        "repositoryIds": {
+          "type": "array",
+          "items": {
+            "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+          },
+          "maxItems": 20
+        },
+        "ruleSetVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        }
+      },
+      "required": [
+        "selections",
+        "repositoryIds",
+        "ruleSetVersion"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetResolution": {
+      "type": "object",
+      "properties": {
+        "assetId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "versionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "withdrawn",
+            "not_applicable",
+            "version_unavailable",
+            "scan_blocked"
+          ]
+        },
+        "currentVersionId": {
+          "anyOf": [
+            {
+              "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assetRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contentDigest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scanReport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetScanReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "assetId",
+        "versionId",
+        "status",
+        "currentVersionId",
+        "assetRevision",
+        "contentDigest",
+        "scanReport"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetResolveResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamAssetResolution"
+          },
+          "maxItems": 16
+        },
+        "ruleSetVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        }
+      },
+      "required": [
+        "items",
+        "ruleSetVersion"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetVersionSummary": {
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "assetId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "contentDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "proposerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "reviewerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "publishedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "proposalId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "versionId",
+        "assetId",
+        "number",
+        "contentDigest",
+        "proposerId",
+        "reviewerId",
+        "publishedAtMs",
+        "proposalId"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetProposalSummary": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "workspaceId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "proposerId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/UserId"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "submitted",
+            "returned",
+            "published",
+            "withdrawn"
+          ]
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "submittedAtMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposerActive": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "skill",
+            "mcp"
+          ]
+        }
+      },
+      "required": [
+        "proposalId",
+        "workspaceId",
+        "proposerId",
+        "revision",
+        "status",
+        "updatedAtMs",
+        "submittedAtMs",
+        "proposerActive",
+        "title",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "TeamAssetQuery": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "skill",
+            "mcp"
+          ]
+        },
+        "q": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "state": {
+          "enum": [
+            "published",
+            "withdrawn"
+          ]
+        },
+        "scopeMode": {
+          "enum": [
+            "all",
+            "applicable"
+          ]
+        },
+        "repositoryIds": {
+          "type": "array",
+          "items": {
+            "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+          },
+          "maxItems": 20,
+          "uniqueItems": true
+        },
+        "afterId": {
+          "$ref": "https://workbench.invalid/schema/platform.schema.json#/$defs/Id"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
       "additionalProperties": false
     }
   }

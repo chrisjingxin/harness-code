@@ -9,6 +9,7 @@ window.addEventListener("wheel", event => { if (event.ctrlKey) event.preventDefa
 
 createRoot(document.getElementById("root")!).render(
   <DesktopWorkbench
+    teamAssets={window.teamAssets}
     host={window.workbench}
     collaboration={window.collaboration}
     collaborationApps={window.collaborationApps}

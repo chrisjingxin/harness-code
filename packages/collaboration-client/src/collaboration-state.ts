@@ -1,3 +1,4 @@
+import type * as A from "./types/team-assets.js"
 /**
  * 【功能定义】身份状态与工作区请求门面：
  * 具名动作 → 统一网络客户端 → 核对身份代次 → 发布安全视图。
@@ -272,4 +273,31 @@ export class CollaborationState {
     this.#lastKnownWorkspaces = []
     this.#client?.dispose(); this.#state = { status: "signedOut" }
   }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  listTeamAssets(workspaceId: string, query: A.TeamAssetQuery = {}): Promise<CollaborationResult<A.TeamAssetListResponse>> { return this.applicationWorkspace(workspaceId,c=>c.listTeamAssets(workspaceId,query)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  readTeamAsset(workspaceId: string, assetId: string): Promise<CollaborationResult<A.TeamAssetDetail>> { return this.applicationWorkspace(workspaceId,c=>c.readTeamAsset(workspaceId,assetId)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  listTeamAssetVersions(workspaceId: string, assetId: string, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetVersionListResponse>> { return this.applicationWorkspace(workspaceId,c=>c.listTeamAssetVersions(workspaceId,assetId,afterId)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  readTeamAssetVersion(workspaceId: string, assetId: string, versionId: string): Promise<CollaborationResult<A.TeamAssetVersion>> { return this.applicationWorkspace(workspaceId,c=>c.readTeamAssetVersion(workspaceId,assetId,versionId)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  resolveTeamAssets(workspaceId: string, request: A.TeamAssetResolveRequest): Promise<CollaborationResult<A.TeamAssetResolveResponse>> { return this.applicationWorkspace(workspaceId,c=>c.resolveTeamAssets(workspaceId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  withdrawTeamAsset(workspaceId: string, assetId: string, request: A.TeamAssetWithdrawRequest): Promise<CollaborationResult<A.TeamAssetDetail>> { return this.applicationWorkspace(workspaceId,c=>c.withdrawTeamAsset(workspaceId,assetId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  createTeamAssetProposal(workspaceId: string, request: A.TeamAssetProposalCreateRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.createTeamAssetProposal(workspaceId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  editTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalUpdateRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.editTeamAssetProposal(workspaceId,proposalId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  submitTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalActionRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.submitTeamAssetProposal(workspaceId,proposalId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  withdrawTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalActionRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.withdrawTeamAssetProposal(workspaceId,proposalId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  reviewTeamAssetProposal(workspaceId: string, proposalId: string, request: A.TeamAssetProposalReviewRequest): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.reviewTeamAssetProposal(workspaceId,proposalId,request)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  listTeamAssetProposals(workspaceId: string, view: "mine" | "review", status: A.TeamAssetProposal["status"] | null = null, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetProposalListResponse>> { return this.applicationWorkspace(workspaceId,c=>c.listTeamAssetProposals(workspaceId,view,status,afterId)) }
+  /** 当前账号/团队代次下的资产操作；迟到结果沿统一守卫拒绝。 */
+  readTeamAssetProposal(workspaceId: string, proposalId: string, afterId: string | null = null): Promise<CollaborationResult<A.TeamAssetProposalDetail>> { return this.applicationWorkspace(workspaceId,c=>c.readTeamAssetProposal(workspaceId,proposalId,afterId)) }
+
 }

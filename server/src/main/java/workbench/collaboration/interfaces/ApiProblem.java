@@ -24,12 +24,20 @@ public final class ApiProblem extends RuntimeException {
     /** 序号冲突时服务端期望的下一个序号（仅 SEQUENCE_CONFLICT 使用） */
     public final Long expectedSequence;
 
+    /** 只有资产扫描失败携带此受限报告，不附带候选正文或异常原文。 */
+    public final workbench.collaboration.interfaces.dto.TeamAssetDtos.AssetScanReport scanReport;
+
     public ApiProblem(int status, String code) {
         this(status, code, null);
     }
 
     public ApiProblem(int status, String code, Long expectedSequence) {
+        this(status,code,expectedSequence,null);
+    }
+
+    public ApiProblem(int status,String code,Long expectedSequence,workbench.collaboration.interfaces.dto.TeamAssetDtos.AssetScanReport scanReport) {
         super(code);
+        this.scanReport=scanReport;
         this.status = status;
         this.code = code;
         this.expectedSequence = expectedSequence;

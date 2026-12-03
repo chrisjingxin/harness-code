@@ -56,6 +56,10 @@ export interface LocalAcpSession {
   getState(): LocalAcpSessionState
   /** 主动建立连接并打开原生会话（幂等）；未显式调用时首轮 send 也会自动完成。 */
   connect(): Promise<LocalAcpSessionState>
+  /** 空闲时校验并刷新当前句柄配置；实际配置相同不重建，失败阻止继续使用旧配置。 */
+  reconfigureSession(setup: import("./types.js").LocalAcpSessionSetup): Promise<LocalAcpSessionState>
+  /** 仅供受信任宿主合并配置的内存副本；含MCP鉴权，不可跨renderer/诊断端口。 */
+  getSessionSetup(): import("./types.js").LocalAcpSessionSetup
   /** 受理后宿主接管该轮。消费者应先订阅，以便接到首段正文和终态。 */
   send(text: string): LocalAcpSendResult
   /** 发送结构化内容块（支持 text / resource / resource_link / image）。 */

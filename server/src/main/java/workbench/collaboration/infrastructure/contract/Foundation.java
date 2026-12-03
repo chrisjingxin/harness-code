@@ -26,7 +26,7 @@ import java.util.UUID;
  * 本服务从不执行任何 DDL——库表结构唯一来源是 classpath:db/schema.sql，由运维手工建库。
  *
  * <p>【核心架构底线与校验规则 (Invariants)】
- * 1. 核对当前 33 张控制面表（身份、HC-211 组织与会话、HC-212 协作增量、HC-246 通知、HC-241 知识治理及 HC-247 附件交付）：
+ * 1. 核对当前 38 张控制面表（身份、HC-211 组织与会话、HC-212 协作增量、HC-246 通知、HC-241 知识治理及 HC-247 附件交付）：
  *    - 完整集合见 REQUIRED_TABLES，与唯一 schema.sql 对齐；
  *    - 引擎必须为 InnoDB，字符集必须为 utf8mb4；
  *    - 每张业务表必须拥有物理自增主键 bigint unsigned id (PRI auto_increment)；
@@ -49,7 +49,7 @@ import java.util.UUID;
  */
 public final class Foundation {
 
-    /** 必须存在的 33 张控制面表 */
+    /** 必须存在的 38 张控制面表 */
     private static final List<String> REQUIRED_TABLES = List.of(
             "wb_user", "wb_user_org", "wb_org", "wb_workspace", "wb_workspace_member", "wb_workspace_request",
             "wb_repository", "wb_project", "wb_project_member", "wb_project_repository",
@@ -58,8 +58,9 @@ public final class Foundation {
             "wb_project_attachment", "wb_task_submission", "wb_task_submission_attachment",
             "wb_knowledge_item", "wb_knowledge_version", "wb_notification_outbox",
             "wb_user_notification_pref", "wb_external_notification_delivery",
-            "wb_knowledge_version_repository", "wb_knowledge_proposal", "wb_knowledge_proposal_event", "wb_knowledge_request",
-            "wb_knowledge_read_receipt", "wb_knowledge_usage", "wb_knowledge_feedback", "wb_knowledge_review_event"
+            "wb_knowledge_version_repository", "wb_knowledge_proposal", "wb_knowledge_proposal_event", "wb_workspace_operation_request",
+            "wb_knowledge_read_receipt", "wb_knowledge_usage", "wb_knowledge_feedback", "wb_knowledge_review_event",
+            "wb_team_asset_item", "wb_team_asset_version", "wb_team_asset_version_repository", "wb_team_asset_proposal", "wb_team_asset_proposal_event"
     );
 
     /** 新语义关键列抽查清单：表 -> 必须存在的列 */
@@ -94,7 +95,12 @@ public final class Foundation {
             Map.entry("wb_knowledge_version_repository",List.of("version_id","repository_id")),
             Map.entry("wb_knowledge_proposal",List.of("proposal_id","workspace_id","proposer_id","proposer_member_version","content","revision","status","submitted_at")),
             Map.entry("wb_knowledge_proposal_event",List.of("proposal_id","content","actor_id","kind")),
-            Map.entry("wb_knowledge_request",List.of("workspace_id","actor_id","request_id","fingerprint","response")),
+            Map.entry("wb_team_asset_item",List.of("workspace_id","asset_id","asset_key","current_version_id","revision","state")),
+            Map.entry("wb_team_asset_version",List.of("asset_id","version_id","content","scan_report","content_digest")),
+            Map.entry("wb_team_asset_version_repository",List.of("version_id","repository_id")),
+            Map.entry("wb_team_asset_proposal",List.of("workspace_id","proposal_id","proposer_id","proposer_member_version","content","scan_report","revision","status")),
+            Map.entry("wb_team_asset_proposal_event",List.of("proposal_id","content","scan_report","actor_id","kind")),
+            Map.entry("wb_workspace_operation_request",List.of("workspace_id","actor_id","request_id","fingerprint","response")),
             Map.entry("wb_knowledge_read_receipt",List.of("read_id","knowledge_id","version_id")),
             Map.entry("wb_knowledge_usage",List.of("knowledge_id","version_id","read_count")),
             Map.entry("wb_knowledge_feedback",List.of("knowledge_id","version_id","user_id","value","event_id")),
@@ -111,7 +117,7 @@ public final class Foundation {
 
     /** 严禁存在的已废弃表集合（历史流水表 + 旧协作模型表，防架构倒退） */
     private static final List<String> REMOVED_TABLES = List.of(
-            "wb_device", "wb_local_repo_binding",
+            "wb_knowledge_request", "wb_device", "wb_local_repo_binding",
             "wb_message", "wb_execution", "wb_execution_event", "wb_execution_receipt",
             "wb_request_receipt", "wb_device_request", "wb_outbox_event",
             "wb_device_project", "wb_handoff", "wb_message_reference"

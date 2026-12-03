@@ -9,7 +9,6 @@ import javax.sql.DataSource;
 import java.sql.*;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.function.Supplier;
 import static workbench.collaboration.interfaces.dto.KnowledgeDtos.*;
 
 /**
@@ -48,13 +47,6 @@ public class KnowledgeWorkflowStore {
         List<Object> args=new ArrayList<>(List.of(workspace,after));String where=review?" AND submitted_at IS NOT NULL":" AND proposer_id=?";if(!review)args.add(actor);
         if(status!=null){where+=" AND status=?";args.add(status);}args.add(limit);
         return jdbc.query("SELECT * FROM wb_knowledge_proposal WHERE workspace_id=? AND proposal_id>?"+where+" ORDER BY proposal_id LIMIT ?",(r,i)->{var p=proposalRow(r);return new KnowledgeProposalSummary(p.proposalId(),p.proposerId(),p.content().candidate().title(),p.content().candidate().level(),p.status(),p.revision(),p.updatedAtMs(),p.proposerActive());},args.toArray());
-    }
-    /** 资格检查在回执之前进行，旧成功请求不能替已撤权身份重新取得内容。 */
-    public String once(String workspace,String actor,String request,String action,Object input,Supplier<String> run){
-        String fingerprint=workbench.collaboration.infrastructure.contract.Digests.sha256Hex(json.writeValueAsString(input));
-        var rows=jdbc.queryForList("SELECT action,fingerprint,response FROM wb_knowledge_request WHERE workspace_id=? AND actor_id=? AND request_id=?",workspace,actor,request);
-        if(!rows.isEmpty()){var row=rows.getFirst();if(!action.equals(row.get("action"))||!fingerprint.equals(row.get("fingerprint")))throw new ApiProblem(409,"IDEMPOTENCY_CONFLICT");return (String)row.get("response");}
-        String response=run.get();jdbc.update("INSERT INTO wb_knowledge_request (workspace_id,actor_id,request_id,action,fingerprint,response) VALUES (?,?,?,?,?,?)",workspace,actor,request,action,fingerprint,response);return response;
     }
     public void recordRead(String id,String version,String readId){
         var previous=jdbc.queryForList("SELECT knowledge_id,version_id FROM wb_knowledge_read_receipt WHERE read_id=?",readId);

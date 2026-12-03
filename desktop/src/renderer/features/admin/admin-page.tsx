@@ -8,18 +8,24 @@ import { IconRefresh } from "@tabler/icons-react"
 import type { AcpAgentInfo } from "@workbench/acp-runtime/types"
 import type { CollaborationHost, WorkspaceSummary } from "@workbench/collaboration-client/types"
 import type { ReactElement, ReactNode } from "react"
-import type { InboxHost, LocalExecutionScope, OrganizationHost } from "../../../shared/index.js"
+import type { InboxHost, LocalExecutionScope, OrganizationHost, TeamAssetsHost, ProjectUpdatesHost } from "../../../shared/index.js"
 import { IdentityPanel, type useCollaborationIdentity } from "../../../ui/index.js"
 import { NotificationPreferencesSection } from "../inbox/index.js"
 import { AgentPreflightCard } from "../personal-sessions/agent-preflight-card.js"
 import { ProjectMemory } from "../workbench-context/project-memory.js"
 import { TeamSettings } from "../workspace/team-settings.js"
+import { TeamAssetsPage } from "../team-assets/team-assets-page.js"
 import { ADMIN_SECTION_META, type AdminSectionId } from "./admin-model.js"
 import "./admin.css"
 
 type IdentityState = ReturnType<typeof useCollaborationIdentity>
 
 export type AdminPageProps = {
+  readonly teamAssets?: TeamAssetsHost
+  readonly updates?: ProjectUpdatesHost
+  readonly assetReveal?: { readonly workspaceId: string; readonly proposalId: string; readonly token: number } | null
+  readonly workspaces?: readonly WorkspaceSummary[]
+  readonly onSelectWorkspace?: (id: string) => void
   readonly activeSection: AdminSectionId
   readonly appearanceContent: ReactNode
   readonly providers?: readonly AcpAgentInfo[]
@@ -42,6 +48,7 @@ export type AdminPageProps = {
 
 export function AdminPage({
   activeSection,
+  teamAssets, updates, assetReveal, workspaces, onSelectWorkspace,
   appearanceContent,
   providers,
   checkingProviders = false,
@@ -175,6 +182,11 @@ export function AdminPage({
         </div>
       </div>
     )
+  } else if (activeSection === "assets") {
+    body = !isOffline && workspace && teamAssets ? <>
+      {workspaces && workspaces.length > 1 && <label className="ta-workspace">当前团队<select value={workspace.id} onChange={e => onSelectWorkspace?.(e.target.value)}>{workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>}
+      <TeamAssetsPage key={`${userId}:${workspace.id}`} host={teamAssets} workspace={workspace} accountId={userId} collaboration={collaboration} organization={organization} updates={updates} reveal={assetReveal?.workspaceId === workspace.id ? assetReveal : null} />
+    </> : <div className="panel admin-panel"><h2>团队资产中心暂不可用</h2><p className="admin-panel-desc">{isOffline ? "重连协作服务后可提议、审核与准备团队资产。" : !workspace ? "加入团队后可使用团队资产中心。" : "本机团队资产端口尚未就绪。"}</p></div>
   } else if (activeSection === "account") {
     body = (
       <div className="panel admin-panel">
@@ -228,7 +240,7 @@ export function AdminPage({
   }
 
   return (
-    <section className="admin-stage" aria-label={`管理与设置 · ${meta.title}`}>
+    <section className="admin-stage" data-assets={activeSection === "assets" || undefined} aria-label={`管理与设置 · ${meta.title}`}>
       <div className="page-shell">
         <div className="page-head">
           <div>

@@ -785,7 +785,7 @@ export function LocalSessionPage({
   const showRestoreBanner = Boolean(capabilities.restoreNotice && restoreKey && dismissedRestoreKey !== restoreKey)
   const activePlans = sessionState?.plans ?? []
 
-  const diagnostic = sessionState?.setupDiagnostics?.join(" ")
+  const diagnostic = [...(sessionState?.setupDiagnostics ?? []), ...(sessionState?.teamAssets?.map(s => `${s.title}：${s.message}`) ?? [])].join(" ")
   const aboveTimelineSlot = showRestoreBanner || capabilityError || diagnostic || activePlans.length > 0 ? (
     <div className="session-above-timeline">
       {diagnostic && <p className="session-restore-banner" role="status">{diagnostic}</p>}

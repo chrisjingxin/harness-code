@@ -185,7 +185,7 @@ export interface NotificationEvent {
   id: number
   eventId: string
   type: "task.assigned" | "task.changed" | "conversation.brief_updated" | "snapshot.created" |
-    "knowledge.updated" | "project.member_changed" | "workspace.member_changed" | "attachment.changed"
+    "knowledge.updated" | "team_asset.updated" | "team_asset_proposal.updated" | "project.member_changed" | "workspace.member_changed" | "attachment.changed"
   objectId: string
   projectId: string | null
   occurredAtMs: number

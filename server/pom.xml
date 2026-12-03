@@ -184,6 +184,7 @@
           <include>schema/**/*.json</include>
           <include>openapi/**/*.json</include>
           <include>fixtures/**/*.json</include>
+          <include>rules/**/*.json</include>
         </includes>
       </resource>
     </resources>

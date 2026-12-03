@@ -91,6 +91,8 @@ export function createCollaborationSdk(options: CollaborationSdkOptions) {
   }
 }
 
-export { isKnowledgeProposalContent, knowledgeProposalToolSchema } from "./knowledge-validation.js"
+export { isKnowledgeProposalContent, knowledgeProposalToolSchema, isTeamAssetCandidate } from "./knowledge-validation.js"
 
 export { projectSharedMessage } from "./shared-message-projection.js"
+
+export { scanTeamAsset, canonicalAssetJson, assetSha256, teamAssetRuleSetVersion } from "./team-assets-validation.js"

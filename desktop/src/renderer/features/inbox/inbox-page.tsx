@@ -169,6 +169,14 @@ export function InboxPage(props: InboxPageProps) {
     if (!selectedItem) return null
     const wsName = workspacesById.get(selectedItem.workspaceId) ?? "团队"
     const location = selectedItem.projectName ? `${wsName} · ${selectedItem.projectName}` : wsName
+    if (selectedItem.sourceType === "team_asset_proposal") return (
+      <article className="inbox-doc k-doc" aria-label="团队资产审核待办">
+        <div className="inbox-doc-bar"><span className="hui-badge" data-tone="info">团队资产审核</span><span className="inbox-doc-loc">{location}</span></div>
+        <h2 className="inbox-doc-title">{selectedItem.title}</h2>
+        <p className="inbox-muted">在团队资产中心查看固定材料、静态检查与提交记录，并进行审核。</p>
+        <button type="button" className="wb-button wb-button-primary wb-button-small" disabled={!online} onClick={() => props.onOpenCloudItem(selectedItem)}>在团队资产中心处理<IconExternalLink size={13} aria-hidden="true" /></button>
+      </article>
+    )
     const actor = actorsById.get(selectedItem.actorId)
     const detail = taskDetail.detail
     const activeStatus = detail?.task.status ?? selectedItem.status

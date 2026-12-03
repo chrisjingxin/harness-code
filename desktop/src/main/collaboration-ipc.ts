@@ -1,3 +1,5 @@
+import { TeamAssetsService } from "./team-assets/service.js"
+import { bindTeamAssetsIpc } from "./team-assets/ipc.js"
 import { KnowledgeDraftService } from "./knowledge-drafts/service.js"
 import { bindKnowledgeDraftIpc } from "./knowledge-drafts/ipc.js"
 import { bindWorkspaceIpc } from "./workspace-ipc.js"
@@ -9,7 +11,7 @@ import { bindWorkspaceIpc } from "./workspace-ipc.js"
  * - 保留 `bindLocalExecutionIpc` 装配接点供独立本机 ACP 执行桥接使用。
  * - 所有 `CollaborationAppsHost` 通道均由编译期映射表逐项绑定，不再使用绕过类型检查的动态下标强转。
  */
-import { app, dialog, shell } from "electron"
+import { app, safeStorage, dialog, shell } from "electron"
 import type { BrowserWindow } from "electron"
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
@@ -318,7 +320,29 @@ export function bindCollaborationIpc(
         },
       )
     : null
+  const teamAssets = new TeamAssetsService({
+    identity, userData, origin: origin ?? "http://unconfigured.invalid",
+    chooseDirectory: async () => {
+      const result = await dialog.showOpenDialog(window,{title:"选择团队 Skill 文本包目录",properties:["openDirectory"]})
+      return result.canceled ? null : result.filePaths[0] ?? null
+    },
+    chooseFile: async kind => {
+      const result = await dialog.showOpenDialog(window,{title:kind === "credentials" ? "导入本机 MCP 凭据 JSON（不上传）" : "选择模板指定的预装 MCP 程序入口",properties:["openFile"],...(kind === "credentials" ? {filters:[{name:"本机凭据",extensions:["json"]}]} : {})})
+      return result.canceled ? null : result.filePaths[0] ?? null
+    },
+    confirmProgram: async (path,template) => (await dialog.showMessageBox(window,{
+      type:"warning",message:"确认本机 MCP 程序入口",detail:`将由后续 Agent 启动已安装程序：${path}\n参数：${template.args.join(" ")}\n本操作不安装程序，也不修改全局配置。`,buttons:["取消","确认入口"],defaultId:0,cancelId:0,noLink:true,
+    })).response === 1,
+    secure:{
+      // Linux 的 basic_text 仅是明文替代，不能满足团队凭据加密保存。
+      isAvailable:()=>safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
+      encrypt:text=>safeStorage.encryptString(text),
+      decrypt:bytes=>safeStorage.decryptString(bytes),
+    },
+  })
   const context = new WorkbenchContextService({
+    assets:teamAssets,
+    onAssetsChanged:(scope,bindingId)=>execution.refreshContextState(scope,bindingId),
     origin: origin ?? "http://unconfigured.invalid",
     identity,
     authorizeBinding: async scope => {
@@ -426,6 +450,8 @@ export function bindCollaborationIpc(
     },
   })
   const unbindAttachments = bindAttachmentsIpc(window, trustedUrl, attachmentService)
+  const unbindTeamAssets = bindTeamAssetsIpc(window,trustedUrl,teamAssets)
+
   const unsubscribe = identity.onStateChanged(state => {
     if (state.status === "signedIn" && origin) {
       writePersistedIdentity(userData, origin, state.user, state.workspaces)
@@ -627,6 +653,7 @@ export function bindCollaborationIpc(
     unbindProjectUpdates()
     unbindInbox()
     unbindAttachments()
+    unbindTeamAssets()
     deepLinkBroker?.setSignedIn(false)
     identity.dispose()
     ipc.dispose()

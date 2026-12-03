@@ -28,7 +28,7 @@ import {
   within,
   type AgentProcessSessionReceiver,
 } from "./agent-process.js"
-import { sessionSetupPayload, type PreparedSessionSetup } from "./session-setup.js"
+import { prepareSessionSetup, sessionSetupPayload, type PreparedSessionSetup } from "./session-setup.js"
 import type { NativeBinding } from "./native-binding.js"
 import {
   cloneSessionState,
@@ -63,6 +63,8 @@ import type {
   LocalAcpPromptBlock,
   LocalAcpReplayFrame,
   LocalAcpRestoreReason,
+  LocalAcpResetReason,
+  LocalAcpSessionSetup,
   LocalAcpSendResult,
   LocalAcpSession,
   LocalAcpSessionState,
@@ -123,11 +125,16 @@ export type ProcessLeaseProvider = {
 
 function hasPromptContent(blocks: readonly LocalAcpPromptBlock[]): boolean {
   if (!blocks.length) return false
-  return blocks.some(block => block.type !== "text" || Boolean(block.text.trim()))
+  return blocks.some((block) => block.type !== "text" || Boolean(block.text.trim()))
 }
 
 function extractWorkspaceCapabilities(state: LocalAcpSessionState): CachedWorkspaceCapabilities | undefined {
-  if (state.protocolVersion === undefined && !state.agentCapabilities && !state.modes && !state.configOptions.length) {
+  if (
+    state.protocolVersion === undefined &&
+    !state.agentCapabilities &&
+    !state.modes &&
+    !state.configOptions.length
+  ) {
     return undefined
   }
   return {
@@ -168,6 +175,9 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
   #legacyModes?: LocalAcpModesState
   #configRevision = 0
   #needsHistory = false
+  #reconfiguring?: Promise<LocalAcpSessionState>
+  #configurationFailed = false
+  #missingSelections = new Set<string>()
 
   constructor(
     private readonly root: string,
@@ -178,7 +188,7 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
     private readonly release: () => void,
     private readonly diagnostic: (pid: number, turnId: string | undefined, stderr: string) => void,
     private readonly options: LocalAcpHostOptions,
-    private readonly setup: PreparedSessionSetup,
+    private setup: PreparedSessionSetup,
     private readonly leaseProvider: ProcessLeaseProvider,
     initialCapabilities?: CachedWorkspaceCapabilities,
   ) {
@@ -186,12 +196,20 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
     this.#state = initialCapabilities
       ? {
           ...base,
-          ...(initialCapabilities.protocolVersion !== undefined ? { protocolVersion: initialCapabilities.protocolVersion } : {}),
-          ...(initialCapabilities.agentInfo ? { agentInfo: structuredClone(initialCapabilities.agentInfo) } : {}),
-          ...(initialCapabilities.agentCapabilities ? { agentCapabilities: structuredClone(initialCapabilities.agentCapabilities) } : {}),
+          ...(initialCapabilities.protocolVersion !== undefined
+            ? { protocolVersion: initialCapabilities.protocolVersion }
+            : {}),
+          ...(initialCapabilities.agentInfo
+            ? { agentInfo: structuredClone(initialCapabilities.agentInfo) }
+            : {}),
+          ...(initialCapabilities.agentCapabilities
+            ? { agentCapabilities: structuredClone(initialCapabilities.agentCapabilities) }
+            : {}),
           authMethods: structuredClone(initialCapabilities.authMethods),
           ...(initialCapabilities.modes ? { modes: structuredClone(initialCapabilities.modes) } : {}),
-          ...(initialCapabilities.currentModeId !== undefined ? { currentModeId: initialCapabilities.currentModeId } : {}),
+          ...(initialCapabilities.currentModeId !== undefined
+            ? { currentModeId: initialCapabilities.currentModeId }
+            : {}),
           ...(initialCapabilities.models ? { models: structuredClone(initialCapabilities.models) } : {}),
           configOptions: structuredClone(initialCapabilities.configOptions),
           availableCommands: structuredClone(initialCapabilities.availableCommands),
@@ -244,11 +262,20 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
   getAvailability(): LocalAcpAvailability {
     if (this.#closing) return { available: false, reason: "session-closed" }
     if (!this.command) return { available: false, reason: "agent-not-configured" }
-    if (this.#active) return { available: false, reason: "session-busy" }
+    if (this.#active || this.#reconfiguring) return { available: false, reason: "session-busy" }
+    if (this.#configurationFailed || this.#missingSelections.size)
+      return { available: false, reason: "agent-disconnected" }
     if (this.#process?.disconnected && this.#process.stopping && !this.#process.exitedConfirmed) {
       return { available: false, reason: "agent-disconnected" }
     }
     return { available: true }
+  }
+
+  getSessionSetup(): LocalAcpSessionSetup {
+    return {
+      additionalDirectories: this.setup.directories.map((d) => d.path),
+      mcpServers: structuredClone(this.setup.servers),
+    }
   }
 
   getState(): LocalAcpSessionState {
@@ -270,10 +297,155 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
   async connect(): Promise<LocalAcpSessionState> {
     if (this.#closing) throw new Error("本机会话已关闭。")
     if (!this.command) throw new Error("尚未配置本机 Agent。")
+    if (this.#reconfiguring) throw new Error("会话配置正在更新。")
+    if (this.#configurationFailed) throw new Error("会话配置未生效，请重新准备配置。")
     await this.assertDirectoryIntact()
     await this.openSessionWithRecovery()
     if (!this.#nativeId) throw new Error("本机会话尚未打开。")
     return this.getState()
+  }
+
+  /**
+   * 只更换当前原生会话：校验/能力过滤 → 比较实际配置 → 释放自己的连接 → 新建/恢复选择。
+   * 不调用close，不清监听者、不移除宿主映射，公共进程的其他会话继续工作。
+   */
+  reconfigureSession(input: LocalAcpSessionSetup): Promise<LocalAcpSessionState> {
+    if (
+      this.#closing ||
+      this.#active ||
+      this.hasPendingInteraction() ||
+      this.#reconfiguring ||
+      this.#openPromise ||
+      this.#initPromise
+    )
+      return Promise.reject(new Error("会话正在运行、打开或等待交互，不能更新配置。"))
+    const pending = Promise.resolve().then(async () => {
+      let replaced = false
+      try {
+        await this.assertDirectoryIntact()
+        const prepared = await prepareSessionSetup(this.root, input)
+        const proc = await this.ensureInitialized()
+        if (this.#closing) throw new Error("本机会话已关闭。")
+        const before = await sessionSetupPayload(this.root, this.setup, this.#state.agentCapabilities)
+        const after = await sessionSetupPayload(this.root, prepared, this.#state.agentCapabilities)
+        this.#state = {
+          ...this.#state,
+          setupDiagnostics: after.diagnostics.length ? after.diagnostics : undefined,
+        }
+        if (!this.#configurationFailed && JSON.stringify(before.payload) === JSON.stringify(after.payload)) {
+          this.setup = prepared
+          return this.getState()
+        }
+        const oldSelections = this.#state.configOptions
+          .filter((o) => o.category === "model" || o.category === "mode")
+          .map((o) => ({ category: o.category!, id: o.id, value: o.currentValue }))
+        const oldMode = this.#state.currentModeId,
+          oldModel = this.#state.models?.currentModelId
+        const previous = this.#nativeId ?? (await this.nativeBinding.read())
+        // 此后任何失败都不能用旧MCP发送；只有后续一次完整配置成功才解除阻止。
+        this.#configurationFailed = true
+        replaced = true
+        this.#nativeId = undefined
+        this.#state = { ...this.#state, connected: false, sessionId: undefined }
+        const closed = previous ? await proc.closeNativeSession(previous) : { confirmed: true }
+        proc.detach(this)
+        this.#process = undefined
+        if (proc.shared) this.leaseProvider.releaseSharedProcess(proc)
+        else await proc.stop()
+        await this.nativeBinding.clear()
+        this.setup = prepared
+        const next = await this.ensureInitialized()
+        next.beginOpen()
+        try {
+          await this.openNewSession(
+            next,
+            previous ? { reason: "session-configuration-changed", previousSessionId: previous } : undefined,
+          )
+        } finally {
+          next.endOpen()
+        }
+        this.#missingSelections.clear()
+        for (const choice of oldSelections) {
+          const option =
+            this.#state.configOptions.find((o) => o.id === choice.id && o.category === choice.category) ??
+            this.#state.configOptions.find((o) => o.category === choice.category)
+          if (
+            !option ||
+            (option.type === "select" && !option.options.some((x) => x.value === choice.value)) ||
+            (option.type === "boolean" && typeof choice.value !== "boolean")
+          )
+            this.#missingSelections.add(choice.category)
+          else if (option.currentValue !== choice.value) {
+            try {
+              await this.applyConfigOption(option.id, choice.value)
+            } catch {
+              this.#missingSelections.add(choice.category)
+            }
+          }
+        }
+        if (oldMode && !oldSelections.some((o) => o.category === "mode")) {
+          const modern = configMode(this.#state.configOptions)
+          if (modern?.options.some((o) => o.value === oldMode)) {
+            try {
+              await this.applyConfigOption(modern.id, oldMode)
+            } catch {
+              this.#missingSelections.add("mode")
+            }
+          } else if (this.#state.modes?.availableModes.some((o) => o.id === oldMode)) {
+            try {
+              await next.connection.setSessionMode({ sessionId: this.#nativeId!, modeId: oldMode })
+              this.updateModeState(oldMode, true)
+            } catch {
+              this.#missingSelections.add("mode")
+            }
+          } else this.#missingSelections.add("mode")
+        }
+        if (
+          oldModel &&
+          !oldSelections.some((o) => o.category === "model") &&
+          this.#state.models?.currentModelId !== oldModel
+        )
+          this.#missingSelections.add("model")
+        this.#configurationFailed = false
+        if (!closed.confirmed && proc.shared) {
+          this.#state = {
+            ...this.#state,
+            setupDiagnostics: [
+              ...(this.#state.setupDiagnostics ?? []),
+              "旧原生会话关闭未获确认；当前配置已更新，不代表外部授权已撤销。",
+            ],
+          }
+        }
+        if (this.#missingSelections.size) {
+          this.#state = {
+            ...this.#state,
+            setupDiagnostics: [
+              ...(this.#state.setupDiagnostics ?? []),
+              "工具配置已变化，原模型或模式不可恢复，请重新选择后发送。",
+            ],
+          }
+          throw new Error("原模型或模式不可恢复，请重新选择后发送。")
+        }
+        return this.getState()
+      } catch (error) {
+        if (this.#missingSelections.size) throw error
+        // 校验失败也阻止宿主误将原配置当成新配置；错误中不带headers/env或它们的摘要。
+        this.#configurationFailed = true
+        this.#state = {
+          ...this.#state,
+          setupDiagnostics: [
+            replaced
+              ? "会话配置更新失败，尚未发送；请重新准备。"
+              : "会话配置校验失败，尚未发送；请检查配置。",
+          ],
+        }
+        throw new Error("会话配置未能生效，尚未发送。")
+      }
+    })
+    this.#reconfiguring = pending
+    return pending.finally(() => {
+      if (this.#reconfiguring === pending) this.#reconfiguring = undefined
+    })
   }
 
   send(text: string): LocalAcpSendResult {
@@ -398,25 +570,37 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
 
   async setMode(modeId: string): Promise<void> {
     if (this.#closing) throw new Error("本机会话已关闭。")
+    if (this.#reconfiguring) throw new Error("会话配置正在更新。")
     const proc = await this.openSessionWithRecovery()
     const nativeId = this.#nativeId!
     const modern = configMode(this.#state.configOptions)
     if (modern) {
-      if (!modern.options.some(item => item.value === modeId)) throw new Error("该会话模式不可用。")
+      if (!modern.options.some((item) => item.value === modeId)) throw new Error("该会话模式不可用。")
       return this.setConfigOption(modern.id, modeId)
     }
     proc.touchActivity()
     await proc.connection.setSessionMode({ sessionId: nativeId, modeId })
     this.updateModeState(modeId, true)
+    this.#missingSelections.delete("mode")
   }
 
   async setConfigOption(configId: string, value: string | boolean): Promise<void> {
     if (this.#closing) throw new Error("本机会话已关闭。")
-    const proc = await this.openSessionWithRecovery()
-    const nativeId = this.#nativeId!
-    const payload = typeof value === "boolean"
-      ? { sessionId: nativeId, configId, type: "boolean" as const, value }
-      : { sessionId: nativeId, configId, value }
+    if (this.#reconfiguring) throw new Error("会话配置正在更新。")
+    await this.openSessionWithRecovery()
+    await this.applyConfigOption(configId, value)
+    const category = this.#state.configOptions.find((o) => o.id === configId)?.category
+    if (category) this.#missingSelections.delete(category)
+  }
+
+  private async applyConfigOption(configId: string, value: string | boolean): Promise<void> {
+    const proc = this.#process
+    if (!proc || !this.#nativeId || this.#closing) throw new Error("本机会话不可配置。")
+    const nativeId = this.#nativeId
+    const payload =
+      typeof value === "boolean"
+        ? { sessionId: nativeId, configId, type: "boolean" as const, value }
+        : { sessionId: nativeId, configId, value }
     const before = this.#configRevision
     proc.touchActivity()
     const response = await proc.connection.setSessionConfigOption(payload)
@@ -454,6 +638,8 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
 
   async resumeSession(sessionId: string): Promise<LocalAcpSessionState> {
     if (this.#closing) throw new Error("本机会话已关闭。")
+    if (this.#reconfiguring || this.#configurationFailed || this.#missingSelections.size)
+      throw new Error("当前配置未就绪，不能恢复其他原生会话。")
     await this.assertDirectoryIntact()
     const proc = await this.ensureInitialized()
     proc.beginOpen()
@@ -469,7 +655,7 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
     let pendingUpdates: SessionUpdate[] = []
     try {
       resumed = await within(
-        proc.connection.resumeSession({ ...await this.sessionPayload(), sessionId }),
+        proc.connection.resumeSession({ ...(await this.sessionPayload()), sessionId }),
         this.handshakeTimeoutMs,
       )
       if (proc.disconnected || proc.evicting || this.#closing) throw new Error("本机 Agent 已断开。")
@@ -949,7 +1135,7 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
 
   private async openNewSession(
     proc: AgentProcess,
-    resetFrom?: { readonly reason: LocalAcpRestoreReason; readonly previousSessionId: string },
+    resetFrom?: { readonly reason: LocalAcpResetReason; readonly previousSessionId: string },
   ): Promise<void> {
     // 保持 openingNewSession 覆盖整个 newSession + nativeBinding 落盘过程：
     // Agent 在返回 NewSessionResponse 的同时可能异步推送 available_commands_update，
@@ -988,7 +1174,12 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
       connected: true,
       sessionId: nativeId,
       restoreStatus: resetFrom
-        ? { kind: "reset", reason: resetFrom.reason, previousSessionId: resetFrom.previousSessionId, sessionId: nativeId }
+        ? {
+            kind: "reset",
+            reason: resetFrom.reason,
+            previousSessionId: resetFrom.previousSessionId,
+            sessionId: nativeId,
+          }
         : { kind: "new", sessionId: nativeId },
     }
     this.#needsHistory = Boolean(resetFrom)

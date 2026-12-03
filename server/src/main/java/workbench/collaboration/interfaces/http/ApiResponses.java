@@ -50,6 +50,12 @@ public final class ApiResponses {
      * 未登记的语义码兜底 CLB5999，避免内部词汇直接泄漏为对外码。
      */
     private static final Map<String, String> CODE_TO_RETURN_CODE = Map.ofEntries(
+            Map.entry("ASSET_SCAN_BLOCKED", "CLB0009"),
+            Map.entry("ASSET_BASE_CHANGED", "CLB3041"),
+            Map.entry("ASSET_WITHDRAWN", "CLB3042"),
+            Map.entry("ASSET_RULESET_UNSUPPORTED", "CLB3043"),
+            Map.entry("ASSET_LOCAL_CONFIGURATION_REQUIRED", "CLB3044"),
+            Map.entry("ASSET_KEY_EXISTS", "CLB3045"),
             Map.entry("INVALID_REQUEST", "CLB0001"),
             Map.entry("METHOD_NOT_ALLOWED", "CLB0002"),
             Map.entry("PAYLOAD_TOO_LARGE", "CLB0003"),
@@ -164,7 +170,7 @@ public final class ApiResponses {
             int status,
             String code
     ) throws IOException {
-        failure(contracts, request, response, status, code, null);
+        failure(contracts, request, response, status, code, null, null);
     }
 
     /**
@@ -176,7 +182,8 @@ public final class ApiResponses {
             HttpServletResponse response,
             int status,
             String code,
-            Long expectedSequence
+            Long expectedSequence,
+            workbench.collaboration.interfaces.dto.TeamAssetDtos.AssetScanReport scanReport
     ) throws IOException {
         response.setContentType("application/json");
         response.setCharacterEncoding("UTF-8");
@@ -259,6 +266,12 @@ public final class ApiResponses {
             case "HANDOFF_INCOMPLETE" -> "仍有任务或项目需要接手人";
             case "PROJECT_SUCCESSOR_CONFIRMATION_REQUIRED" -> "接手人尚不在该项目，请明确确认其阅读权限";
             case "WORKSPACE_MEMBER_LIMIT" -> "团队成员数量已达上限";
+            case "ASSET_SCAN_BLOCKED" -> "资产未通过静态检查，请查看风险项";
+            case "ASSET_BASE_CHANGED" -> "资产基准已变化，请重新比较";
+            case "ASSET_WITHDRAWN" -> "资产已下架";
+            case "ASSET_RULESET_UNSUPPORTED" -> "规则版本不一致，请更新桌面并重新检查";
+            case "ASSET_LOCAL_CONFIGURATION_REQUIRED" -> "请完成本机配置";
+            case "ASSET_KEY_EXISTS" -> "团队资产名称已存在，请改为更新提议";
             case "INVALID_REQUEST" -> "请求参数无效";
             default -> "服务暂时无法处理请求";
         };
@@ -267,7 +280,7 @@ public final class ApiResponses {
         String body;
         try {
             body = contracts.encode("ErrorEnvelope", new PlatformDtos.BeeResponseEntity<>(
-                    returnCode, message, new PlatformDtos.ErrorDetail(code, id, status == 503, expectedSequence)
+                    returnCode, message, new PlatformDtos.ErrorDetail(code, id, status == 503, expectedSequence, scanReport)
             ));
         } catch (RuntimeException e) {
             response.setStatus(500);
@@ -289,7 +302,7 @@ public final class ApiResponses {
 
         @ExceptionHandler(ApiProblem.class)
         public void problem(ApiProblem problem, HttpServletRequest request, HttpServletResponse response) throws IOException {
-            failure(contracts, request, response, problem.status, problem.code, problem.expectedSequence);
+            failure(contracts, request, response, problem.status, problem.code, problem.expectedSequence, problem.scanReport);
         }
 
         @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class})

@@ -31,3 +31,7 @@ export function knowledgeProposalToolSchema(): Record<string, unknown> {
   };
   return { type: "object", properties: { content: expand(collaboration.$defs.KnowledgeProposalContent) }, required: ["content"], additionalProperties: false };
 }
+
+/** 本机团队资产候选消费同一线上Schema；先过结构再进行静态扫描，不接受任意JSON形状。 */
+const assetCandidateCheck = ajv.getSchema<import("./types/team-assets.js").TeamAssetCandidate>(`${collaboration.$id}#/$defs/TeamAssetCandidate`)!
+export function isTeamAssetCandidate(value: unknown): value is import("./types/team-assets.js").TeamAssetCandidate { return assetCandidateCheck(value) === true }

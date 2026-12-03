@@ -40,7 +40,9 @@ public class StoredNotificationPort implements NotificationPort {
         String project = (String) payload.getOrDefault("projectId", "");
         String creator = (String) payload.getOrDefault("creatorId", "");
         String assignee = (String) payload.getOrDefault("assigneeId", "");
-        var recipients = store.recipients(workspace, project, actor, creator, assignee);
+        var recipients = eventType.equals("team_asset_proposal.updated")
+                ? store.assetProposalRecipients(workspace, actor, (String) payload.get("assetProposalAuthorId"))
+                : store.recipients(workspace, project, actor, creator, assignee);
         if (recipients.isEmpty()) return;
         String eventId = UUID.randomUUID().toString();
         store.append(workspace, project, eventId, eventType, subjectId, System.currentTimeMillis(), recipients);

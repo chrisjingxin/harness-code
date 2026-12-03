@@ -5,6 +5,7 @@
 import {
   IconArrowLeft,
   IconBrain,
+  IconPackage,
   IconCpu,
   IconInbox,
   IconSun,
@@ -21,6 +22,7 @@ const SECTION_ICONS: Readonly<Record<AdminSectionId, typeof IconSun>> = {
   memory: IconBrain,
   account: IconUser,
   team: IconUsers,
+  assets: IconPackage,
 }
 
 export type AdminSidebarProps = {

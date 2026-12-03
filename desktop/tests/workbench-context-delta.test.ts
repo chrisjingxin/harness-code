@@ -288,7 +288,7 @@ async function createContextHarness() {
   }
 }
 
-test("L0 MCP initialize 提供常驻 instructions 与增强工具参数，保持 4 个工具", async () => {
+test("L0 MCP initialize 提供常驻 instructions 与增强工具参数，增加2个只读Skill工具且保留原4个工具", async () => {
   const ctx = await createContextHarness()
   try {
     const setup = await ctx.service.prepareSession(ctx.scope, "b-1")
@@ -301,7 +301,9 @@ test("L0 MCP initialize 提供常驻 instructions 与增强工具参数，保持
     assert.match(init.instructions, /force: true/)
 
     const listed = await ctx.mcpCall(server, "tools/list") as { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> }
-    assert.equal(listed.tools.length, 4)
+    assert.equal(listed.tools.length, 6)
+    assert.ok(listed.tools.some(t => t.name === "list_team_skills"))
+    assert.ok(listed.tools.some(t => t.name === "read_team_skill"))
     const listTool = listed.tools.find(t => t.name === "list_team_knowledge")!
     const readTool = listed.tools.find(t => t.name === "read_team_knowledge")!
     assert.ok("level" in listTool.inputSchema.properties)
@@ -466,6 +468,13 @@ test("协调器在 session-reset、换原生 sessionId/断开、及 Token 断崖
     const prompts: LocalAcpPromptBlock[][] = []
     const eventListeners = new Set<(event: LocalAcpEvent) => void>()
     const sessionListeners = new Set<(event: LocalAcpSessionUpdateEvent) => void>()
+    const order:string[]=[]
+    let activationFails=false
+    const originalActivate=ctx.service.activateForTurn.bind(ctx.service),originalAssemble=ctx.service.assembleTurnContext.bind(ctx.service)
+    ctx.service.activateForTurn=async input=>{order.push("activate");if(activationFails)throw new Error("隔离重配失败");await originalActivate(input)}
+    ctx.service.assembleTurnContext=async input=>{order.push("assemble");return originalAssemble(input)}
+    let queueRecord:import("../src/shared/local-execution-host.js").PromptQueueRecord={items:[]}
+    const personal={load:async()=>({ok:true,value:{data:null}}),conversationPromptQueue:async(_scope:unknown,next?:typeof queueRecord)=>{if(next)queueRecord=structuredClone(next);return{ok:true,value:structuredClone(queueRecord)}}}
     let turnSeq = 0
     let currentSessionId = "native-1"
 
@@ -487,7 +496,7 @@ test("协调器在 session-reset、换原生 sessionId/断开、及 Token 断崖
             getState: () => baseState(),
             send: () => ({ status: "rejected" as const, reason: "session-closed" as const }),
             sendPrompt: (blocks: readonly LocalAcpPromptBlock[]) => {
-              prompts.push([...blocks])
+              order.push("prompt");prompts.push([...blocks])
               return { status: "accepted" as const, turnId: `acp-${++turnSeq}` }
             },
             subscribe: (fn: (event: LocalAcpEvent) => void) => {
@@ -524,6 +533,7 @@ test("协调器在 session-reset、换原生 sessionId/断开、及 Token 断崖
           release: (s, id) => ctx.service.revokeSession(s, id),
         },
         contextAssembler: ctx.service,
+        personal:personal as never,
       },
     )
 
@@ -589,6 +599,16 @@ test("协调器在 session-reset、换原生 sessionId/断开、及 Token 断崖
     await runTurn("11111111-1111-4111-8111-000000000009", "新原生会话首轮")
     assert.equal(prompts.at(-1)!.length, 2)
 
+    // 手动和队列都须先激活/重配，再组装材料，最后只发送一次；失败保留队列且不发旧配置。
+    assert.ok(order.length>0);for(let i=0;i<order.length;i+=3)assert.deepEqual(order.slice(i,i+3),["activate","assemble","prompt"])
+    activationFails=true;const count=prompts.length
+    const rejected=await coordinator.send(ctx.scope,prep.value.bindingId,"11111111-1111-4111-8111-000000000010","不能沿旧配置发送",[])
+    assert.ok(rejected.ok&&rejected.value.status==="rejected");assert.equal(prompts.length,count)
+    const queued={requestId:"11111111-1111-4111-8111-000000000011",text:"队列同样必须激活",referenceIds:[],attachments:[]}
+    await coordinator.promptQueue(ctx.scope,{kind:"add",bindingId:prep.value.bindingId,item:queued});assert.equal(prompts.length,count);assert.equal(queueRecord.items.length,1)
+    activationFails=false;order.length=0
+    await coordinator.promptQueue(ctx.scope,{kind:"resume",bindingId:prep.value.bindingId});assert.deepEqual(order,["activate","assemble","prompt"]);assert.equal(prompts.length,count+1);assert.equal(queueRecord.items.length,0)
+    for(const fn of eventListeners)fn({type:"completed",turnId:`acp-${turnSeq}`,sequence:1,shareable:true})
     await coordinator.dispose()
   } finally {
     await ctx.cleanup()

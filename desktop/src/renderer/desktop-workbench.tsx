@@ -83,6 +83,7 @@ type Hosts = {
   host: DesktopHost
   collaboration: CollaborationHost
   collaborationApps?: CollaborationAppsHost
+  teamAssets?: import("../shared/team-assets-host.js").TeamAssetsHost
   attachments?: AttachmentHost
   projectUpdates?: ProjectUpdatesHost
   inbox?: InboxHost
@@ -335,6 +336,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const [pendingReveal, setPendingReveal] = useState<PendingReveal | null>(null)
   const [topNav, setTopNav] = useState<WorkbenchNavId>("chat")
   const [adminSection, setAdminSection] = useState<AdminSectionId>("appearance")
+  const [assetReveal, setAssetReveal] = useState<{ workspaceId: string; proposalId: string; token: number } | null>(null)
   const [landingConversationId, setLandingConversationId] = useState<string | null>(null)
   const landingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [returnToInbox, setReturnToInbox] = useState(false)
@@ -529,6 +531,13 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const handleOpenCloudItem = useCallback((item: InboxItem) => {
     if (isOffline) {
       setToast("当前处于离线状态，重连协作服务后可打开团队任务。")
+      return
+    }
+    if (item.sourceType === "team_asset_proposal" && workspaces.some(w => w.id === item.workspaceId)) {
+      props.onSelectWorkspace(item.workspaceId)
+      setAdminSection("assets")
+      setAssetReveal({ workspaceId: item.workspaceId, proposalId: item.objectId, token: Date.now() })
+      setTopNav("admin")
       return
     }
     if (item.sourceType !== "task" || !item.projectId || !workspaces.some(w => w.id === item.workspaceId)) {
@@ -1117,6 +1126,11 @@ function ConfirmedUserWorkbench(props: Hosts & {
     primaryView = (
       <AdminPage
         activeSection={adminSection}
+        teamAssets={props.teamAssets}
+        updates={props.projectUpdates}
+        assetReveal={assetReveal}
+        workspaces={workspaces}
+        onSelectWorkspace={props.onSelectWorkspace}
         appearanceContent={<WindowPreferences {...props.preferences} />}
         providers={personalSessions.preflightProviders?.providers}
         checkingProviders={personalSessions.checkingProviders}

@@ -907,7 +907,9 @@ export function buildComposerCapabilities(input: {
 
   let restoreNotice: string | undefined
   if (sessionState?.restoreStatus.kind === "reset") {
-    restoreNotice = sessionState.restoreStatus.reason === "session-restore-unsupported"
+    restoreNotice = sessionState.restoreStatus.reason === "session-configuration-changed"
+      ? "工具配置已变化，已新建 Agent 会话并衔接本机历史。"
+      : sessionState.restoreStatus.reason === "session-restore-unsupported"
       ? "当前 Agent 不支持恢复原原生会话，已自动为你新建会话继续执行。"
       : "原原生会话无法恢复或已过期，已自动为你新建会话继续执行。"
   }

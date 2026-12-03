@@ -353,6 +353,8 @@ export function formatInboxCategoryLabel(category: string): string {
       return "推进中任务"
     case "task_resolved":
       return "已处理任务"
+    case "team_asset_review":
+      return "团队资产审核"
     case "knowledge_review":
       return "知识审核"
     case "system_map_proposal":
@@ -366,6 +368,16 @@ export function formatInboxCategoryLabel(category: string): string {
 
 export function formatInboxTaskStatusLabel(status: TaskStatus | string): string {
   switch (status) {
+    case "submitted":
+      return "待审核"
+    case "returned":
+      return "已退回"
+    case "published":
+      return "已发布"
+    case "withdrawn":
+      return "已撤回"
+    case "draft":
+      return "草稿"
     case "todo":
       return "待接收"
     case "doing":
@@ -429,6 +441,7 @@ export function badgeToneForCategory(category: string, urgency?: InboxUrgency): 
       return "info"
     case "task_resolved":
       return "muted"
+    case "team_asset_review":
     case "knowledge_review":
     case "system_map_proposal":
       return "info"

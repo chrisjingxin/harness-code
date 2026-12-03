@@ -1,0 +1,33 @@
+/** 团队资产、固定版本、静态报告与审核契约；与 collaboration.schema.json 同源，无秘密值返回端口。 */
+import type { KnowledgeScope } from "./collaboration.js"
+export type AssetFinding = { ruleId: string; severity: "block" | "review"; location: string; line: number | null; message: string }
+export type AssetScanReport = { ruleSetVersion: string; contentDigest: string; checkedAtMs: number; verdict: "pass" | "blocked"; findings: Array<AssetFinding> }
+export type SkillFile = { path: string; text: string; sha256: string }
+export type SkillBundle = { files: Array<SkillFile>; sha256: string }
+export type AssetLocalValue = { kind: "literal" | "localSecret"; value: string }
+export type AssetNamedValue = { name: string; binding: AssetLocalValue }
+export type AssetSecretSlot = { key: string; description: string }
+export type TeamMcpTemplate = { transport: "http" | "stdio"; url: string | null; executableLabel: string | null; args: Array<string>; headers: Array<AssetNamedValue>; env: Array<AssetNamedValue>; secretSlots: Array<AssetSecretSlot> }
+export type TeamAssetCandidate = { kind: "skill" | "mcp"; key: string; title: string; description: string; scope: KnowledgeScope; declaredHosts: Array<string>; skill: SkillBundle | null; mcp: TeamMcpTemplate | null }
+export type TeamAsset = { assetId: string; workspaceId: string; kind: "skill" | "mcp"; key: string; title: string; currentVersionId: string; revision: number; state: "published" | "withdrawn"; updatedAtMs: number; withdrawnBy: string | null; withdrawReason: string }
+export type TeamAssetVersion = { versionId: string; assetId: string; number: number; contentDigest: string; candidate: TeamAssetCandidate; scanReport: AssetScanReport; proposerId: string; reviewerId: string; publishedAtMs: number; proposalId: string }
+export type TeamAssetDetail = { item: TeamAsset; current: TeamAssetVersion }
+export type TeamAssetListResponse = { items: Array<TeamAsset>; nextAfterId: string | null }
+export type TeamAssetVersionListResponse = { versions: Array<TeamAssetVersionSummary>; nextAfterId: string | null }
+export type TeamAssetProposalContent = { intent: "new" | "update"; targetAssetId: string | null; baseVersionId: string | null; expectedAssetRevision: number | null; candidate: TeamAssetCandidate }
+export type TeamAssetProposalCreateRequest = { content: TeamAssetProposalContent; submit: boolean; requestId: string }
+export type TeamAssetProposalUpdateRequest = { content: TeamAssetProposalContent; expectedRevision: number; requestId: string }
+export type TeamAssetProposalActionRequest = { expectedRevision: number; confirmShare: boolean; requestId: string }
+export type TeamAssetProposalReviewRequest = { decision: "approve" | "return"; expectedRevision: number; baseVersionId: string | null; expectedAssetRevision: number | null; ruleSetVersion: string; contentDigest: string; confirmedRiskIds: Array<string>; note: string; requestId: string }
+export type TeamAssetWithdrawRequest = { expectedRevision: number; note: string; requestId: string }
+export type TeamAssetProposal = { proposalId: string; workspaceId: string; proposerId: string; content: TeamAssetProposalContent; scanReport: AssetScanReport; revision: number; status: "draft" | "submitted" | "returned" | "published" | "withdrawn"; createdAtMs: number; updatedAtMs: number; submittedAtMs: number | null; lastReason: string; publishedAssetId: string | null; publishedVersionId: string | null; reviewerId: string | null; proposerActive: boolean }
+export type TeamAssetProposalEvent = { eventId: string; kind: "draft" | "submitted" | "returned" | "published" | "withdrawn"; actorId: string; note: string; scanReport: AssetScanReport; occurredAtMs: number; contentDigest: string }
+export type TeamAssetProposalDetail = { proposal: TeamAssetProposal; events: Array<TeamAssetProposalEvent>; nextAfterId: string | null }
+export type TeamAssetProposalListResponse = { items: Array<TeamAssetProposalSummary>; nextAfterId: string | null }
+export type TeamAssetResolveSelection = { assetId: string; versionId: string }
+export type TeamAssetResolveRequest = { selections: Array<TeamAssetResolveSelection>; repositoryIds: Array<string>; ruleSetVersion: string }
+export type TeamAssetResolution = { assetId: string; versionId: string; status: "ready" | "withdrawn" | "not_applicable" | "version_unavailable" | "scan_blocked"; currentVersionId: string | null; assetRevision: number | null; contentDigest: string | null; scanReport: AssetScanReport | null }
+export type TeamAssetResolveResponse = { items: Array<TeamAssetResolution>; ruleSetVersion: string }
+export type TeamAssetQuery = { kind?: "skill" | "mcp"; q?: string; scopeMode?: "all" | "applicable"; repositoryIds?: string[]; state?: "published" | "withdrawn"; afterId?: string; limit?: number }
+export type TeamAssetVersionSummary = Pick<TeamAssetVersion, "versionId" | "assetId" | "number" | "contentDigest" | "proposerId" | "reviewerId" | "publishedAtMs" | "proposalId">
+export type TeamAssetProposalSummary = Pick<TeamAssetProposal, "proposalId" | "workspaceId" | "proposerId" | "revision" | "status" | "updatedAtMs" | "submittedAtMs" | "proposerActive"> & { title: string; kind: "skill" | "mcp" }

@@ -159,7 +159,7 @@ public final class BoundaryFilter extends OncePerRequestFilter {
                 cause = cause.getCause();
             }
             if (cause instanceof ApiProblem problem) {
-                ApiResponses.failure(contracts, request, response, problem.status, problem.code);
+                ApiResponses.failure(contracts, request, response, problem.status, problem.code, problem.expectedSequence, problem.scanReport);
             } else if (cause instanceof DataAccessException || cause instanceof CannotCreateTransactionException) {
                 ApiResponses.failure(contracts, request, response, 503, "SERVICE_UNAVAILABLE");
             } else {
