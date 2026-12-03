@@ -2,12 +2,13 @@
  * 正式团队资产中心：同页目录/提议/审核 → 真实服务确认 → 本人本机准备状态。
  * 各次读取按页面/选择代次隔离，role来自现态服务；不提供秘密输入、原始JSON编辑或虚构Agent连接状态。
  */
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type * as A from "@workbench/collaboration-client/types"
-import type { LocalAssetStatus, TeamAssetsHost, ProjectUpdatesHost } from "../../../shared/index.js"
+import type { TeamAssetsHost, ProjectUpdatesHost } from "../../../shared/index.js"
 import { CodeBlock } from "../../../ui/index.js"
 import { AssetContent, AssetDifference, proposalStates, ScanReport } from "./asset-content.js"
 import { AssetEditor, useAssetRequestId } from "./asset-editor.js"
+import { AssetDirectory, assetDirectoryKey, emptyAssetDirectory } from "./asset-directory.js"
 import "./team-assets.css"
 
 type Selection = { kind: "asset" | "proposal"; id: string }
@@ -22,15 +23,7 @@ const value = async <T,>(p: Promise<A.CollaborationResult<T>>) => {
   return r.value
 }
 const stamp = (n: number) => new Date(n).toLocaleString()
-export function TeamAssetsPage({
-  host,
-  workspace,
-  accountId,
-  collaboration,
-  organization,
-  updates,
-  reveal,
-}: {
+type Props = {
   host: TeamAssetsHost
   workspace: A.WorkspaceSummary
   accountId: string
@@ -38,18 +31,18 @@ export function TeamAssetsPage({
   organization: import("../../../shared/index.js").OrganizationHost
   updates?: ProjectUpdatesHost
   reveal?: { proposalId: string; token: number } | null
-}) {
+}
+/** 身份或团队更换即销毁整页选择/表单和读取实例，旧操作不能写入新账号页面。 */
+export function TeamAssetsPage(props: Props) {
+  return <TeamAssetsPageContent key={`${props.accountId}:${props.workspace.id}`} {...props} />
+}
+function TeamAssetsPageContent({ host, workspace, accountId, collaboration, organization, updates, reveal }: Props) {
   const w = workspace.id,
     [view, setView] = useState<"published" | "mine" | "review">("published"),
-    [admin, setAdmin] = useState(workspace.role === "admin"),
     [query, setQuery] = useState(""),
     [kind, setKind] = useState<"" | "skill" | "mcp">(""),
     [repository, setRepository] = useState("")
-  const [assets, setAssets] = useState<A.TeamAsset[]>([]),
-    [proposals, setProposals] = useState<A.TeamAssetProposalSummary[]>([]),
-    [after, setAfter] = useState<string | null>(null),
-    [locals, setLocals] = useState<LocalAssetStatus[]>([]),
-    [repos, setRepos] = useState<A.RepositorySummary[]>([]),
+  const [repos, setRepos] = useState<A.RepositorySummary[]>([]),
     [members, setMembers] = useState<A.MemberSummary[]>([])
   const [selection, setSelection] = useState<Selection | null>(null),
     [detail, setDetail] = useState<A.TeamAssetDetail | null>(null),
@@ -58,17 +51,25 @@ export function TeamAssetsPage({
     [versionsAfter, setVersionsAfter] = useState<string | null>(null),
     [proposal, setProposal] = useState<A.TeamAssetProposalDetail | null>(null),
     [base, setBase] = useState<A.TeamAssetCandidate | null>(null),
-    [editor, setEditor] = useState<Editor | null>(null)
+    [editor, setEditorState] = useState<Editor | null>(null)
   const [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [loading, setLoading] = useState(false),
     [busy, setBusy] = useState(false),
     [note, setNote] = useState(""),
     [confirmed, setConfirmed] = useState<string[]>([]),
     [refresh, setRefresh] = useState(0),
+    [detailLoading, setDetailLoading] = useState(false),
+    [loadedDetailTarget, setLoadedDetailTarget] = useState(""),
     [panel, setPanel] = useState<"content" | "difference" | "scan">("content")
+  const detailTarget = JSON.stringify([selection?.kind, selection?.id, refresh])
+  const editorRef = useRef(editor)
+  const setEditor = (next: Editor | null) => {
+    editorRef.current = next
+    setEditorState(next)
+  }
+  const targetRef = useRef(detailTarget)
+  targetRef.current = detailTarget
   const alive = useRef(true),
-    loadKey = useRef(0),
     detailKey = useRef(0),
     lock = useRef(false),
     request = useAssetRequestId()
@@ -76,69 +77,36 @@ export function TeamAssetsPage({
     alive.current = true
     return () => {
       alive.current = false
-      loadKey.current++
       detailKey.current++
     }
   }, [])
+  const directory = useMemo(() => new AssetDirectory(host, collaboration), [host, collaboration])
+  const directoryQuery = useMemo(() => ({
+    accountId, workspaceId: w, view, q: query, kind, repository, revision: refresh,
+  }), [accountId, w, view, query, kind, repository, refresh])
+  const snapshot = useSyncExternalStore(directory.subscribe, directory.getSnapshot, directory.getSnapshot)
+  // 在effect开始前也只能显示当前查询，避免切页首帧短暂显示旧列表或错误空态。
+  const currentDirectory = snapshot.key === assetDirectoryKey(directoryQuery) ? snapshot : emptyAssetDirectory()
+  const { assets, proposals, after, loading } = currentDirectory
+  const locals = useMemo(() => currentDirectory.locals ?? [], [currentDirectory.locals])
+  const localReady = currentDirectory.locals !== null
+  const admin = currentDirectory.admin ?? workspace.role === "admin"
   const name = (id: string) => members.find((m) => m.user.id === id)?.user.userName ?? "团队成员"
-  const reload = () => setRefresh((x) => x + 1)
-  const load = useCallback(
-    async (more = false) => {
-      const key = ++loadKey.current
-      setLoading(true)
-      setError("")
-      try {
-        const access = await value(collaboration.getWorkspaceAccess(w))
-        if (!alive.current || key !== loadKey.current) return
-        setAdmin(access.role === "admin")
-        if (view === "review" && access.role !== "admin") {
-          setView("mine")
-          setSelection(null)
-          return
-        }
-        const result =
-          view === "published"
-            ? await value(
-                host.list(w, {
-                  q: query,
-                  ...(kind ? { kind } : {}),
-                  ...(repository
-                    ? { scopeMode: "applicable" as const, repositoryIds: [repository] }
-                    : {}),
-                  ...(more && after ? { afterId: after } : {}),
-                }),
-              )
-            : await value(host.proposals(w, view, null, more ? after : null))
-        if (!alive.current || key !== loadKey.current) return
-        if (view === "published") {
-          const rows = (result as A.TeamAssetListResponse).items
-          setAssets((prev) => (more ? [...prev, ...rows] : rows))
-        } else {
-          const rows = (result as A.TeamAssetProposalListResponse).items
-          setProposals((prev) => (more ? [...prev, ...rows] : rows))
-        }
-        setAfter(result.nextAfterId)
-        const local = await host.localStatus(w)
-        if (!alive.current || key !== loadKey.current) return
-        if (local.ok) setLocals(local.value)
-        else setNotice(local.error.message)
-      } catch (e) {
-        if (alive.current && key === loadKey.current)
-          setError(e instanceof Error ? e.message : "无法读取资产目录。")
-      } finally {
-        if (alive.current && key === loadKey.current) setLoading(false)
-      }
-    },
-    [host, w, collaboration, view, query, kind, repository, after],
-  )
-  // 只响应明确的筛选/刷新或既有轻量事件，不新增后台轮询。
+  const reload = useCallback(() => {
+    directory.invalidate()
+    setRefresh((x) => x + 1)
+  }, [directory])
+  // 查询、成功写入和既有轻量事件共用首屏读取；cursor不参与effect依赖，不会因分页重读首屏。
   useEffect(() => {
-    const timer = setTimeout(() => void load(), 200)
-    return () => {
-      clearTimeout(timer)
-      loadKey.current++
+    void directory.load(directoryQuery)
+    return () => directory.cancel()
+  }, [directory, directoryQuery])
+  useEffect(() => {
+    if (currentDirectory.redirect) {
+      setView(currentDirectory.redirect)
+      setSelection(null)
     }
-  }, [w, view, query, kind, repository, refresh])
+  }, [currentDirectory.redirect])
   useEffect(() => {
     let active = true
     void Promise.all([organization.listRepositories(w), collaboration.listMembers(w)]).then(
@@ -151,7 +119,7 @@ export function TeamAssetsPage({
     return () => {
       active = false
     }
-  }, [w, organization, collaboration, refresh])
+  }, [accountId, w, organization, collaboration, refresh])
   useEffect(() => {
     if (!updates) return
     const id = crypto.randomUUID()
@@ -170,7 +138,7 @@ export function TeamAssetsPage({
       stop()
       void updates.unsubscribe(id)
     }
-  }, [updates, w])
+  }, [updates, accountId, w, reload])
   useEffect(() => {
     if (reveal) {
       setView("mine")
@@ -178,9 +146,13 @@ export function TeamAssetsPage({
       setSelection({ kind: "proposal", id: reveal.proposalId })
       setPanel("content")
     }
-  }, [reveal?.token])
+  }, [reveal?.token, reveal?.proposalId])
   useEffect(() => {
     const key = ++detailKey.current
+    const current = () => alive.current && key === detailKey.current && targetRef.current === detailTarget
+    setLoadedDetailTarget(detailTarget)
+    setDetailLoading(Boolean(selection))
+    setError("")
     setDetail(null)
     setVersion(null)
     setVersions([])
@@ -193,36 +165,40 @@ export function TeamAssetsPage({
     void (async () => {
       try {
         if (selection.kind === "asset") {
-          const d = await value(host.read(w, selection.id)),
-            v = await value(host.versions(w, selection.id, null))
-          if (!alive.current || key !== detailKey.current) return
+          const d = await value(host.read(w, selection.id))
+          if (!current()) return
+          const v = await value(host.versions(w, selection.id, null))
+          if (!current()) return
           setDetail(d)
           setVersion(d.current)
           setVersions(v.versions)
           setVersionsAfter(v.nextAfterId)
         } else {
           const p = await value(host.readProposal(w, selection.id, null))
-          if (!alive.current || key !== detailKey.current) return
+          if (!current()) return
           setProposal(p)
           const c = p.proposal.content
           if (c.targetAssetId && c.baseVersionId) {
             const prior = await value(host.readVersion(w, c.targetAssetId, c.baseVersionId))
-            if (alive.current && key === detailKey.current) setBase(prior.candidate)
+            if (current()) setBase(prior.candidate)
           }
         }
       } catch (e) {
-        if (alive.current && key === detailKey.current)
+        if (current())
           setError(e instanceof Error ? e.message : "材料读取失败。")
+      } finally {
+        if (current()) setDetailLoading(false)
       }
     })()
     return () => {
       detailKey.current++
     }
-  }, [selection?.kind, selection?.id, w, host, refresh])
+  }, [detailTarget, w, host])
   // 成员查看新固定版时，优先与本人仍订阅的版比较；否则与相邻上一版比较。
   useEffect(() => {
-    if (!detail || !version) return
+    if (loadedDetailTarget !== detailTarget || detailLoading || !detail || !version) return
     let active = true
+    const target = detailTarget
     setBase(null)
     const local = locals.find((x) => x.assetId === detail.item.assetId)
     const prior =
@@ -231,23 +207,25 @@ export function TeamAssetsPage({
         : versions.find((v) => v.number === version.number - 1)?.versionId
     if (prior)
       void host.readVersion(w, detail.item.assetId, prior).then((r) => {
-        if (active && r.ok) setBase(r.value.candidate)
+        if (active && targetRef.current === target && r.ok) setBase(r.value.candidate)
       })
     return () => {
       active = false
     }
-  }, [detail?.item.assetId, version?.versionId, locals, versions, w, host])
-  async function run(action: () => Promise<void>, refreshAfter = true) {
+  }, [loadedDetailTarget, detailTarget, detailLoading, detail?.item.assetId, version?.versionId, locals, versions, w, host])
+  async function run(action: (current: () => boolean) => Promise<void>, refreshAfter = true) {
     if (lock.current) return
     lock.current = true
     setBusy(true)
     setError("")
     setNotice("")
+    const target = detailTarget
+    const current = () => alive.current && targetRef.current === target
     try {
-      await action()
+      await action(current)
       if (alive.current && refreshAfter) reload()
     } catch (e) {
-      if (alive.current) setError(e instanceof Error ? e.message : "操作未完成，可按原选择重试。")
+      if (current()) setError(e instanceof Error ? e.message : "操作未完成，可按原选择重试。")
     } finally {
       lock.current = false
       if (alive.current) setBusy(false)
@@ -255,19 +233,19 @@ export function TeamAssetsPage({
   }
   async function local(action: Parameters<TeamAssetsHost["localAction"]>[3]) {
     if (!detail || !version) return
-    await run(async () => {
+    await run(async (current) => {
       const result = await value(
         host.localAction(w, detail.item.assetId, version.versionId, action),
       )
-      if (alive.current && result) {
-        setLocals((prev) => [...prev.filter((x) => x.assetId !== result.assetId), result])
+      if (current() && result) {
+        directory.setLocal(result)
         setNotice(result.message)
       }
     })
   }
   async function review(decision: "approve" | "return") {
     if (!proposal) return
-    await run(async () => {
+    await run(async (current) => {
       const p = proposal.proposal,
         scan = p.scanReport,
         body = {
@@ -286,7 +264,7 @@ export function TeamAssetsPage({
           requestId: request({ action: "review", id: p.proposalId, body }),
         }),
       )
-      if (alive.current) {
+      if (current()) {
         setProposal(saved)
         setNotice(
           decision === "approve" ? "审核已通过并发布固定版本。" : "已退回提议，作者可修改后重提。",
@@ -295,7 +273,9 @@ export function TeamAssetsPage({
     })
   }
   const selectedLocal = detail ? locals.find((x) => x.assetId === detail.item.assetId) : undefined
-  const candidate = proposal?.proposal.content.candidate ?? version?.candidate
+  const candidate = selection && loadedDetailTarget === detailTarget && !detailLoading
+    ? proposal?.proposal.content.candidate ?? version?.candidate
+    : undefined
   const listRows =
     view === "published"
       ? assets.map((a) => ({
@@ -305,11 +285,13 @@ export function TeamAssetsPage({
           label:
             a.state === "withdrawn"
               ? "已下架"
-              : locals.find((s) => s.assetId === a.assetId)?.state === "prepared"
-                ? "本机已准备"
-                : locals.some((s) => s.assetId === a.assetId)
-                  ? "有本机选择"
-                  : "未启用",
+              : !localReady
+                ? "本机状态尚未确认"
+                : locals.find((s) => s.assetId === a.assetId)?.state === "prepared"
+                  ? "本机已准备"
+                  : locals.some((s) => s.assetId === a.assetId)
+                    ? "有本机选择"
+                    : "未启用",
           updated: a.updatedAtMs,
         }))
       : proposals.map((p) => ({
@@ -326,7 +308,7 @@ export function TeamAssetsPage({
           <div>
             <h2>团队资产中心 · {workspace.name}</h2>
             <p className="ta-muted">
-              团队审核后发布，成员自主选择。本机准备与 Agent 实际加载分别显示。
+              团队审核后发布，成员自主选择。本机准备在此查看，实际使用沿会话工具步骤展示。
             </p>
           </div>
           <button
@@ -360,14 +342,14 @@ export function TeamAssetsPage({
           </button>
         </div>
       </div>
-      {error && (
+      {(error || currentDirectory.error) && (
         <p className="error ta-banner" role="alert">
-          {error}
+          {error || currentDirectory.error}
         </p>
       )}
-      {notice && (
+      {(notice || currentDirectory.notice) && (
         <p className="ta-banner" role="status">
-          {notice}
+          {notice || currentDirectory.notice}
         </p>
       )}
       <div className="ta-tabs" role="tablist" aria-label="资产目录视图">
@@ -388,7 +370,6 @@ export function TeamAssetsPage({
               setView(v)
               setSelection(null)
               setEditor(null)
-              setAfter(null)
             }}
           >
             {label}
@@ -436,7 +417,7 @@ export function TeamAssetsPage({
               正在读取…
             </p>
           )}
-          {!listRows.length && !loading && (
+          {!listRows.length && !loading && !currentDirectory.error && (
             <p className="ta-muted">
               {view === "review" ? "暂无待审提议。" : "暂无资产，可先提交一个提议。"}
             </p>
@@ -463,7 +444,7 @@ export function TeamAssetsPage({
             <button
               className="wb-button wb-button-soft wb-button-small"
               disabled={loading || busy}
-              onClick={() => void load(true)}
+              onClick={() => void directory.load(directoryQuery, true)}
             >
               读取更多
             </button>
@@ -482,8 +463,10 @@ export function TeamAssetsPage({
               workspaceId={w}
               repositories={repos}
               {...editor}
+              isCurrent={() => alive.current && editorRef.current === editor}
               onClose={() => setEditor(null)}
               onSaved={(d) => {
+                if (!alive.current || editorRef.current !== editor) return
                 setEditor(null)
                 setSelection({ kind: "proposal", id: d.proposal.proposalId })
                 setView("mine")
@@ -514,11 +497,11 @@ export function TeamAssetsPage({
                       disabled={busy}
                       value={version.versionId}
                       onChange={(e) =>
-                        void run(async () => {
+                        void run(async (current) => {
                           const v = await value(
                             host.readVersion(w, detail.item.assetId, e.target.value),
                           )
-                          if (alive.current) setVersion(v)
+                          if (current()) setVersion(v)
                         }, false)
                       }
                     >
@@ -534,11 +517,11 @@ export function TeamAssetsPage({
                       className="wb-button wb-button-soft wb-button-xs"
                       disabled={busy}
                       onClick={() =>
-                        void run(async () => {
+                        void run(async (current) => {
                           const next = await value(
                             host.versions(w, detail.item.assetId, versionsAfter),
                           )
-                          if (alive.current) {
+                          if (current()) {
                             setVersions((prev) => [...prev, ...next.versions])
                             setVersionsAfter(next.nextAfterId)
                           }
@@ -589,7 +572,7 @@ export function TeamAssetsPage({
                 <section className="ta-local">
                   <h3>本人本机</h3>
                   <p role="status">
-                    {selectedLocal?.message ?? "尚未启用此资产。"}
+                    {!localReady ? "本机准备状态尚未确认。" : selectedLocal?.message ?? "尚未启用此资产。"}
                     {selectedLocal && selectedLocal.versionId !== version.versionId
                       ? "（当前阅读其他固定版本）"
                       : ""}
@@ -600,7 +583,7 @@ export function TeamAssetsPage({
                   <div className="ta-actions">
                     <button
                       className="wb-button wb-button-primary wb-button-small"
-                      disabled={busy || detail.item.state === "withdrawn"}
+                      disabled={busy || !localReady || detail.item.state === "withdrawn"}
                       onClick={() => void local("enable")}
                     >
                       {selectedLocal?.versionId === version.versionId && selectedLocal.enabled
@@ -614,6 +597,7 @@ export function TeamAssetsPage({
                         className="wb-button wb-button-secondary wb-button-small"
                         disabled={
                           busy ||
+                          !localReady ||
                           !selectedLocal.enabled ||
                           selectedLocal.versionId !== version.versionId
                         }
@@ -655,7 +639,7 @@ export function TeamAssetsPage({
                           <div className="ta-actions">
                             <button
                               className="wb-button wb-button-secondary wb-button-small"
-                              disabled={busy || selectedLocal?.versionId !== version.versionId}
+                              disabled={busy || !localReady || selectedLocal?.versionId !== version.versionId}
                               onClick={() => void local("import_credentials")}
                             >
                               导入本机凭据
@@ -664,6 +648,7 @@ export function TeamAssetsPage({
                               className="wb-button wb-button-soft wb-button-small"
                               disabled={
                                 busy ||
+                                !localReady ||
                                 selectedLocal?.versionId !== version.versionId ||
                                 !selectedLocal.configuredSlots.length
                               }
@@ -682,7 +667,7 @@ export function TeamAssetsPage({
                           </p>
                           <button
                             className="wb-button wb-button-secondary wb-button-small"
-                            disabled={busy || selectedLocal?.versionId !== version.versionId}
+                            disabled={busy || !localReady || selectedLocal?.versionId !== version.versionId}
                             onClick={() => void local("choose_program")}
                           >
                             选择并确认预装程序
@@ -692,7 +677,7 @@ export function TeamAssetsPage({
                     </>
                   )}
                   <p className="ta-muted">
-                    本机选择在下一轮生效；目录、正文和 MCP 配置交付情况见原会话状态区。运行中的会话不在本页热替换。
+                    本机选择在下一轮生效；Skill读取和MCP调用见会话工具步骤，仅不可用等异常额外提示。运行中的会话不在本页热替换。
                   </p>
                 </section>
               )}
@@ -719,7 +704,7 @@ export function TeamAssetsPage({
                         className="wb-button wb-button-danger wb-button-small"
                         disabled={busy || !note.trim()}
                         onClick={() =>
-                          void run(async () => {
+                          void run(async (current) => {
                             await value(
                               host.withdraw(w, detail.item.assetId, {
                                 expectedRevision: detail.item.revision,
@@ -732,7 +717,7 @@ export function TeamAssetsPage({
                                 }),
                               }),
                             )
-                            setNotice("已下架，后续不再提供此资产。")
+                            if (current()) setNotice("已下架，后续不再提供此资产。")
                           })
                         }
                       >
@@ -761,7 +746,7 @@ export function TeamAssetsPage({
                           className="wb-button wb-button-primary wb-button-small"
                           disabled={busy}
                           onClick={() =>
-                            void run(async () => {
+                            void run(async (current) => {
                               const p = proposal.proposal
                               await value(
                                 host.submit(w, p.proposalId, {
@@ -774,7 +759,7 @@ export function TeamAssetsPage({
                                   }),
                                 }),
                               )
-                              setNotice("已明确提交给管理员审核。")
+                              if (current()) setNotice("已明确提交给管理员审核。")
                             })
                           }
                         >
@@ -868,7 +853,7 @@ export function TeamAssetsPage({
                       <button
                         className="wb-button wb-button-soft wb-button-small"
                         onClick={() =>
-                          void run(async () => {
+                          void run(async (current) => {
                             const next = await value(
                               host.readProposal(
                                 w,
@@ -876,7 +861,7 @@ export function TeamAssetsPage({
                                 proposal.nextAfterId,
                               ),
                             )
-                            setProposal({ ...next, events: [...proposal.events, ...next.events] })
+                            if (current()) setProposal({ ...next, events: [...proposal.events, ...next.events] })
                           }, false)
                         }
                       >
@@ -887,6 +872,8 @@ export function TeamAssetsPage({
                 </>
               )}
             </>
+          ) : selection && (detailLoading || loadedDetailTarget !== detailTarget) ? (
+            <p className="ta-muted" role="status">正在读取材料…</p>
           ) : (
             <p className="ta-muted">
               选择一项查看固定材料、审核记录和本机准备状态，也可提交新提议。

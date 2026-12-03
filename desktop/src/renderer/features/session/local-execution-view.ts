@@ -30,6 +30,14 @@ import type {
 } from "../../../ui/index.js"
 import { parseAnnotatedUserMessage } from "../../../ui/conversation/annotations-codec.js"
 
+/** 正常交付沿工具步骤展示；这里仅保留原配置诊断和明确不可用的团队资产，不推测连接成功。 */
+export function sessionSetupDiagnostic(state: Pick<LocalExecutionSessionState, "setupDiagnostics" | "teamAssets"> | null | undefined): string {
+  return [
+    ...(state?.setupDiagnostics ?? []),
+    ...(state?.teamAssets?.filter(asset => asset.stage === "unavailable").map(asset => `${asset.title}：${asset.message}`) ?? []),
+  ].join(" ")
+}
+
 type Message = Extract<ConversationTimelineEntry, { kind: "message" }>
 type Tool = Extract<ConversationTimelineEntry, { kind: "tool" }>
 type Reasoning = Extract<ConversationTimelineEntry, { kind: "reasoning" }>

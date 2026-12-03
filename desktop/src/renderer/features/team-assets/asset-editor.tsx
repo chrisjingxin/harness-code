@@ -147,6 +147,7 @@ export function AssetEditor({
   kind,
   initial,
   existing,
+  isCurrent,
   onSaved,
   onClose,
 }: {
@@ -156,6 +157,8 @@ export function AssetEditor({
   kind: "skill" | "mcp"
   initial?: A.TeamAssetDetail
   existing?: A.TeamAssetProposalDetail
+  /** 父页取消/切标签时当场失效，不等待卸载effect清理。 */
+  isCurrent(): boolean
   onSaved(d: A.TeamAssetProposalDetail): void
   onClose(): void
 }) {
@@ -207,7 +210,7 @@ export function AssetEditor({
     setError("")
     try {
       const result = await host.chooseSkill(workspaceId, splitHosts(hosts))
-      if (!alive.current) return
+      if (!alive.current || !isCurrent()) return
       if (!result.ok) {
         setError(result.error.message)
         setReport(result.error.scanReport ?? null)
@@ -219,7 +222,7 @@ export function AssetEditor({
         setReport(result.value.scanReport)
       }
     } catch {
-      if (alive.current) setError("无法完成原生选择，请重试。")
+      if (alive.current && isCurrent()) setError("无法完成原生选择，请重试。")
     } finally {
       lock.current = false
       if (alive.current) setBusy(false)
@@ -279,7 +282,7 @@ export function AssetEditor({
         requestId: request({ action: "save", values }),
       }
       let result = await host.saveProposal(workspaceId, input)
-      if (!alive.current) return
+      if (!alive.current || !isCurrent()) return
       if (result.ok && existing && submit)
         result = await host.submit(workspaceId, result.value.proposal.proposalId, {
           expectedRevision: result.value.proposal.revision,
@@ -290,13 +293,13 @@ export function AssetEditor({
             revision: result.value.proposal.revision,
           }),
         })
-      if (!alive.current) return
+      if (!alive.current || !isCurrent()) return
       if (!result.ok) {
         setError(result.error.message)
         setReport(result.error.scanReport ?? null)
       } else onSaved(result.value)
     } catch {
-      if (alive.current) setError("提交结果未确认，可按原输入重试；不要重复新建提议。")
+      if (alive.current && isCurrent()) setError("提交结果未确认，可按原输入重试；不要重复新建提议。")
     } finally {
       lock.current = false
       if (alive.current) setBusy(false)

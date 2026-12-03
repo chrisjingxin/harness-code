@@ -57,6 +57,7 @@ import {
   buildComposerCapabilities,
   describePermissionRequest,
   projectLocalExecution,
+  sessionSetupDiagnostic,
 } from "./local-execution-view.js"
 import { attachmentUnavailableReason } from "./use-local-execution.js"
 import type { LocalDirectoryGitSummary } from "./use-local-directory.js"
@@ -785,7 +786,7 @@ export function LocalSessionPage({
   const showRestoreBanner = Boolean(capabilities.restoreNotice && restoreKey && dismissedRestoreKey !== restoreKey)
   const activePlans = sessionState?.plans ?? []
 
-  const diagnostic = [...(sessionState?.setupDiagnostics ?? []), ...(sessionState?.teamAssets?.map(s => `${s.title}：${s.message}`) ?? [])].join(" ")
+  const diagnostic = sessionSetupDiagnostic(sessionState)
   const aboveTimelineSlot = showRestoreBanner || capabilityError || diagnostic || activePlans.length > 0 ? (
     <div className="session-above-timeline">
       {diagnostic && <p className="session-restore-banner" role="status">{diagnostic}</p>}
