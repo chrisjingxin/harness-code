@@ -4,19 +4,14 @@
  */
 import type { ReactNode } from "react"
 import type { ProjectPage } from "../../../shared/index.js"
-import type {
-  CollaborationContextView,
-  NavigationSessionEntry,
-  NavigationSpaceKind,
-  WorkbenchNavId,
-  WorkbenchRightSlot,
-} from "../../../ui/index.js"
+import type { WorkbenchHeaderContext, WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
+import type { NavigationSessionEntry, NavigationSpaceKind } from "./project-navigation.js"
 
 export type { NavigationSessionEntry, ProjectPage }
 
 /** 项目内部子页切回顶层工作台时的导航目标；`info` 与团队会话必须切到团队空间并保留目标子页。 */
 export type ProjectPageNavTarget = {
-  readonly nav: WorkbenchNavId
+  readonly nav: DesktopNavId
   readonly targetSpace?: NavigationSpaceKind
   readonly preserveTeamPage?: boolean
 }
@@ -34,7 +29,7 @@ export function resolveProjectPageNavTarget(kind: ProjectPage["kind"]): ProjectP
  */
 export function resolveReturnToInboxOnNav(
   current: boolean,
-  next: WorkbenchNavId,
+  next: DesktopNavId,
   options?: { readonly preserveReturnToInbox?: boolean },
 ): boolean {
   if (next === "inbox" || options?.preserveReturnToInbox) return current
@@ -47,7 +42,7 @@ export function resolveReturnToInboxOnNav(
  * 避免同帧 `useEffect` 覆盖刚打开的 `{ kind: "task", taskId }` 抽屉。
  */
 export function resolveFallbackTeamPageForTopNav(input: {
-  readonly topNav: WorkbenchNavId
+  readonly topNav: DesktopNavId
   readonly page: ProjectPage
   readonly pendingRevealKind?: "task" | "conversation" | null
 }): ProjectPage | null {
@@ -65,6 +60,9 @@ export function resolveFallbackTeamPageForTopNav(input: {
 }
 
 /** 当前导航范围；各模块按它隔离自己的状态，异步结果返回时须核对仍属于当前范围。 */
+/** 桌面一级导航选择，团队与个人共用。 */
+export type DesktopNavId = "chat" | "inbox" | "board" | "knowledge" | "admin"
+
 export type ProjectNavigationScope = {
   namespace: string
   accountId: string
@@ -94,7 +92,7 @@ export type ProjectPageProvider = {
   /** 可选：页面需要右栏时返回右栏内容，否则返回 null 令右栏自动收起。 */
   right?(context: { scope: ProjectNavigationScope; page: ProjectPage; slot: WorkbenchRightSlot }): ReactNode | null
   /** 可选：会话等页面覆盖顶栏上下文；返回 null 时使用外壳默认标题。 */
-  context?(context: { scope: ProjectNavigationScope; page: ProjectPage }): CollaborationContextView | null
+  context?(context: { scope: ProjectNavigationScope; page: ProjectPage }): WorkbenchHeaderContext | null
   /** 可选：渲染单行顶栏左侧上下文标题区；返回 null 或未实现时由工作台默认标题逻辑接管。 */
   headerTitle?(context: { scope: ProjectNavigationScope; page: ProjectPage; leftCollapsed: boolean }): ReactNode | null
 }

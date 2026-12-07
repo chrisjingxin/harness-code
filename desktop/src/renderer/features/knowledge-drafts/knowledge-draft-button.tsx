@@ -1,9 +1,9 @@
 /** 可见的本机起草入口：选本人定稿 → 展示真实执行/审批 → 编辑结构化候选 → 本人确认提交。 */
 import { useEffect, useRef, useState } from "react";
 import type { KnowledgeDraftState, LocalExecutionScope, KnowledgeDraftSource } from "../../../shared/index.js";
-import type { ConversationInteractionAnswer, ConversationPersonalState } from "../../../ui/index.js";
-import { ConversationInteraction } from "../../../ui/conversation/interaction.js";
-import { toConversationInteraction, toElicitationAnswer } from "../session/elicitation-form.js";
+import type { ConversationInteractionAnswer, ConversationViewState } from "@workbench/workbench-ui/conversation"
+import { ConversationInteraction } from "@workbench/workbench-ui/conversation"
+import { toConversationInteraction, toElicitationAnswer } from "@workbench/workbench-ui/acp";
 import { KnowledgeProposalEditor } from "../collaboration/knowledge/knowledge-governance.js";
 import { KnowledgeDraftSourcePreview } from "./source-preview.js";
 import {
@@ -21,10 +21,10 @@ function DraftElicitation({ run, onError }: {
   if (!recognized)
     return <><p>{request.message}</p><button className="wb-button wb-button-secondary" onClick={() => void window.knowledgeDrafts.answerElicitation(run.executionId, request.id, { action: "decline" }).then(r => { if (!r.ok)
       onError(r.error.message); })}>无法填写，退回请求</button></>;
-  const personal: ConversationPersonalState = { scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null }, expandedTools: [], expandedOutputs: [], draft: { text: "", selectionStart: 0, selectionEnd: 0, revision: 0, referenceIds: [], attachmentIds: [] }, interactions: answers };
+  const personal: ConversationViewState = { scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null }, expandedTools: [], expandedOutputs: [], draft: { text: "", selectionStart: 0, selectionEnd: 0, revision: 0, referenceIds: [], attachmentIds: [] }, interactions: answers };
   const submit = (answer: ConversationInteractionAnswer) => void window.knowledgeDrafts.answerElicitation(run.executionId, request.id, toElicitationAnswer(recognized.form, answer)).then(r => { if (!r.ok)
     onError(r.error.message); });
-  return <ConversationInteraction scope={{ namespace: "knowledge-draft", accountId: run.scope.accountId, workspaceId: run.scope.workspaceId!, conversationId: run.executionId }} interaction={recognized.interaction} personal={personal} blocked={false} onSubmit={submit} actions={{ onPersonalChange: (_s, c) => { if (c.kind === "interaction")
+  return <ConversationInteraction scope={{ namespace: "knowledge-draft", ownerId: run.scope.accountId, contextId: run.scope.workspaceId ?? undefined, conversationId: run.executionId }} interaction={recognized.interaction} viewState={personal} blocked={false} onSubmit={submit} actions={{ onViewChange: (_s, c) => { if (c.kind === "interaction")
       setAnswers(a => { const next = { ...a }; if (c.answer)
         next[c.interactionId] = c.answer;
       else

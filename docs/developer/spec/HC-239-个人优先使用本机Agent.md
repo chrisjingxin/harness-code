@@ -331,7 +331,7 @@ stopped_at DATETIME(3) NOT NULL COMMENT '停止共享时间(未停止时取creat
 
 ### 7.2 左栏双轨与会话上下文菜单（对齐方案 B 单层纵向侧栏 + Codex 右键交互）
 
-严格参照 [方案 B 交互原型](../previews/personal-team-workbench/README.md) 左侧边栏（单层纵向结构）改造 [ProjectNavigation](../../../desktop/src/ui/navigation/index.tsx)：
+严格参照 [方案 B 交互原型](../previews/personal-team-workbench/README.md) 左侧边栏（单层纵向结构）改造 [ProjectNavigation](../../../desktop/src/renderer/features/project-navigation/project-navigation.tsx)：
 
 1. **顶部「个人 | 团队」双轨空间分段切换器（`space-sw-h`）**：
    - **「个人」Tab**：承载当前登录账号下的私有个人会话入口与列表；

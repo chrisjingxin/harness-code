@@ -1,3 +1,4 @@
+import { applyCloudUploadNotice, teamAssetDiagnostics, type CloudSyncView } from "./cloud-sync-merge.js"
 /**
  * 本机会话执行的页面适配 Hook。
  *
@@ -26,25 +27,24 @@ import {
   type LocalExecutionScope,
   type LocalExecutionSessionState,
   type KnowledgeContextStatus,
-  type PersonalDraftImage,
+  type DraftImage,
   type PromptQueueView,
 } from "../../../shared/index.js"
-import { MAX_QUEUED_PROMPT_CHARS } from "../../../ui/conversation/annotations-codec.js"
-import { isToolCallMarkupTitle } from "./session-model.js"
+import { MAX_QUEUED_PROMPT_CHARS } from "@workbench/workbench-ui/contracts"
+import { isToolCallMarkupTitle } from "@workbench/workbench-ui/session"
 import type { LocalSessionExecutionPort, SessionExecutionScope } from "./contracts.js"
-import { toConversationInteraction } from "./elicitation-form.js"
+import { toConversationInteraction } from "@workbench/workbench-ui/acp"
 import {
-  applyLocalExecutionUpdate,
-  describePermissionRequest,
-  emptyLocalExecutionView,
+  applyAcpExecutionEvent,
+  describeAcpPermissionRequest,
+  emptyAcpExecutionView,
   extractFileAttachments,
-} from "./local-execution-view.js"
-import type { LocalExecutionView } from "./local-execution-view.js"
+} from "@workbench/workbench-ui/acp"
+import type { AcpExecutionView } from "@workbench/workbench-ui/acp"
 
 const WORKSPACE_MUTATING_TOOL_KINDS = new Set(["edit", "delete", "move", "execute"])
 const MAX_PENDING_BINDING_NOTICES = 4
 
-export const attachmentUnavailableReason = "本机 Agent 暂不支持附件。移除附件后可发送，当前草稿已保留。"
 const unknownReason = "发送结果待确认。请保留当前草稿，等待本机执行状态更新。"
 const preparing: LocalExecutionAvailability = { available: false, reason: "正在确认本机会话执行能力…" }
 const readyOnOpen: LocalExecutionAvailability = { available: false, reason: "创建后确认本机 Agent" }
@@ -62,7 +62,7 @@ type Flight = {
   readonly bindingId: string
   readonly draftRevision?: number
   readonly referenceIds: readonly string[]
-  readonly images?: readonly PersonalDraftImage[]
+  readonly images?: readonly DraftImage[]
   readonly requestId: string
   turnId?: string
   lastSequence: number
@@ -77,7 +77,9 @@ type BufferedBindingNotices = {
 type Screen = {
   knowledgeStatus?: KnowledgeContextStatus
   contextTurns?: Map<string, string>
-  timeline: LocalExecutionView
+  timeline: AcpExecutionView
+  cloud?: CloudSyncView
+  extraDiagnostics?: readonly string[]
   queue?: PromptQueueView
   preparedFor?: Target
   preparedForProvider?: string
@@ -134,7 +136,7 @@ export function useLocalExecution(
   preferredProviders?: Readonly<Record<string, string>>,
   onSessionTitleChange?: (scope: LocalExecutionScope, title: string | undefined) => void,
   onProviderChange?: (scope: LocalExecutionScope, providerId: string) => void,
-  onTurnUploaded?: (scope: LocalExecutionScope, userSequence: number, images: readonly PersonalDraftImage[]) => void,
+  onTurnUploaded?: (scope: LocalExecutionScope, userSequence: number, images: readonly DraftImage[]) => void,
   onTurnFinished?: (scope: LocalExecutionScope) => void,
   onSharingStopped?: (scope: LocalExecutionScope) => void,
 ): LocalSessionExecutionPort | undefined {
@@ -172,7 +174,9 @@ export function useLocalExecution(
     screen: Screen,
     state: LocalExecutionSessionState,
   ): void {
-    screen.timeline = applyLocalExecutionUpdate(screen.timeline, { kind: "session-state", state })
+    const { teamAssets, ...sessionState } = state
+    screen.extraDiagnostics = teamAssetDiagnostics({ teamAssets })
+    screen.timeline = applyAcpExecutionEvent(screen.timeline, { kind: "session-state", state: sessionState })
     const title = state.connected ? state.sessionTitle?.trim() : undefined
     const usableTitle = title && isToolCallMarkupTitle(title) ? undefined : title || undefined
     current.current.onSessionTitleChange?.(scope, usableTitle)
@@ -188,11 +192,11 @@ export function useLocalExecution(
     if (request && !toConversationInteraction(request)) {
       void host?.answerElicitation?.(scope, bindingId, request.id, { action: "decline" }).catch(() => {})
       if (screen.timeline.elicitation) {
-        screen.timeline = applyLocalExecutionUpdate(screen.timeline, { kind: "elicitation", request: null })
+        screen.timeline = applyAcpExecutionEvent(screen.timeline, { kind: "elicitation", request: null })
       }
       return
     }
-    screen.timeline = applyLocalExecutionUpdate(screen.timeline, { kind: "elicitation", request })
+    screen.timeline = applyAcpExecutionEvent(screen.timeline, { kind: "elicitation", request })
   }
 
   function flushBufferedNotices(scope: LocalExecutionScope, bindingId: string, screen: Screen): void {
@@ -214,7 +218,7 @@ export function useLocalExecution(
     turnId: string,
     text: string,
     canSteer?: boolean,
-    images?: readonly PersonalDraftImage[],
+    images?: readonly DraftImage[],
     attachments?: readonly LocalExecutionAttachment[],
     knowledgeStatus?: KnowledgeContextStatus,
   ): void {
@@ -226,7 +230,7 @@ export function useLocalExecution(
     screen.contextTurns.set(flight.requestId, turnId)
     if (screen.contextTurns.size > 200) screen.contextTurns.delete(screen.contextTurns.keys().next().value!)
     const finalImages = images && images.length > 0 ? images : flight.images
-    screen.timeline = applyLocalExecutionUpdate(screen.timeline, {
+    screen.timeline = applyAcpExecutionEvent(screen.timeline, {
       kind: "accepted",
       turnId,
       text,
@@ -263,8 +267,8 @@ export function useLocalExecution(
           current.current.onSharingStopped?.(notice.scope)
         }
         if (!screen && !notice.failure) return
-        const nextScreen = screen ?? { timeline: emptyLocalExecutionView }
-        nextScreen.timeline = applyLocalExecutionUpdate(nextScreen.timeline, notice)
+        const nextScreen: Screen = screen ?? { timeline: emptyAcpExecutionView }
+        nextScreen.cloud = applyCloudUploadNotice(nextScreen.cloud ?? {}, notice)
         screens.current.set(key, nextScreen)
         if (!notice.failure && notice.firstSequence !== undefined) {
           const userEntry = nextScreen.timeline.entries.find(
@@ -289,7 +293,7 @@ export function useLocalExecution(
       if (notice.kind === "context-tool") {
         const turnId = screen.contextTurns?.get(notice.requestId)
         if (turnId && screen.binding?.bindingId === notice.bindingId) {
-          screen.timeline = applyLocalExecutionUpdate(screen.timeline, { kind: "context-tool", turnId, tool: notice.tool })
+          screen.timeline = applyAcpExecutionEvent(screen.timeline, { kind: "context-tool", turnId, tool: notice.tool })
           refresh()
         }
         return
@@ -300,7 +304,7 @@ export function useLocalExecution(
       }
       if (notice.kind === "steered") {
         if (screen.binding?.bindingId === notice.bindingId) {
-          screen.timeline = applyLocalExecutionUpdate(screen.timeline, { ...notice,
+          screen.timeline = applyAcpExecutionEvent(screen.timeline, { ...notice,
             author: { id: notice.scope.accountId, displayName: current.current.ownerName } })
           refresh()
         }
@@ -369,13 +373,13 @@ export function useLocalExecution(
       if (flight.turnId !== notice.turnId || notice.sequence !== flight.lastSequence + 1) return
       flight.lastSequence = notice.sequence
       if (notice.kind === "permission") {
-        screen.timeline = applyLocalExecutionUpdate(screen.timeline, {
+        screen.timeline = applyAcpExecutionEvent(screen.timeline, {
           kind: "permission", turnId: notice.turnId, request: notice.request,
         })
         refresh()
         return
       }
-      screen.timeline = applyLocalExecutionUpdate(screen.timeline, notice.kind === "text"
+      screen.timeline = applyAcpExecutionEvent(screen.timeline, notice.kind === "text"
         ? { kind: "assistant-text", turnId: notice.turnId, text: notice.text, messageId: notice.messageId }
         : notice.kind === "tool" ? notice
           : notice.kind === "thought" ? { kind: "thought", turnId: notice.turnId, text: notice.text }
@@ -418,7 +422,7 @@ export function useLocalExecution(
 
   useEffect(() => {
     if (!host || !target) return
-    const screen = screens.current.get(target.key) ?? { timeline: emptyLocalExecutionView }
+    const screen = screens.current.get(target.key) ?? { timeline: emptyAcpExecutionView }
     screens.current.set(target.key, screen)
     if (!target.directory) {
       void host.promptQueue(target.scope, { kind: "read" }).catch(() => {})
@@ -555,6 +559,8 @@ export function useLocalExecution(
       } finally { confirming.current = false }
     },
     getView: id => target?.scope.conversationId === id ? screens.current.get(target.key)?.timeline : undefined,
+    getCloudSync: id => target?.scope.conversationId === id ? screens.current.get(target.key)?.cloud : undefined,
+    getExtraDiagnostics: id => target?.scope.conversationId === id ? screens.current.get(target.key)?.extraDiagnostics : undefined,
     getPromptQueue: id => target?.scope.conversationId === id ? screens.current.get(target.key)?.queue : undefined,
     async steerQueued(id, requestId) {
       const source = current.current.target
@@ -601,7 +607,7 @@ export function useLocalExecution(
       const source = current.current.target
       if (!source || source.scope.conversationId !== id) throw new Error("会话目标已变更。")
       if (!source.directory) throw new Error("请先选择本机工作目录。")
-      const screen = screens.current.get(source.key) ?? { timeline: emptyLocalExecutionView }
+      const screen = screens.current.get(source.key) ?? { timeline: emptyAcpExecutionView }
       screens.current.set(source.key, screen)
       if (screen.flight) throw new Error("请等待当前回复完成后再切换 Agent。")
 
@@ -614,6 +620,7 @@ export function useLocalExecution(
       screen.binding = undefined
       screen.availability = preparing
       screen.directoryStatus = "checking"
+      screen.extraDiagnostics = undefined
       screen.timeline = { ...screen.timeline, sessionState: undefined, supportsImagePrompt: undefined, elicitation: null }
       current.current.onSessionTitleChange?.(source.scope, undefined)
       screen.knowledgeStatus = undefined
@@ -727,7 +734,7 @@ export function useLocalExecution(
         throw new Error(result.error.message)
       }
       // 提交成功后立即把表单决策写入时间线并关闭交互卡片，防止 host 的置空通知乱序。
-      screen.timeline = applyLocalExecutionUpdate(screen.timeline, {
+      screen.timeline = applyAcpExecutionEvent(screen.timeline, {
         kind: "elicitation-decision",
         turnId: screen.flight?.turnId ?? `elicitation:${requestId}`,
         requestId,
@@ -754,7 +761,7 @@ export function useLocalExecution(
       }
       const turnId = flight.turnId
       const chosenOption = pendingPermission.options.find(option => option.id === optionId)
-      const described = describePermissionRequest(pendingPermission)
+      const described = describeAcpPermissionRequest(pendingPermission)
       const result = await host.answerPermission(source.scope, flight.bindingId, turnId, requestId, optionId)
       if (!result.ok) {
         if (screen.timeline.permission?.id === requestId) {
@@ -765,7 +772,7 @@ export function useLocalExecution(
         throw new Error(result.error.message)
       }
       // 审批确认后立即把用户的真实决策写入本轮时间线历史，即使 permission:null 或 finished 先到达也不丢失。
-      screen.timeline = applyLocalExecutionUpdate(screen.timeline, {
+      screen.timeline = applyAcpExecutionEvent(screen.timeline, {
         kind: "permission-decision",
         turnId,
         requestId,

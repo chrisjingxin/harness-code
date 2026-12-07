@@ -1,6 +1,6 @@
 /**
  * 五层架构依赖边界与已退役路径防回流检查（HC-231）：
- * 已退役路径禁止回流 → 根 4-workspace 清单/锁 → 包依赖矩阵与子入口 → `desktop/src/{ui,renderer,shared,preload}` 隔离 → 零特定 Agent 硬编码。
+ * 已退役路径禁止回流 → 根 5-workspace 清单/锁 → 包依赖矩阵与子入口 → `desktop/src/{renderer,shared,preload}` 隔离 → 零特定 Agent 硬编码。
  */
 import assert from "node:assert/strict"
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
@@ -16,7 +16,8 @@ const allowed = {
   "packages/collaboration-client": [],
   "packages/acp-runtime": [],
   "packages/harness-acp": ["@workbench/acp-runtime"],
-  "desktop": ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp"],
+  "packages/workbench-ui": ["@workbench/acp-runtime"],
+  "desktop": ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp", "@workbench/workbench-ui"],
 }
 
 const forbidden = /(?:@za38\/|@opentui\/|bun-ffi-structs|react-devtools-core|za38-agent|deepagents|@workbench\/contracts|@workbench\/ui|@workbench\/project-service|@workbench\/harness-provider|@workbench\/pi-provider|@workbench\/qwen-provider)/
@@ -27,7 +28,7 @@ const retiredPaths = [
   "services",
   "examples",
   "packages/workbench-contracts",
-  "packages/workbench-ui",
+  "desktop/src/ui",
   "packages/project-service",
   "packages/providers",
   "packages/agent",
@@ -104,26 +105,37 @@ function publicEntry(exports, entry) {
   })
 }
 
-function validateImport(specifier, file, owner, packages) {
+function validateImport(specifier, file, owner, packages, typeOnly = false) {
   if (forbidden.test(specifier)) throw new Error("禁止已退役产品、包名或可选 Harness 内核依赖")
   const relFile = toPosix(relative(owner.directory, file))
-  const inUi = relFile.startsWith("src/ui/")
+  const inMain = relFile.startsWith("src/main/")
+  const inPublicUi = owner.path === "packages/workbench-ui" && relFile.startsWith("src/")
+  const inUiContracts = inPublicUi && relFile.startsWith("src/contracts/")
   const inRenderer = relFile.startsWith("src/renderer/")
   const inShared = relFile.startsWith("src/shared/")
   const inPreload = relFile.startsWith("src/preload/")
-  const isDesktopBrowserLayer = owner.path === "desktop" && (inUi || inRenderer || inShared)
-  const isDesktopNonMainRuntime = owner.path === "desktop" && (inUi || inRenderer || inShared || inPreload)
+  const isDesktopBrowserLayer = owner.path === "desktop" && (inRenderer || inShared)
+  const isDesktopNonMainRuntime = owner.path === "desktop" && (inRenderer || inShared || inPreload)
 
+  if (inPublicUi && /\.css(?:$|[?#])/.test(specifier)) {
+    throw new Error("workbench-ui 的样式由应用入口加载")
+  }
+  if (inUiContracts && !specifier.startsWith(".")) {
+    throw new Error("workbench-ui/contracts 只允许本目录的纯数据")
+  }
   if (specifier.startsWith(".") || isAbsolute(specifier)) {
     const resolvedTarget = resolve(dirname(file), specifier)
     if (!inside(resolvedTarget, owner.directory)) throw new Error("跨包相对路径必须改用公开入口")
+    if (inUiContracts && !inside(resolvedTarget, join(owner.directory, "src/contracts"))) {
+      throw new Error("workbench-ui/contracts 禁止访问视图与宿主代码")
+    }
+    if (inPublicUi && !inside(resolvedTarget, join(owner.directory, "src"))) {
+      throw new Error("workbench-ui/src 禁止访问构建脚本与测试")
+    }
     if (owner.path === "desktop") {
       const relTarget = toPosix(relative(owner.directory, resolvedTarget))
       if (isDesktopBrowserLayer && (relTarget.startsWith("src/main/") || relTarget === "src/main" || relTarget.startsWith("src/preload/") || relTarget === "src/preload")) {
-        throw new Error("desktop/src/{ui,renderer,shared} 严禁导入 main 或 preload")
-      }
-      if (inUi && (relTarget.startsWith("src/renderer/") || relTarget === "src/renderer")) {
-        throw new Error("desktop/src/ui 严禁反向导入 renderer")
+        throw new Error("desktop/src/{renderer,shared} 严禁导入 main 或 preload")
       }
       if (inPreload && (relTarget.startsWith("src/main/") || relTarget === "src/main")) {
         throw new Error("desktop/src/preload 严禁直接导入 main")
@@ -142,14 +154,19 @@ function validateImport(specifier, file, owner, packages) {
     throw new Error(`${owner.path} 禁止依赖 electron`)
   }
   if (specifier === "electron" && isDesktopBrowserLayer) {
-    throw new Error("desktop/src/{ui,renderer,shared} 不能访问 Electron")
+    throw new Error("desktop/src/{renderer,shared} 不能访问 Electron")
   }
-  if (isBuiltin(specifier) && (isPureTypesFile || isDesktopBrowserLayer)) {
+  if (isBuiltin(specifier) && (isPureTypesFile || isDesktopBrowserLayer || inPublicUi)) {
     throw new Error("纯类型入口及 UI/Renderer/Shared 不能访问 Node 内置模块")
   }
   if (isBuiltin(specifier)) return
 
   const name = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0]
+  if (owner.path === "packages/workbench-ui" && name === owner.manifest.name && relFile.startsWith("tests/")) {
+    const suffix = specifier.slice(name.length)
+    if (!publicEntry(owner.manifest.exports, suffix ? `.${suffix}` : ".")) throw new Error(`未声明公开入口 ${specifier}`)
+    return
+  }
   const declarations = { ...owner.manifest.dependencies, ...owner.manifest.devDependencies, ...owner.manifest.peerDependencies }
   if (!(name in declarations)) throw new Error(`未声明依赖 ${name}`)
 
@@ -159,6 +176,14 @@ function validateImport(specifier, file, owner, packages) {
     const entry = suffix ? `.${suffix}` : "."
     if (!publicEntry(target.manifest.exports, entry)) throw new Error(`未声明公开入口 ${specifier}`)
     if (!allowed[owner.path].includes(name)) throw new Error(`禁止反向依赖 ${name}`)
+    if (inPublicUi && name === "@workbench/acp-runtime"
+        && (entry !== "./types" || !typeOnly || !/^src\/(?:acp|session)\//.test(relFile))) {
+      throw new Error("workbench-ui 的 acp 和 session 仅可从 ACP /types 导入类型")
+    }
+    if (owner.path === "desktop" && (inMain || inPreload || inShared)
+        && name === "@workbench/workbench-ui" && entry !== "./contracts") {
+      throw new Error("desktop 主进程、preload 与共享层只允许使用 workbench-ui/contracts")
+    }
     if (isDesktopNonMainRuntime) {
       if (name === "@workbench/harness-acp") {
         throw new Error(`${name} 只能在桌面主进程装配`)
@@ -181,6 +206,29 @@ async function files(directory) {
   return result
 }
 
+const desktopGlobals = new Set([
+  "workbench", "collaboration", "collaborationApps", "localExecution", "localConversations",
+  "projectConversations", "localDirectory", "projectUpdates", "inbox", "workbenchContext",
+  "knowledgeDrafts", "teamAssets", "attachments", "search", "personal", "organization",
+])
+const browserGlobals = new Set(["window", "document", "navigator", "self", "Worker", "HTMLElement", "Element", "Node", "File", "Blob"])
+
+function checkUiGlobals(node, source, contracts) {
+  const fail = message => {
+    throw new Error(`${relative(root, source.fileName)}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}: ${message}`)
+  }
+  if (contracts && ts.isIdentifier(node) && browserGlobals.has(node.text)
+      && (!node.parent || node.parent.name !== node || ts.isTypeReferenceNode(node.parent))) {
+    fail("workbench-ui/contracts 禁止 DOM 和浏览器全局对象")
+  }
+  if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
+      && ["window", "globalThis", "self"].includes(node.expression.getText(source))) {
+    const property = ts.isPropertyAccessExpression(node) ? node.name.text
+      : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null
+    if (desktopGlobals.has(property)) fail("workbench-ui 通过 props 接收宿主能力")
+  }
+}
+
 /** 检查失败会携带文件和行号，供开发者直接定位。 */
 async function check() {
   const existingRetired = new Set()
@@ -190,7 +238,7 @@ async function check() {
   validateRetiredPaths(existingRetired)
 
   const manifest = await loadJson(join(root, "package.json"))
-  assert.deepEqual(manifest.workspaces, Object.keys(allowed), "根 workspace 必须是四个显式目录")
+  assert.deepEqual(manifest.workspaces, Object.keys(allowed), "根 workspace 必须是五个显式目录")
 
   const packages = new Map()
   for (const path of manifest.workspaces) {
@@ -227,6 +275,12 @@ async function check() {
       function visit(node) {
         let specifier
         if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) specifier = node.moduleSpecifier.text
+        if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteralLike(node.argument.literal)) {
+          specifier = node.argument.literal.text
+        }
+        if (owner.path === "packages/workbench-ui" && relFile.startsWith("src/")) {
+          checkUiGlobals(node, source, relFile.startsWith("src/contracts/"))
+        }
         if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(source) === "require")) {
           if (node.arguments.length !== 1 || !ts.isStringLiteralLike(node.arguments[0])) throw new Error(`${relative(root, file)}: 禁止不可静态确定的模块加载`)
           specifier = node.arguments[0].text
@@ -234,7 +288,10 @@ async function check() {
         // 构建 alias 会改变真实模块解析，当前基础工程不允许额外设置。
         if (ts.isPropertyAssignment(node) && node.name.getText(source) === "alias") throw new Error(`${relative(root, file)}: 禁止构建 alias 绕过包导出`)
         if (specifier) {
-          try { validateImport(specifier, file, owner, packages) }
+          const typeOnly = ts.isImportTypeNode(node)
+            || (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly)
+            || (ts.isExportDeclaration(node) && node.isTypeOnly)
+          try { validateImport(specifier, file, owner, packages, typeOnly) }
           catch (error) { throw new Error(`${relative(root, file)}:${source.getLineAndCharacterOfPosition(node.pos).line + 1}: ${error.message}`) }
         }
         ts.forEachChild(node, visit)
@@ -256,6 +313,7 @@ async function selfCheck() {
   const packages = new Map([
     ["@workbench/collaboration-client", { manifest: { exports: { ".": "./dist/index.js", "./types": "./dist/types/index.js" } } }],
     ["@workbench/acp-runtime", { manifest: { exports: { ".": "./dist/index.js", "./types": "./dist/types.js" } } }],
+    ["@workbench/workbench-ui", { manifest: { exports: { ".": "./dist/index.js", "./contracts": "./dist/contracts/index.js", "./session": "./dist/session/index.js" } } }],
     ["@workbench/harness-acp", { manifest: { exports: { ".": "./dist/index.js" } } }],
   ])
 
@@ -289,6 +347,32 @@ async function selfCheck() {
   assert.throws(() => validateImport("@workbench/contracts", "/project/packages/harness-acp/src/index.ts", harnessAcp, packages))
   assert.throws(() => validateImport("../../acp-runtime/src/index.js", "/project/packages/harness-acp/src/index.ts", harnessAcp, packages))
 
+  const ui = {
+    path: "packages/workbench-ui",
+    directory: "/project/packages/workbench-ui",
+    manifest: { dependencies: { "@workbench/acp-runtime": "0.2.0", react: "^19.0.0" } },
+  }
+  const uiSource = join(ui.directory, "src/acp/index.ts")
+  const contracts = join(ui.directory, "src/contracts/index.ts")
+  validateImport("@workbench/acp-runtime/types", uiSource, ui, packages, true)
+  assert.throws(() => validateImport("@workbench/acp-runtime/types", uiSource, ui, packages))
+  assert.throws(() => validateImport("@workbench/acp-runtime/types", join(ui.directory, "src/common/index.ts"), ui, packages, true))
+  validateImport("./draft.js", contracts, ui, packages)
+  for (const dependency of ["electron", "fs/promises", "node:sqlite", "@workbench/acp-runtime",
+    "@workbench/harness-acp", "@workbench/collaboration-client/types", "./styles.css", "./styles.css?inline"]) {
+    assert.throws(() => validateImport(dependency, uiSource, ui, packages), undefined, dependency)
+  }
+  for (const dependency of ["react", "react-dom", "@tabler/icons-react", "shiki", "marked",
+    "../conversation/index.js", "@workbench/acp-runtime/types"]) {
+    assert.throws(() => validateImport(dependency, contracts, ui, packages), undefined, dependency)
+  }
+  for (const [code, inContracts] of [["window.workbench", false], ['globalThis["localExecution"]', false], ["window.organization", false],
+    ["document.createElement(x)", true], ["type T = HTMLElement", true]]) {
+    const source = ts.createSourceFile("src.ts", code, ts.ScriptTarget.Latest, true)
+    const checkGlobal = node => { checkUiGlobals(node, source, inContracts); ts.forEachChild(node, checkGlobal) }
+    assert.throws(() => checkGlobal(source))
+  }
+
   const desktop = {
     path: "desktop",
     directory: "/project/desktop",
@@ -298,6 +382,7 @@ async function selfCheck() {
         "@workbench/collaboration-client": "0.2.0",
         "@workbench/acp-runtime": "0.2.0",
         "@workbench/harness-acp": "0.2.0",
+        "@workbench/workbench-ui": "0.2.0",
       },
       devDependencies: {
         electron: "42.3.0",
@@ -308,14 +393,13 @@ async function selfCheck() {
   for (const pkg of ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp"]) {
     validateImport(pkg, "/project/desktop/src/main/local-acp-host.ts", desktop, packages)
   }
-  // ui / renderer / shared / preload 严禁接触 Node/Electron/main/preload 或非 /types 运行时根入口
-  validateImport("@workbench/collaboration-client/types", "/project/desktop/src/ui/identity/identity-panel.tsx", desktop, packages)
+  // 渲染与共享层保持宿主隔离，preload 保留 Electron 接口。
+  validateImport("@workbench/collaboration-client/types", "/project/desktop/src/renderer/features/identity/identity-panel.tsx", desktop, packages)
   validateImport("@workbench/acp-runtime/types", "/project/desktop/src/renderer/features/session/contracts.ts", desktop, packages)
   validateImport("@workbench/acp-runtime/types", "/project/desktop/src/shared/local-execution-host.ts", desktop, packages)
   validateImport("electron", "/project/desktop/src/preload/index.ts", desktop, packages)
 
   for (const file of [
-    "/project/desktop/src/ui/index.ts",
     "/project/desktop/src/renderer/desktop-workbench.tsx",
     "/project/desktop/src/shared/desktop-host.ts",
   ]) {
@@ -326,14 +410,22 @@ async function selfCheck() {
     assert.throws(() => validateImport("@workbench/acp-runtime", file, desktop, packages), undefined, `acp -> ${file}`)
     assert.throws(() => validateImport("@workbench/harness-acp", file, desktop, packages), undefined, `harness -> ${file}`)
   }
-  assert.throws(() => validateImport("../renderer/main.js", "/project/desktop/src/ui/index.ts", desktop, packages))
   assert.throws(() => validateImport("../main/index.js", "/project/desktop/src/preload/index.ts", desktop, packages))
   assert.throws(() => validateImport("@workbench/acp-runtime", "/project/desktop/src/preload/local-execution-api.ts", desktop, packages))
+
+  for (const layer of ["main", "preload", "shared"]) {
+    const file = `/project/desktop/src/${layer}/index.ts`
+    validateImport("@workbench/workbench-ui/contracts", file, desktop, packages)
+    for (const dependency of ["@workbench/workbench-ui", "@workbench/workbench-ui/session"]) {
+      assert.throws(() => validateImport(dependency, file, desktop, packages))
+    }
+  }
+  validateImport("@workbench/workbench-ui/session", "/project/desktop/src/renderer/main.tsx", desktop, packages)
 
   assert.equal(publicEntry({ "./types": "./dist/types.js", ".": "./dist/index.js" }, "./types"), true)
   assert.equal(publicEntry({ ".": "./dist/index.js" }, "./private"), false)
   validateRetiredPaths(new Set())
-  for (const legacy of ["apps", "services", "examples", "packages/workbench-contracts", "packages/providers", "packages/agent"]) {
+  for (const legacy of ["apps", "services", "examples", "desktop/src/ui", "packages/workbench-contracts", "packages/providers", "packages/agent"]) {
     assert.throws(() => validateRetiredPaths(new Set([legacy])), /禁止回流已退役路径/, legacy)
   }
 
@@ -353,7 +445,7 @@ async function selfCheck() {
   } finally {
     await rm(tempDir, { recursive: true, force: true })
   }
-  console.log("边界夹具通过：4-workspace 依赖矩阵、desktop 内部隔离、纯类型隔离与全部退役路径回流检查均正确。")
+  console.log("边界夹具通过：5-workspace 依赖矩阵、desktop 内部隔离、纯类型隔离与全部退役路径回流检查均正确。")
 }
 
 await check()

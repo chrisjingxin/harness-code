@@ -6,35 +6,24 @@ import { useEffect, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { createRoot } from "react-dom/client"
 import type { ThemeMode, WindowState } from "../../shared/index.js"
-import { ProjectNavigation, WorkbenchLayout, buildMemberGroups } from "../../ui/index.js"
-import type {
-  ConversationPersonalState,
-  ConversationScope,
-  NavigationMember,
-  ProjectNavigationActions,
-} from "../../ui/index.js"
-import "../../ui/theme.css"
-import "../../ui/layout/layout.css"
-import "../../ui/navigation/navigation.css"
-import "../../ui/conversation/conversation.css"
-import "../features/session/session.css"
+import { ProjectNavigation, buildMemberGroups } from "../features/project-navigation/project-navigation.js"
+import { WorkbenchLayout } from "@workbench/workbench-ui/layout"
+import type { ConversationViewState } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
+import type { NavigationMember, ProjectNavigationActions } from "../features/project-navigation/project-navigation.js"
+import "@workbench/workbench-ui/theme.css"
+import "@workbench/workbench-ui/styles/layout.css"
+import "@workbench/workbench-ui/styles/sidebar.css"
+import "../features/project-navigation/project-navigation.css"
+import "@workbench/workbench-ui/styles/conversation.css"
+import "@workbench/workbench-ui/styles/session.css"
 import "./preview.css"
 import { LocalExecutionFixture, localExecutionFixtureTitle } from "./local-execution-fixture.js"
 import type { ProjectPage } from "../features/project-navigation/contracts.js"
-import {
-  EMPTY_PERSONAL_STATE,
-  applyConversationPersonalChange,
-  createSessionPageProvider,
-  emptySyncState,
-  mergeIncrementalHistory,
-  toNavigationSessionEntries,
-} from "../features/session/index.js"
-import type {
-  NewSessionDraft,
-  ProjectConversationSummary,
-  ProjectHistoryMessage,
-  SessionSyncState,
-} from "../features/session/index.js"
+import { createSessionPageProvider, emptySyncState, mergeIncrementalHistory, toNavigationSessionEntries } from "../features/session/index.js"
+import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
+import type { ProjectConversationSummary, ProjectHistoryMessage, SessionSyncState } from "../features/session/index.js"
+import type { NewSessionDraft } from "@workbench/workbench-ui/session"
 
 const orgName = "平台架构二组"
 const orgPathName = "信息技术部/架构管理团队/零售应用架构四室/平台架构二组"
@@ -229,7 +218,7 @@ function Preview(): ReactElement {
     "c-wang-synced": { localSyncedSequence: 2, lastSyncedAtMs: now - 38 * 60_000, syncing: false, syncError: null, messages: fixtureHistory["c-wang-synced"] },
     "c-feng-failed": { localSyncedSequence: 0, lastSyncedAtMs: null, syncing: false, syncError: "模拟网络超时：点击「同步会话」重试可恢复", messages: [] },
   }))
-  const [personalStates, setPersonalStates] = useState<Record<string, ConversationPersonalState>>({})
+  const [personalStates, setPersonalStates] = useState<Record<string, ConversationViewState>>({})
   const [directories, setDirectories] = useState<Record<string, string | null>>({
     "c-local-1": "/Users/shen/workspace/plain-notes-folder",
   })
@@ -370,10 +359,10 @@ function Preview(): ReactElement {
         ? { ...item, briefUpdatedAtMs: Date.now(), updatedAt: new Date().toISOString() }
         : item))
     },
-    onPersonalChange: (scope: ConversationScope, change) => {
+    onViewChange: (scope: ConversationScope, change) => {
       setPersonalStates(prev => ({
         ...prev,
-        [scope.conversationId]: applyConversationPersonalChange(prev[scope.conversationId] ?? EMPTY_PERSONAL_STATE, change),
+        [scope.conversationId]: applyConversationViewChange(prev[scope.conversationId] ?? EMPTY_CONVERSATION_VIEW_STATE, change),
       }))
     },
   })
@@ -427,7 +416,7 @@ function Preview(): ReactElement {
 
   return (
     <WorkbenchLayout
-      context={provider.context?.({ scope, page }) ?? { title: "零售核心架构演进", projectName: "零售核心架构演进" }}
+      context={provider.context?.({ scope, page }) ?? { title: "零售核心架构演进", breadcrumb: "零售核心架构演进" }}
       renderHeaderTitle={({ leftCollapsed }) => page.kind === "conversation" && page.conversationId === LOCAL_EXECUTION_FIXTURE_ID
         ? (
           <>

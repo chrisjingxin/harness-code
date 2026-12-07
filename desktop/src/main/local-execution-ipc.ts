@@ -16,10 +16,10 @@ import {
   type CodeCheckpointAction,
   type LocalExecutionScope,
   type LocalSteerInput,
-  type PersonalDraftImage,
+  type DraftImage,
   type PromptQueueAction,
   type QueuedPrompt,
-  type StageLocalImageInput,
+  type DraftImageInput,
 } from "../shared/index.js"
 import {
   createCollaborationIpcRegistrar,
@@ -67,7 +67,7 @@ function isValidAttachments(value: unknown): value is string[] | undefined {
     && value.every(item => typeof item === "string" && item.length > 0 && item.length <= 1024 && hasNoControlChars(item))
 }
 
-function isValidDraftImage(value: unknown): value is PersonalDraftImage {
+function isValidDraftImage(value: unknown): value is DraftImage {
   if (!isPlainObject(value)) return false
   const keys = Object.keys(value)
   if (!keys.every(key => key === "id" || key === "name" || key === "mimeType" || key === "sizeBytes" || key === "width" || key === "height")) {
@@ -81,14 +81,14 @@ function isValidDraftImage(value: unknown): value is PersonalDraftImage {
     && (value.height === undefined || (typeof value.height === "number" && Number.isSafeInteger(value.height) && value.height >= 1 && value.height <= 65_536))
 }
 
-function isValidDraftImages(value: unknown): value is PersonalDraftImage[] | undefined {
+function isValidDraftImages(value: unknown): value is DraftImage[] | undefined {
   if (value === undefined) return true
   return Array.isArray(value)
     && value.length <= MAX_DRAFT_IMAGES
     && value.every(isValidDraftImage)
 }
 
-function isStageImageInput(value: unknown): value is StageLocalImageInput {
+function isStageImageInput(value: unknown): value is DraftImageInput {
   if (!isPlainObject(value)) return false
   if (!Object.keys(value).every(key => key === "bytes" || key === "mimeType" || key === "name" || key === "width" || key === "height")) {
     return false
@@ -217,7 +217,7 @@ export function bindLocalExecutionIpc(
           text as string,
           referenceIds as string[],
           (attachments as string[] | undefined) ?? [],
-          (images as PersonalDraftImage[] | undefined) ?? [],
+          (images as DraftImage[] | undefined) ?? [],
         )
       : formatIpcError("INVALID_REQUEST", "请输入有效的文本消息、固定引用、工作区文件附件或图片。文字最长 16,384 字符且不超过 32 KiB。"))
   ipc.handle("workbench:local-execution:steer", 4, (scope, bindingId, turnId, input) =>

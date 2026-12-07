@@ -15,7 +15,7 @@ import type {
 } from "@workbench/collaboration-client/types"
 import type { LocalFixedMaterial, LocalReferenceInput } from "./search-host.js"
 import type { LocalExecutionAttachment } from "./local-execution-host.js"
-import type { PersonalDraftImage } from "./personal.js"
+import type { DraftImage } from "./personal.js"
 
 /** 本机会话的团队发布生命周期状态。 */
 export type LocalConversationShareStatus = "local_only" | "active" | "stopped"
@@ -63,7 +63,7 @@ export type LocalConversationTurn = {
   readonly userText: string
   readonly referenceIds?: readonly string[]
   readonly attachments?: readonly LocalExecutionAttachment[]
-  readonly images?: readonly PersonalDraftImage[]
+  readonly images?: readonly DraftImage[]
   readonly followUps?: readonly { readonly text: string; readonly occurredAtMs: number }[]
   readonly tools?: readonly LocalConversationToolSummary[]
   readonly reply: string

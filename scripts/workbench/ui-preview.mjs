@@ -1,10 +1,11 @@
 /** 独立预览编排：先构建公开包，再用同一桌面安全配置启动专用产物。 */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { spawnManagedProcess } from "./electron-runner.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const desktop = join(root, "desktop")
@@ -34,7 +35,7 @@ const npmCli = process.env.npm_execpath
 if (!npmCli) throw new Error("请通过 npm 脚本运行预览，以确定当前 npm 入口")
 const prepare = spawnSync(
   process.execPath,
-  [npmCli, "run", "build", "--workspace", "@workbench/collaboration-client", "--workspace", "@workbench/acp-runtime", "--workspace", "@workbench/harness-acp"],
+  [npmCli, "run", "build", "--workspace", "@workbench/collaboration-client", "--workspace", "@workbench/acp-runtime", "--workspace", "@workbench/harness-acp", "--workspace", "@workbench/workbench-ui"],
   { cwd: root, stdio: "inherit" },
 )
 if (prepare.error) throw prepare.error
@@ -56,12 +57,22 @@ const env = { ...process.env }
 // 避免继承生产服务地址、任意入口和禁用 sandbox 的调试设置。
 for (const key of ["WORKBENCH_SERVICE_ORIGIN", "WORKBENCH_UI_PREVIEW_DATA", "ELECTRON_ENTRY", "ELECTRON_RENDERER_URL", "ELECTRON_CLI_ARGS", "ELECTRON_EXEC_PATH", "ELECTRON_RUN_AS_NODE", "NO_SANDBOX"]) delete env[key]
 const previewData = operation === "build" ? null : mkdtempSync(join(tmpdir(), `${outputName}-`))
-if (previewData) env.WORKBENCH_UI_PREVIEW_DATA = previewData
-const child = spawn(process.execPath, [cli, ...args], { cwd: desktop, env, stdio: "inherit" })
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal))
-child.on("error", error => { console.error(error); process.exitCode = 1 })
-child.on("close", (code, signal) => {
-  // 等 Electron 和其启动器退出后再清理，防止 Chromium 退出时重新写入会话文件。
-  if (previewData) rmSync(previewData, { recursive: true, force: true })
-  process.exitCode = code ?? (signal ? 1 : 0)
+if (previewData) {
+  env.WORKBENCH_UI_PREVIEW_DATA = previewData
+  args.push("--", `--user-data-dir=${previewData}`)
+}
+const managed = spawnManagedProcess(process.execPath, [cli, ...args], {
+  cwd: desktop,
+  env,
+  stdio: "inherit",
+  trapParentSignals: true,
+  // 等整组（electron-vite 与 Electron）全部退出后再清理，防止 Chromium 退出时重新写入会话文件。
+  onCleanup: () => { if (previewData) rmSync(previewData, { recursive: true, force: true }) },
 })
+try {
+  const result = await managed.wait()
+  process.exitCode = result.code ?? (result.signal ? 1 : 0)
+} catch (error) {
+  console.error(error)
+  process.exitCode = 1
+}

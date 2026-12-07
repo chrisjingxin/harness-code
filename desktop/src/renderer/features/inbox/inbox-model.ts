@@ -20,7 +20,7 @@ import type {
   LocalExecutionScope,
   WorkbenchDeepLinkTarget,
 } from "../../../shared/index.js"
-import { directoryBasename } from "../session/session-model.js"
+import { directoryBasename } from "@workbench/workbench-ui/common"
 
 export type LocalAttentionKind = "permission" | "plan" | "goal" | "elicitation" | "error"
 

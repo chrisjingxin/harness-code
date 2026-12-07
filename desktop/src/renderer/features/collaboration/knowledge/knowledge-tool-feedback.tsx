@@ -1,5 +1,5 @@
 /** 将真实完成的知识工具结果投影为固定版本芯片及轻反馈；渲染与回放均不上报读取计数。 */
-import type { ConversationTimelineEntry } from "../../../../ui/index.js";
+import type { ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
 import type { CollaborationAppsHost } from "../../../../shared/index.js";
 import { KnowledgeFeedback } from "./knowledge-feedback.js";
 const fixed = /^knowledge:([0-9a-f-]{36}):([0-9a-f-]{36})$/;

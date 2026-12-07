@@ -1,8 +1,8 @@
 /** 资产材料的安全阅读与明确风险说明；不把候选JSON当成产品页面，也不提供脚本执行入口。 */
 import { useEffect, useState } from "react"
 import type * as A from "@workbench/collaboration-client/types"
-import { Markdown, CodeBlock } from "../../../ui/index.js"
-import { ProjectGitDiff } from "../../../ui/project/git-diff.js"
+import { Markdown, CodeBlock } from "@workbench/workbench-ui/rendering"
+import { GitDiffView } from "@workbench/workbench-ui/directory"
 
 export const proposalStates: Record<string, string> = {
   draft: "草稿",
@@ -247,7 +247,7 @@ export function AssetDifference({
           : "新增资产，以下为首次发布的完整材料。"}
       </p>
       {(!before || metadata(before) !== metadata(after)) && (
-        <ProjectGitDiff text={diff(before ? metadata(before) : "", metadata(after))} />
+        <GitDiffView text={diff(before ? metadata(before) : "", metadata(after))} />
       )}
       {files.map((p) => {
         const a = before?.skill?.files.find((f) => f.path === p)?.text ?? "",
@@ -257,12 +257,12 @@ export function AssetDifference({
             <summary>
               {p} · {!a ? "新增" : !b ? "移除" : "修改"}
             </summary>
-            <ProjectGitDiff text={diff(a, b)} />
+            <GitDiffView text={diff(a, b)} />
           </details>
         )
       })}
       {after.mcp && (
-        <ProjectGitDiff text={diff(before?.mcp ? mcpLines(before.mcp) : "", mcpLines(after.mcp))} />
+        <GitDiffView text={diff(before?.mcp ? mcpLines(before.mcp) : "", mcpLines(after.mcp))} />
       )}
     </div>
   )

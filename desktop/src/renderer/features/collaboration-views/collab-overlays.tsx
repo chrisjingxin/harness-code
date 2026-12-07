@@ -8,7 +8,7 @@ import { orderedSearchGroups } from "../search/search-model.js"
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import type { KnowledgeSummary, TaskSummary } from "@workbench/collaboration-client/types"
-import type { NavigationMember, NavigationSessionEntry } from "../../../ui/index.js"
+import type { NavigationMember, NavigationSessionEntry } from "../project-navigation/project-navigation.js"
 import { resolveFallbackDemoAvatar, resolveUserPhoto } from "../../demo-avatars.js"
 import { IconBook, IconChevronDown, IconCompass, IconListCheck, IconLockFilled, IconMessageCircle, IconSearch, IconX } from "@tabler/icons-react"
 import {

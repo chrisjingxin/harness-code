@@ -4,7 +4,7 @@
  * 零 React / DOM 依赖，供 UI 组件与单元测试共享同一过滤与排序契约。
  */
 import type { KnowledgeSummary, TaskStatus, TaskSummary } from "@workbench/collaboration-client/types"
-import type { NavigationMember, NavigationSessionEntry } from "../../../ui/index.js"
+import type { NavigationMember, NavigationSessionEntry } from "../project-navigation/project-navigation.js"
 
 export const PALETTE_TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   todo: "待接收",

@@ -448,6 +448,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .tcard:hover { transform: none; }
   .t-drawer,
   .t-drawer-backdrop {
     animation: none;

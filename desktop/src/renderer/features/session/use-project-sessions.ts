@@ -24,25 +24,20 @@ import {
   type LocalConversationsHost,
   type LocalDirectoryHost,
   type LocalExecutionScope,
-  type PersonalDraftImage,
+  type DraftImage,
   type ProjectConversationHost,
   type ProjectDraftPersonal,
 } from "../../../shared/index.js"
-import { mergeAttachmentPaths } from "../../../ui/index.js"
-import type { ConversationDraftImage, ConversationPersonalState, ConversationScope, RenderingActions } from "../../../ui/index.js"
+import { mergeAttachmentPaths } from "@workbench/workbench-ui/conversation"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { ConversationDraftImage, ConversationViewState } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
 import type { PersonalPersistence } from "../../personal-persistence.js"
 import type { NavigationSessionSource, ProjectNavigationScope } from "../project-navigation/contracts.js"
-import type {
-  LocalSessionExecutionPort,
-  NewSessionDraft,
-  ProjectConversationSummary,
-  SessionExecutionScope,
-  SessionIntegrationApi,
-  SessionSyncState,
-  SessionSearchReveal,
-} from "./contracts.js"
-import { SessionRightDock } from "./session-center.js"
-import type { SessionCentralFilesState } from "./session-center.js"
+import type { LocalSessionExecutionPort, ProjectConversationSummary, SessionExecutionScope, SessionIntegrationApi, SessionSyncState, SessionSearchReveal } from "./contracts.js"
+import type { NewSessionDraft } from "@workbench/workbench-ui/session"
+import { SessionDirectoryGuideDock } from "@workbench/workbench-ui/session"
+import type { SessionCentralFilesState } from "@workbench/workbench-ui/session"
 import {
   applyConversationTitleOverrides,
   boundCachedMessages,
@@ -51,14 +46,12 @@ import {
   mergeIncrementalHistory,
   toNavigationSessionEntries,
 } from "./session-model.js"
-import {
-  EMPTY_PERSONAL_STATE,
-  applyConversationPersonalChange,
-} from "./session-provider.js"
+import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
 import type { SessionPageController } from "./session-provider.js"
 import { useLocalDirectory } from "./use-local-directory.js"
-import { NEW_SESSION_DRAFT_ID } from "./contracts.js"
-import { newSessionConversationDraft, restoreNewSessionDraft } from "./new-session-draft.js"
+import { NEW_SESSION_DRAFT_ID } from "@workbench/workbench-ui/session"
+import { restoreNewSessionDraft } from "./new-session-draft.js"
+import { newSessionConversationDraft } from "@workbench/workbench-ui/session"
 import { mergeReferenceDraft } from "./reference-draft.js"
 import { useLocalExecution } from "./use-local-execution.js"
 
@@ -81,18 +74,18 @@ type DraftEntry = {
 type ConversationRecordState = {
   readonly loaded: boolean
   readonly loadError: string | null
-  readonly personal: ConversationPersonalState
+  readonly personal: ConversationViewState
   readonly directoryPath: string | null
   readonly providerId: string | null
   readonly customTitle?: string
-  readonly sentImages?: Readonly<Record<string, readonly PersonalDraftImage[]>>
+  readonly sentImages?: Readonly<Record<string, readonly DraftImage[]>>
   readonly syncState: SessionSyncState
 }
 
 const DEFAULT_RECORD: ConversationRecordState = {
   loaded: false,
   loadError: null,
-  personal: EMPTY_PERSONAL_STATE,
+  personal: EMPTY_CONVERSATION_VIEW_STATE,
   directoryPath: null,
   providerId: null,
   syncState: emptySyncState(),
@@ -125,7 +118,7 @@ function syncStateFromPersonal(saved: ConversationPersonal | null): SessionSyncS
   }
 }
 
-function toPersistedDraftImages(images: readonly ConversationDraftImage[] | undefined): readonly PersonalDraftImage[] {
+function toPersistedDraftImages(images: readonly ConversationDraftImage[] | undefined): readonly DraftImage[] {
   if (!images?.length) return []
   return images
     .filter(item => item.status !== "preparing")
@@ -140,8 +133,8 @@ function toPersistedDraftImages(images: readonly ConversationDraftImage[] | unde
 }
 
 function boundSentImages(
-  sentImages: Readonly<Record<string, readonly PersonalDraftImage[]>> | undefined,
-): Readonly<Record<string, readonly PersonalDraftImage[]>> | undefined {
+  sentImages: Readonly<Record<string, readonly DraftImage[]>> | undefined,
+): Readonly<Record<string, readonly DraftImage[]>> | undefined {
   if (!sentImages) return undefined
   const entries = Object.entries(sentImages).filter(([, list]) => list.length > 0)
   if (entries.length === 0) return undefined
@@ -149,8 +142,8 @@ function boundSentImages(
   return Object.fromEntries(entries.slice(-MAX_SENT_IMAGE_RECORDS))
 }
 
-function personalFromSaved(saved: ConversationPersonal | null): ConversationPersonalState {
-  if (!saved) return EMPTY_PERSONAL_STATE
+function personalFromSaved(saved: ConversationPersonal | null): ConversationViewState {
+  if (!saved) return EMPTY_CONVERSATION_VIEW_STATE
   return {
     scroll: saved.scroll,
     expandedTools: [...saved.expandedTools],
@@ -165,11 +158,11 @@ function personalFromSaved(saved: ConversationPersonal | null): ConversationPers
 }
 
 function toPersistablePersonal(
-  personal: ConversationPersonalState,
+  personal: ConversationViewState,
   directoryPath: string | null,
   syncState: SessionSyncState,
   providerId: string | null,
-  sentImages?: Readonly<Record<string, readonly PersonalDraftImage[]>>,
+  sentImages?: Readonly<Record<string, readonly DraftImage[]>>,
 ): ConversationPersonal {
   const { interactions: _ignored, ...rest } = personal
   const persistedImages = toPersistedDraftImages(rest.draft.images)
@@ -922,7 +915,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
       if (picked.length === 0 || !stillActive(targetKey)) return
       updateRecord(targetScope, targetKey, conversationId, prev => ({
         ...prev,
-        personal: applyConversationPersonalChange(prev.personal, {
+        personal: applyConversationViewChange(prev.personal, {
           kind: "draft-attachments",
           attachmentIds: mergeAttachmentPaths(prev.personal.draft.attachmentIds, picked),
         }),
@@ -938,12 +931,12 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     appendLocalAttachments(conversationId, () => host.chooseContextDirectories())
   }, [appendLocalAttachments, host])
 
-  const onPersonalChange = useCallback((targetConvScope: ConversationScope, change: Parameters<typeof applyConversationPersonalChange>[1]) => {
+  const onViewChange = useCallback((targetConvScope: ConversationScope, change: Parameters<typeof applyConversationViewChange>[1]) => {
     if (!scope || !currentScopeKey) return
-    if (targetConvScope.workspaceId !== scope.workspaceId || targetConvScope.accountId !== scope.accountId) return
+    if (targetConvScope.contextId !== scope.workspaceId || targetConvScope.ownerId !== scope.accountId) return
     updateRecord(scope, currentScopeKey, targetConvScope.conversationId, prev => ({
       ...prev,
-      personal: applyConversationPersonalChange(prev.personal, change),
+      personal: applyConversationViewChange(prev.personal, change),
     }), true)
   }, [scope, currentScopeKey, updateRecord])
 
@@ -971,7 +964,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
   }, [activeConversations, localDetailsById, userId, scope])
 
   const currentPersonalStates = useMemo(() => {
-    const map: Record<string, ConversationPersonalState> = {}
+    const map: Record<string, ConversationViewState> = {}
     if (!currentScopeKey) return map
     for (const conv of activeConversations) {
       const rec = recordsByKey[makeRecordKey(currentScopeKey, conv.conversationId)]
@@ -1001,7 +994,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
   }, [currentScopeKey, activeConversations, recordsByKey])
 
   const currentSentImages = useMemo(() => {
-    const map: Record<string, Readonly<Record<string, readonly PersonalDraftImage[]>>> = {}
+    const map: Record<string, Readonly<Record<string, readonly DraftImage[]>>> = {}
     if (!currentScopeKey) return map
     for (const conv of activeConversations) {
       const rec = recordsByKey[makeRecordKey(currentScopeKey, conv.conversationId)]
@@ -1089,7 +1082,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     }
     updateRecord(navScope, makeScopeKey(navScope), id, previous => ({
       ...previous,
-      personal: applyConversationPersonalChange(previous.personal, { kind: "clear-draft", expectedRevision: revision }),
+      personal: applyConversationViewChange(previous.personal, { kind: "clear-draft", expectedRevision: revision }),
     }), true)
   }, [updateRecord])
   const handleProviderChange = useCallback((execScope: LocalExecutionScope, providerId: string) => {
@@ -1110,7 +1103,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
   const handleTurnUploaded = useCallback((
     execScope: LocalExecutionScope,
     userSequence: number,
-    images: readonly PersonalDraftImage[],
+    images: readonly DraftImage[],
   ) => {
     if (!mountedRef.current || !images.length || userSequence < 1 || !scope || !currentScopeKey) return
     if (
@@ -1329,44 +1322,28 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     },
     onSyncConversation: conversationId => { void syncConversation(conversationId) },
     onRefreshBrief: conversationId => { void refreshBrief(conversationId) },
-    onPersonalChange,
-    onRequestFileCandidates: async (targetConvScope, targetProject, request) =>
-      localDir.requestFileCandidates(
-        {
-          namespace: targetConvScope.namespace,
-          accountId: targetConvScope.accountId,
-          workspaceId: targetConvScope.workspaceId,
-          projectId: targetProject.projectId,
-        },
-        targetConvScope.conversationId,
-        request,
-      ),
-    onOpenFile: (targetConvScope, targetProject, relativePath, destination, lineRange) => {
-      const mode = destination === "preview" ? "preview" : "central"
-      localDir.openFileTab(
-        {
-          namespace: targetConvScope.namespace,
-          accountId: targetConvScope.accountId,
-          workspaceId: targetConvScope.workspaceId,
-          projectId: targetProject.projectId,
-        },
-        targetConvScope.conversationId,
-        relativePath,
-        mode,
-        "code",
-        lineRange,
-      )
-      if (mode === "preview") onOpenRightPanel?.()
+    onViewChange,
+    onRequestFileCandidates: async (targetConvScope, target, request) => {
+      if (!scope || target.targetId !== scope.projectId || targetConvScope.ownerId !== scope.accountId
+        || targetConvScope.contextId !== scope.workspaceId || targetConvScope.namespace !== scope.namespace) {
+        return { status: "unavailable", items: [], truncated: false, message: "会话范围已变化。" }
+      }
+      return localDir.requestFileCandidates(scope, targetConvScope.conversationId, request)
+    },
+    onOpenFile: (targetConvScope, target, relativePath, destination, lineRange) => {
+      if (!scope || target.targetId !== scope.projectId || targetConvScope.ownerId !== scope.accountId
+        || targetConvScope.contextId !== scope.workspaceId || targetConvScope.namespace !== scope.namespace) return
+      localDir.openFileTab(scope, targetConvScope.conversationId, relativePath, destination, "code", lineRange)
+      if (destination === "preview") onOpenRightPanel?.()
     },
     getCentralFiles: ({ scope: pageScope, conversation }): SessionCentralFilesState => {
       const central = localDir.getCentralState(pageScope, conversation.conversationId)
       return {
         uiScope: {
           namespace: pageScope.namespace,
-          accountId: pageScope.accountId,
-          workspaceId: pageScope.workspaceId,
-          deviceId: conversation.ownerUserId,
-          projectId: pageScope.projectId,
+          ownerId: pageScope.accountId,
+          contextId: pageScope.workspaceId,
+          directoryId: conversation.conversationId,
         },
         tabs: central.centralTabs,
         activeCentral: central.activeCentral,
@@ -1398,7 +1375,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
         directoryPath: dirPath,
         slot,
       })
-      return createElement(SessionRightDock, {
+      return createElement(SessionDirectoryGuideDock, {
         directoryPath: dirPath,
         bindingError: runtime.directory.error,
         dockProps,
@@ -1436,7 +1413,7 @@ export function useProjectSessions(options: UseProjectSessionsOptions) {
     onChooseLocalDirectories,
     syncConversation,
     refreshBrief,
-    onPersonalChange,
+    onViewChange,
     localDir,
     scope,
     recentDirectories,

@@ -89,7 +89,7 @@
 | 桌面装配 → HC-207 视图 | 维持 `ProjectScope`、目录/预览状态、`version`、`snapshot`、Diff 与每项操作开关；消费 `readDiff(scope,snapshot,path)`、`commit(scope,{snapshot,paths,message,alsoPush})`、`push(scope,{snapshot,commitSha})`。确认待确认结果的查询触发及显示映射。 | **HC-207** 主责受控视图与现有交互，和 HC-199 审查状态及错误映射。 |
 | 会话/项目装配与候选 | 将当前会话、真实项目与宿主动作绑定；从 `onRequestFileCandidates` 只向项目服务传目录和查询，草稿修订、请求顺序等保留在桌面。按身份、scope、路径和请求顺序丢弃迟到读取。确认本次提交后只清理仍对应发起时的勾选/说明，视图卸载后仍能查询写请求。 | **HC-202** 主责装配受限宿主动作和视图模型，与 HC-206/207 对齐候选、个人状态和文件页签。 |
 
-本机接口与实现顺序见 [Plan](../plan/HC-199-文件与Git服务迁移.md) 和 [Todo](../todo/HC-199-文件与Git服务迁移.md)。线上接线按第 2 节接入仓库读权限和操作者推送身份，确认成员提交授权、编码预算、写入许可和撤回截止点、原请求结果核对，以及状态的视图映射。真实在线路由需要 HC-196 的项目入口，桌面装配需要 HC-202 绑定已交付入口。当前已有设备连接和受控 UI 证据，各自按已有范围使用。[HC-196 Runner 装配](../../../apps/runner/src/runtime.ts) · [HC-207 公开类型](../../../packages/workbench-ui/src/project/types.ts) · [HC-202 Task](../task/HC-202-桌面工作台视图迁移.md)
+本机接口与实现顺序见 [Plan](../plan/HC-199-文件与Git服务迁移.md) 和 [Todo](../todo/HC-199-文件与Git服务迁移.md)。线上接线按第 2 节接入仓库读权限和操作者推送身份，确认成员提交授权、编码预算、写入许可和撤回截止点、原请求结果核对，以及状态的视图映射。真实在线路由需要 HC-196 的项目入口，桌面装配需要 HC-202 绑定已交付入口。当前已有设备连接和受控 UI 证据，各自按已有范围使用。[HC-196 Runner 装配](../../../apps/runner/src/runtime.ts) · [HC-207 公开类型](../../../packages/workbench-ui/src/directory/types.ts) · [HC-202 Task](../task/HC-202-桌面工作台视图迁移.md)
 
 ## 7. 实施验证边界
 

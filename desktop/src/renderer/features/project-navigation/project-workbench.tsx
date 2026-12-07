@@ -1,3 +1,4 @@
+import type { DesktopNavId } from "./contracts.js"
 /**
  * Project 外壳与页面装配：
  * 1. useProjectShell：恢复团队个人记录 → 读取项目列表确定当前项目与导航范围（scope）→ 读取项目详情与本项目导航记录。
@@ -18,20 +19,11 @@ import type {
   ProjectPage,
   WorkspacePersonal,
 } from "../../../shared/index.js"
-import { ProjectNavigation, WorkbenchLayout, buildMemberGroups } from "../../../ui/index.js"
-import type {
-  CollaborationContextView,
-  NavigationInboxView,
-  NavigationPageKind,
-  NavigationPersonalEntry,
-  NavigationSpaceKind,
-  NavigationWorkspaceItem,
-  PersonalNavigationDirectoryGroup,
-  ProjectNavigationActions,
-  ProjectNavigationView,
-  WorkbenchNavId,
-  WorkbenchRightSlot,
-} from "../../../ui/index.js"
+import { ProjectNavigation, buildMemberGroups } from "./project-navigation.js"
+import { WorkbenchLayout } from "@workbench/workbench-ui/layout"
+import type { WorkbenchHeaderContext, WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
+import type { NavigationInboxView, NavigationPageKind, DesktopSessionSidebarEntry, NavigationSpaceKind, NavigationWorkspaceItem, ProjectNavigationActions, ProjectNavigationView } from "./project-navigation.js"
+import type { SessionDirectoryGroup } from "@workbench/workbench-ui/sidebar"
 import type { PersonalPersistence } from "../../personal-persistence.js"
 import {
   CollabMembersPopover,
@@ -298,9 +290,9 @@ export type DualTrackNavigationProps = {
   readonly hasTeamUpdates?: boolean
   readonly offline?: boolean
   readonly canPublishPersonal?: boolean
-  readonly personalGroups?: readonly PersonalNavigationDirectoryGroup[]
-  readonly pinnedPersonal?: readonly NavigationPersonalEntry[]
-  readonly archivedPersonal?: readonly NavigationPersonalEntry[]
+  readonly personalGroups?: readonly SessionDirectoryGroup<DesktopSessionSidebarEntry>[]
+  readonly pinnedPersonal?: readonly DesktopSessionSidebarEntry[]
+  readonly archivedPersonal?: readonly DesktopSessionSidebarEntry[]
   readonly personalIncludeArchived?: boolean
   readonly personalSearch?: string
   readonly selectedPersonalConversationId?: string | null
@@ -368,7 +360,7 @@ export type ProjectWorkbenchProps = {
   onReturnToInbox?(): void
   onSelectKnowledge?(knowledgeId: string): void
   /** 单壳层集成控制：切页同步到外层 56px Rail、共享命令面板与左栏收展开关。 */
-  onSelectNav?(nav: WorkbenchNavId, targetSpace?: NavigationSpaceKind, options?: { readonly preserveTeamPage?: boolean }): void
+  onSelectNav?(nav: DesktopNavId, targetSpace?: NavigationSpaceKind, options?: { readonly preserveTeamPage?: boolean }): void
   onOpenCommandPalette?(): void
   onToggleLeftSidebar?(): void
   disableGlobalShortcuts?: boolean
@@ -674,7 +666,7 @@ export function useProjectWorkbenchSlots(props: ProjectWorkbenchProps) {
       && !(selectedEntry.ownerUserId === user.id && selectedEntry.badge?.text === "本机"),
   )
 
-  const headerContext: CollaborationContextView = inboxActive
+  const headerContext: WorkbenchHeaderContext = inboxActive
     ? { title: "收件箱", subtitle: `${props.workspaceName} · 跨团队待办与本机提醒` }
     : !current
       ? { title: "协作工作台" }

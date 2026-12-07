@@ -3,7 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const source = new URL("../../desktop/src/ui/theme/colors.css", import.meta.url)
+const source = new URL("../../packages/workbench-ui/src/theme/colors.css", import.meta.url)
 const output = new URL("../../desktop/src/shared/native-theme.ts", import.meta.url)
 
 // 若色表不合法，移除上次生成物，避免后续构建误用已经过期的颜色。

@@ -8,7 +8,8 @@ import {
   assetDirectoryKey,
   type AssetDirectoryQuery,
 } from "../src/renderer/features/team-assets/asset-directory.ts"
-import { sessionSetupDiagnostic } from "../src/renderer/features/session/local-execution-view.ts"
+import { collectSessionDiagnostics } from "@workbench/workbench-ui/acp"
+import { teamAssetDiagnostics } from "../src/renderer/features/session/cloud-sync-merge.js"
 
 const ok = <T>(value: T): A.CollaborationResult<T> => ({ ok: true, value })
 const deferred = <T>() => {
@@ -228,8 +229,8 @@ test("会话正常资产交付不额外报警，真实不可用与原配置诊�
       message: "配置已交给Agent，连接待确认。",
     },
   ]
-  assert.equal(sessionSetupDiagnostic({ teamAssets: normal }), "")
-  assert.equal(sessionSetupDiagnostic(null), "")
+  assert.equal(collectSessionDiagnostics(null, teamAssetDiagnostics({ teamAssets: normal })), "")
+  assert.equal(collectSessionDiagnostics(null, teamAssetDiagnostics(null)), "")
   for (const message of [
     "缺少本机凭据。",
     "会话配置更新未成功，本轮尚未发送。",
@@ -241,7 +242,7 @@ test("会话正常资产交付不额外报警，真实不可用与原配置诊�
       teamAssets: [...normal, { ...common, stage: "unavailable" as const, message }],
     }
     const before = structuredClone(state)
-    assert.equal(sessionSetupDiagnostic(state), `保留宿主诊断 团队工具：${message}`)
+    assert.equal(collectSessionDiagnostics(state, teamAssetDiagnostics(state)), `保留宿主诊断 团队工具：${message}`)
     assert.deepEqual(state, before)
   }
 })

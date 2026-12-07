@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import type { ConversationSyncRequest } from "@workbench/collaboration-client/types"
 import type { CollaborationState as CollaborationStateType, ConversationUploads as ConversationUploadsType } from "@workbench/collaboration-client"
-import type { LocalExecutionNotice, PersonalDraftImage } from "../src/shared/index.ts"
+import type { LocalExecutionNotice, DraftImage } from "../src/shared/index.ts"
 import type { LocalExecutionCoordinator, LocalExecutionRuntime, createLocalExecutionCoordinator as createCoordinatorFn } from "../src/main/local-execution-coordinator.ts"
 import type { bindLocalExecutionIpc as bindLocalExecutionIpcFn } from "../src/main/local-execution-ipc.ts"
 import type { bindLocalConversationsIpc as bindLocalConversationsIpcFn } from "../src/main/local-conversations-ipc.ts"
@@ -1555,7 +1555,7 @@ test("HC-238 IPC 通道校验 stage-image / read-image / remove-staged-image 与
         bytes: PNG_TEST_BYTES,
         width: 120,
         height: 90,
-      }) as { ok: true; value: PersonalDraftImage } | { ok: false }
+      }) as { ok: true; value: DraftImage } | { ok: false }
       assert.equal(staged.ok, true)
       if (!staged.ok) return
 
@@ -1688,7 +1688,7 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
     const soloConvId = createdSolo.value.conversationId
     const soloScope = { accountId: USER_A, workspaceId: null, projectId: null, conversationId: soloConvId }
 
-    const promptHistories: unknown[] = []
+    const promptCalls: { blocks: unknown; history: unknown }[] = []
     const assembledCalls: string[] = []
     const settledCalls: string[] = []
     const listeners = new Set<AcpListener>()
@@ -1698,8 +1698,8 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
         bind: async () => ({
           getAvailability: () => ({ available: true }),
           send: () => ({ status: "accepted" as const, turnId: `t-${++counter}` }),
-          sendPrompt: (_blocks: unknown, history: unknown) => {
-            promptHistories.push(history)
+          sendPrompt: (blocks: unknown, history: unknown) => {
+            promptCalls.push({ blocks, history })
             return { status: "accepted" as const, turnId: `t-${++counter}` }
           },
           cancel: () => true,
@@ -1782,9 +1782,11 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
     const req2 = "55555555-5555-4555-8555-555555555555"
     const send2 = await coordinator2.send(soloScope, prep2.value.bindingId, req2, "继续第二问", [])
     assert.equal(send2.ok && send2.value.status === "accepted", true)
-    assert.equal(promptHistories.length, 1)
-    assert.match(JSON.stringify(promptHistories[0]), /断网第一问/)
-    assert.match(JSON.stringify(promptHistories[0]), /离线第一答/)
+    assert.equal(promptCalls.length, 2)
+    assert.deepEqual(promptCalls[0]!.history, [])
+    assert.match(JSON.stringify(promptCalls[0]!.blocks), /断网第一问/)
+    assert.match(JSON.stringify(promptCalls[1]!.history), /断网第一问/)
+    assert.match(JSON.stringify(promptCalls[1]!.history), /离线第一答/)
     if (send2.ok && send2.value.status === "accepted") {
       for (const listener of listeners) {
         listener({ turnId: send2.value.turnId, sequence: 1, type: "text-delta", text: "已续传", messageId: "m2" })
@@ -1820,7 +1822,8 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
     )
     assert.equal(sendTeam.ok && sendTeam.value.status === "accepted", true)
     assert.equal(assembledCalls.length, 1)
-    assert.match(JSON.stringify(promptHistories[1]), /TEAM_CTX_BLOCK/)
+    assert.match(JSON.stringify(promptCalls[2]!.blocks), /TEAM_CTX_BLOCK/)
+    assert.doesNotMatch(JSON.stringify(promptCalls[2]!.history), /TEAM_CTX_BLOCK/)
     if (sendTeam.ok && sendTeam.value.status === "accepted") {
       for (const listener of listeners) {
         listener({ turnId: sendTeam.value.turnId, sequence: 1, type: "text-delta", text: "收到规范", messageId: "m3" })
@@ -1892,10 +1895,11 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
 
     // 不重新 prepare，直接沿用原 bindingId 与新绑定作用域发出第 3 轮
     const soloPublishedScope = { accountId: USER_A, workspaceId: WORKSPACE_ID, projectId: PROJECT_ID, conversationId: soloConvId }
+    const thirdRequestId = "99999999-9999-4999-8999-999999999993"
     const send3 = await coordinator2.send(
       soloPublishedScope,
       prep2.value.bindingId,
-      "99999999-9999-4999-8999-999999999993",
+      thirdRequestId,
       "发布后不断链第三问",
       [],
     )
@@ -1905,7 +1909,7 @@ test("HC-239 支持无团队与断网个人会话本地多轮执行、LocalConve
         listener({ turnId: send3.value.turnId, sequence: 1, type: "text-delta", text: "第三轮新团队答复", messageId: "m6" })
         listener({ turnId: send3.value.turnId, sequence: 2, type: "completed", shareable: true })
       }
-      await waitFor(() => settledCalls.some(entry => entry === `${send3.value.turnId}:completed:${WORKSPACE_ID}:${PROJECT_ID}`))
+      await waitFor(() => settledCalls.some(entry => entry === `${thirdRequestId}:completed:${WORKSPACE_ID}:${PROJECT_ID}`))
     }
     await waitFor(() => uploadedBatches.length >= 3)
     assert.match(uploadedBatches[2]!.messages[0]!.payload, /发布后不断链第三问/)

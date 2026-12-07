@@ -9,6 +9,7 @@
 import type { BrowserWindow } from "electron"
 import { app } from "electron"
 import { join } from "node:path"
+import { safeSendToWindow } from "./main-safety.js"
 import {
   UserUpdatesService,
   isNotificationCursor,
@@ -179,7 +180,7 @@ export function bindInboxIpc(
           && !current.offline
           && !window.isDestroyed()
           && !contents.isDestroyed()
-          && contents.mainFrame.url === trustedUrl
+          && contents.mainFrame?.url === trustedUrl
       },
       publish: notice => {
         if (
@@ -188,9 +189,7 @@ export function bindInboxIpc(
         ) {
           void identity.refreshIdentity()
         }
-        try {
-          contents.send(inboxChannels.notice, notice)
-        } catch {
+        if (!safeSendToWindow(window, inboxChannels.notice, notice)) {
           updates.stop(subscriptionId)
         }
       },

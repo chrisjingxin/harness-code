@@ -9,11 +9,12 @@
     "packages/collaboration-client",
     "packages/acp-runtime",
     "packages/harness-acp",
+    "packages/workbench-ui",
     "desktop"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "dev": "npm run build --workspace @workbench/collaboration-client --workspace @workbench/acp-runtime --workspace @workbench/harness-acp && npm run dev --workspace @workbench/desktop",
+    "dev": "node scripts/workbench/dev-desktop.mjs",
     "dev:remote": "node scripts/workbench/remote-desktop.mjs",
     "typecheck": "npm run typecheck --workspaces",
     "check:boundaries": "node scripts/workbench/check-boundaries.mjs",

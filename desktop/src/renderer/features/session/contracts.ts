@@ -14,19 +14,11 @@ import type {
   ConversationSummary,
   HistoryMessage,
 } from "@workbench/collaboration-client/types"
-import type { AcpAgentList, LocalAcpElicitationAnswer } from "@workbench/acp-runtime/types"
-import type {
-  CodeCheckpointAction,
-  CodeCheckpointReply,
-  LocalExecutionAvailability,
-  PersonalDraftImage,
-  PromptQueueAction,
-  PromptQueueView,
-  ReadLocalImageResult,
-  StageLocalImageInput,
-} from "../../../shared/index.js"
-import type { ConversationActions, ConversationMentionOrigin, ConversationReferenceView, ConversationTimelineEntry } from "../../../ui/index.js"
-import type { LocalExecutionView } from "./local-execution-view.js"
+import type { ConversationActions, ConversationMentionOrigin, ConversationReferenceView, ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
+import type { LocalExecutionAvailability } from "../../../shared/index.js"
+import type { AgentSessionPort, AgentSessionSendInput } from "@workbench/workbench-ui/session"
+import type { ConversationSendResult } from "@workbench/workbench-ui/conversation"
+import type { CloudSyncView } from "./cloud-sync-merge.js"
 import type { ProjectNavigationScope } from "../project-navigation/contracts.js"
 
 /** 直接复用公共契约 DTO，消除与 organization.ts 重复的手写定义。 */
@@ -76,59 +68,18 @@ export type SessionSyncState = {
   readonly cacheTruncated?: boolean
 }
 
-/** 新会话准备页在当前项目下保留的个人草稿与待选目录。 */
-export type NewSessionDraft = {
-  readonly directoryPath: string | null
-  readonly draftText: string
-  readonly referenceIds: readonly string[]
-  readonly revision: number
-  readonly selectionStart: number
-  readonly selectionEnd: number
-}
-
-/** 输入区用于标记尚未登记的项目草稿，仅用于本机 UI。 */
-export const NEW_SESSION_DRAFT_ID = "new-session-draft"
 export type NewSessionReferenceChange =
   | { readonly kind: "add"; readonly referenceIds: readonly string[]; readonly mention?: ConversationMentionOrigin }
   | { readonly kind: "replace"; readonly referenceId: string; readonly replacementId: string }
   | { readonly kind: "remove"; readonly referenceId: string }
 
-/** 页面只消费执行视图与用户动作。正式装配负责按原范围提交已受理的草稿修订。 */
-export interface LocalSessionExecutionPort {
+/** 桌面端口在通用动作上补充主进程必需的安全范围和协作显示信息。 */
+export interface LocalSessionExecutionPort extends Omit<AgentSessionPort, "getAvailability" | "send" | "cancel"> {
   getAvailability(conversationId: string): LocalExecutionAvailability
-  codeCheckpoint?(conversationId: string, action: CodeCheckpointAction): Promise<CodeCheckpointReply>
-  confirmDirectory?(conversationId: string): Promise<void>
-  readonly textOnly?: boolean
-  readonly commitsAcceptedDraft?: boolean
-  getView?(conversationId: string): LocalExecutionView | undefined
-  getPromptQueue?(conversationId: string): PromptQueueView | undefined
-  promptQueue?(conversationId: string, action: Exclude<PromptQueueAction, { kind: "add" | "resume" }> | { kind: "resume" }): Promise<void>
-  steerQueued?(conversationId: string, requestId: string): Promise<void>
-  getProviders?(): AcpAgentList | undefined
-  refreshProviders?(): Promise<AcpAgentList | undefined>
-  clearEntries?(conversationId: string): void
-  getSelectedProviderId?(conversationId: string): string | undefined
-  selectProvider?(conversationId: string, providerId: string): Promise<void>
-  setMode?(conversationId: string, modeId: string): Promise<void>
-  setConfigOption?(conversationId: string, configId: string, value: string | boolean): Promise<void>
-  answerElicitation?(conversationId: string, requestId: string, answer: LocalAcpElicitationAnswer): Promise<void>
-  send?(input: {
-    readonly scope: SessionExecutionScope
-    readonly conversationId: string
-    readonly directoryPath: string | null
-    readonly draftRevision: number
-    readonly text: string
-    readonly referenceIds: readonly string[]
-    readonly attachmentIds: readonly string[]
-    readonly images?: readonly PersonalDraftImage[]
-    readonly queue?: boolean
-    readonly steer?: boolean
-  }): Promise<{ readonly status: "accepted" } | { readonly status: "rejected" | "unknown"; readonly message: string }>
-  stageImage?(input: StageLocalImageInput): Promise<PersonalDraftImage>
-  readImage?(imageId: string): Promise<ReadLocalImageResult | null>
-  removeStagedImage?(imageId: string): Promise<void>
+  getCloudSync?(conversationId: string): CloudSyncView | undefined
+  getExtraDiagnostics?(conversationId: string): readonly string[] | undefined
+  send?(input: AgentSessionSendInput & { readonly scope: SessionExecutionScope }): Promise<ConversationSendResult>
   cancel?(scope: SessionExecutionScope, conversationId: string): Promise<void>
-  answerPermission?(conversationId: string, id: string, optionId: string): Promise<void>
 }
 
 /** 草稿变更绑定发起会话和本机设备，目标另由用户选择。 */
@@ -161,7 +112,7 @@ export type SessionReferenceDraftResult =
 export type SearchRevealResult = { readonly status: "located" | "needs_sync" | "unavailable"; readonly message?: string }
 export interface SessionSearchReveal {
   readonly locator: Extract<import("@workbench/collaboration-client/types").CloudSearchLocator, { kind: "shared_message" }>
-  readonly target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
+  readonly target: import("@workbench/workbench-ui/conversation").ConversationRevealTarget | null
   readonly needsSync: boolean
   readonly message: string
   readonly readingWindow?: readonly HistoryMessage[]
@@ -194,8 +145,9 @@ export type SessionExternalHooks = {
   onCreateTaskFromConversation?(conversation: ProjectConversationSummary): void
   onQuoteConversation?(conversation: ProjectConversationSummary): void
   onQuoteSearchMessage?(conversation: ProjectConversationSummary, sequence: number | null): void
-  readonly onRequestCollaborationCandidates?: ConversationActions["onRequestCollaborationCandidates"]
-  readonly onSelectCollaborationCandidate?: ConversationActions["onSelectCollaborationCandidate"]
+  readonly mentionGroups?: readonly import("@workbench/workbench-ui/conversation").ConversationMentionGroup[]
+  readonly onRequestMentionCandidates?: ConversationActions["onRequestMentionCandidates"]
+  readonly onSelectMentionCandidate?: ConversationActions["onSelectMentionCandidate"]
   readonly onReferenceAction?: ConversationActions["onReferenceAction"]
   readonly renderHistoryReferences?: (entries: readonly ConversationTimelineEntry[]) => readonly ConversationTimelineEntry[]
   readonly references?: readonly ConversationReferenceView[]

@@ -1,3 +1,4 @@
+import type { DirectoryGitSummary } from "@workbench/workbench-ui/session"
 /**
  * 本人本机会话目录工作台状态管理（HC-218 停点 3）：
  *
@@ -14,21 +15,10 @@ import type {
   ProjectPersonalRecord,
   ProjectReadEntry,
 } from "../../../shared/index.js"
-import type {
-  ConversationFileCandidateResult,
-  ConversationFileCandidateRequest,
-  ProjectActions,
-  ProjectAvailability,
-  ProjectChangesView,
-  ProjectDockProps,
-  ProjectFileView,
-  ProjectGates,
-  ProjectPersonalView,
-  ProjectScope,
-  ProjectTreeRow,
-  ProjectTreeView,
-  WorkbenchRightSlot,
-} from "../../../ui/index.js"
+import type { ConversationFileCandidateResult, ConversationFileCandidateRequest } from "@workbench/workbench-ui/conversation"
+import type { DirectoryActions, DirectoryAvailability, DirectoryChangesView, DirectoryDockProps, DirectoryFileView, DirectoryActionGates, DirectoryViewState, DirectoryTreeRow, DirectoryTreeView } from "@workbench/workbench-ui/directory"
+import type { DirectoryScope } from "@workbench/workbench-ui/contracts"
+import type { WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
 import type { PersonalPersistence } from "../../personal-persistence.js"
 import type { SessionExecutionScope } from "./contracts.js"
 
@@ -60,16 +50,6 @@ type SessionTargetLocation = {
   readonly seq: number
 }
 
-export type LocalDirectoryGitSummary = {
-  readonly isGitRepository: boolean
-  readonly loading: boolean
-  readonly branch: string | null
-  readonly head?: string
-  readonly upstream?: { readonly remote: string; readonly branch: string; readonly ahead: number; readonly behind: number }
-  readonly changedCount: number
-  readonly error?: string
-}
-
 type SessionWorkspaceRuntime = {
   readonly loaded: boolean
   readonly directory: DirectoryState
@@ -78,11 +58,11 @@ type SessionWorkspaceRuntime = {
   readonly targetLocation: SessionTargetLocation | null
   readonly positions: Readonly<Record<string, { area: ScrollArea; path: string; top: number; left: number }>>
   readonly tree: TreeState
-  readonly files: Readonly<Record<string, ProjectFileView>>
-  readonly changes: ProjectChangesView
+  readonly files: Readonly<Record<string, DirectoryFileView>>
+  readonly changes: DirectoryChangesView
 }
 
-const DEFAULT_PERSONAL_VIEW: ProjectPersonalView = {
+const DEFAULT_PERSONAL_VIEW: DirectoryViewState = {
   dockOpen: true,
   dockWidthPx: 340,
   panel: "files",
@@ -166,10 +146,10 @@ function flattenTreeRows(
   entriesByDir: Readonly<Record<string, readonly ProjectReadEntry[]>>,
   expanded: readonly string[],
   loadingDirs: readonly string[],
-): ProjectTreeRow[] {
+): DirectoryTreeRow[] {
   const expandedSet = new Set(expanded)
   const loadingSet = new Set(loadingDirs)
-  const rows: ProjectTreeRow[] = []
+  const rows: DirectoryTreeRow[] = []
 
   const walk = (directory: string, depth: number) => {
     const entries = entriesByDir[directory] ?? []
@@ -851,19 +831,18 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
     readonly projectName: string
     readonly directoryPath: string | null
     readonly slot: WorkbenchRightSlot
-  }): ProjectDockProps | null => {
+  }): DirectoryDockProps | null => {
     if (!input.directoryPath) return null
     const { scope: targetScope, conversationId } = input
     const runtime = getRuntime(targetScope, conversationId)
-    const uiScope: ProjectScope = {
+    const uiScope: DirectoryScope = {
       namespace: targetScope.namespace,
-      accountId: targetScope.accountId,
-      workspaceId: targetScope.workspaceId ?? "__solo__",
-      deviceId: input.deviceId,
-      projectId: targetScope.projectId ?? "__personal__",
+      ownerId: targetScope.accountId,
+      contextId: targetScope.workspaceId ?? undefined,
+      directoryId: conversationId,
     }
 
-    const availability: ProjectAvailability = runtime.directory.status === "error"
+    const availability: DirectoryAvailability = runtime.directory.status === "error"
       ? { state: "unavailable", message: runtime.directory.error || "当前绑定目录不可访问，请重新选择。" }
       : { state: "available" }
 
@@ -872,7 +851,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       runtime.personal.expanded,
       runtime.tree.loadingDirs,
     )
-    const tree: ProjectTreeView = {
+    const tree: DirectoryTreeView = {
       status: runtime.tree.status === "idle" || runtime.tree.status === "loading"
         ? "loading"
         : runtime.tree.status === "error"
@@ -888,7 +867,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       ? ({ enabled: true } as const)
       : ({ enabled: false, reason: runtime.directory.error || "正在准备本机工作目录" } as const)
 
-    const gates: ProjectGates = {
+    const gates: DirectoryActionGates = {
       refreshTree: enabledGate,
       openFile: enabledGate,
       refreshFile: enabledGate,
@@ -903,7 +882,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       push: { enabled: false, reason: GIT_WRITE_DISABLED_REASON },
     }
 
-    const actions: ProjectActions = {
+    const actions: DirectoryActions = {
       setDockOpen: (_s, open) => {
         input.slot.setOpen(open)
         mutateRuntime(targetScope, conversationId, prev => ({
@@ -1001,7 +980,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       push: () => {},
     }
 
-    const personalView: ProjectPersonalView = {
+    const personalView: DirectoryViewState = {
       ...runtime.personal.view,
       dockOpen: input.slot.open,
       dockWidthPx: input.slot.widthPx,
@@ -1009,13 +988,13 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
 
     return {
       scope: uiScope,
-      projectName: input.projectName,
+      directoryName: input.projectName,
       availability,
       tree,
       files: runtime.files,
       changes: runtime.changes,
       gates,
-      personal: personalView,
+      viewState: personalView,
       actions,
       preferCentralFileOpen: true,
       gitDeferred: true,
@@ -1076,7 +1055,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
   const getGitSummary = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
-  ): LocalDirectoryGitSummary | null => {
+  ): DirectoryGitSummary | null => {
     const runtime = getRuntime(targetScope, conversationId)
     if (runtime.directory.status !== "ready" || !runtime.directory.isGitRepository) return null
     const repo = runtime.changes.repository

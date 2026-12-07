@@ -3,17 +3,18 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import type { KeyboardEvent, ReactElement } from "react"
 import { createRoot } from "react-dom/client"
 import type { ThemeMode, WindowState } from "../../shared/index.js"
-import { ProjectDock, ProjectFilePanel, ProjectFileTab } from "../../ui/index.js"
-import type { ProjectActionAvailability, ProjectActions, ProjectFileView, ProjectGates, ProjectScope, ProjectTreeView } from "../../ui/index.js"
-import "../../ui/theme.css"
-import "../../ui/project/project.css"
+import { DirectoryDock, FilePanel, FileTab } from "@workbench/workbench-ui/directory"
+import type { DirectoryActionAvailability, DirectoryActions, DirectoryFileView, DirectoryActionGates, DirectoryTreeView } from "@workbench/workbench-ui/directory"
+import type { DirectoryScope } from "@workbench/workbench-ui/contracts"
+import "@workbench/workbench-ui/theme.css"
+import "@workbench/workbench-ui/styles/directory.css"
 import "./preview.css"
 import { initialPreviewProject, previewFile, previewRows, previewScopeKey, previewScopes } from "./fixtures.js"
 import type { PreviewCondition, PreviewGitOutcome, PreviewProject, PreviewTreeMode } from "./fixtures.js"
 import { restrictPreviewGit, usePreviewGit } from "./use-preview-git.js"
 
-const allowed: ProjectActionAvailability = { enabled: true }
-const unavailable = (reason: string): ProjectActionAvailability => ({ enabled: false, reason })
+const allowed: DirectoryActionAvailability = { enabled: true }
+const unavailable = (reason: string): DirectoryActionAvailability => ({ enabled: false, reason })
 
 function Preview(): ReactElement {
   const [windowState, setWindowState] = useState<WindowState>({ themeMode: "system", colorScheme: "light", zoomPercent: 100 })
@@ -34,7 +35,7 @@ function Preview(): ReactElement {
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = windowState.colorScheme }, [windowState.colorScheme])
 
-  const updateProject = (scope: ProjectScope, update: (project: PreviewProject) => PreviewProject): void => {
+  const updateProject = (scope: DirectoryScope, update: (project: PreviewProject) => PreviewProject): void => {
     const key = previewScopeKey(scope)
     setProjects(previous => {
       const project = previous[key]
@@ -42,7 +43,7 @@ function Preview(): ReactElement {
     })
   }
   const git = usePreviewGit(projects, updateProject, slowResponse)
-  const requestFile = (scope: ProjectScope, path: string, refresh = false): void => {
+  const requestFile = (scope: DirectoryScope, path: string, refresh = false): void => {
     const scopeKey = previewScopeKey(scope)
     const requestKey = `${scopeKey}\0${path}`
     const sequence = (requests.current.get(requestKey) ?? 0) + 1
@@ -70,7 +71,7 @@ function Preview(): ReactElement {
       })
     }, slowResponse ? 1800 : 160)
   }
-  const changeCondition = (scope: ProjectScope, condition: PreviewCondition): void => {
+  const changeCondition = (scope: DirectoryScope, condition: PreviewCondition): void => {
     const key = previewScopeKey(scope)
     if (condition !== "online") git.invalidate(scope)
     if (condition === "denied" || condition === "offline") {
@@ -83,7 +84,7 @@ function Preview(): ReactElement {
       const changes = condition === "online" ? project.changes : restrictPreviewGit(project, condition)
       if (condition === "denied") return { ...project, condition, changes, files: {},
         selectionRevision: project.selectionRevision + 1, personal: { ...project.personal, selectedChanges: [] } }
-      const files: Record<string, ProjectFileView> = Object.fromEntries(Object.entries(project.files).map(([path, view]) => [path,
+      const files: Record<string, DirectoryFileView> = Object.fromEntries(Object.entries(project.files).map(([path, view]) => [path,
         condition === "offline" && view.status === "ready" ? { ...view, file: { ...view.file, freshness: "cached" as const } }
           : condition === "offline" && view.status === "loading" ? { status: "error", path, message: "设备离线，请恢复后刷新。" } : view]))
       if (project.condition === "denied") {
@@ -94,7 +95,7 @@ function Preview(): ReactElement {
       return { ...project, condition, changes, files }
     })
   }
-  const actions: ProjectActions = {
+  const actions: DirectoryActions = {
     setDockOpen: (scope, dockOpen) => updateProject(scope, project => ({ ...project, personal: { ...project.personal, dockOpen } })),
     setDockWidth: (scope, dockWidthPx) => updateProject(scope, project => ({ ...project, personal: { ...project.personal, dockWidthPx } })),
     selectPanel: (scope, panel) => updateProject(scope, project => ({ ...project, personal: { ...project.personal, panel } })),
@@ -194,10 +195,10 @@ function Preview(): ReactElement {
 }
 
 type PreviewWorkspaceProps = {
-  scope: ProjectScope
+  scope: DirectoryScope
   project: PreviewProject
-  actions: ProjectActions
-  updateProject(scope: ProjectScope, update: (project: PreviewProject) => PreviewProject): void
+  actions: DirectoryActions
+  updateProject(scope: DirectoryScope, update: (project: PreviewProject) => PreviewProject): void
 }
 
 function PreviewWorkspace({ scope, project, actions, updateProject }: PreviewWorkspaceProps): ReactElement {
@@ -209,11 +210,11 @@ function PreviewWorkspace({ scope, project, actions, updateProject }: PreviewWor
   const reason = denied ? "当前无权访问原项目" : offline ? "原设备离线，无法实时读取" : ""
   const read = denied || offline ? unavailable(reason) : allowed
   const write = denied || offline ? unavailable(reason) : project.condition === "readonly" ? unavailable("当前项目只读") : allowed
-  const gates: ProjectGates = { refreshTree: read, openFile: read, refreshFile: read,
+  const gates: DirectoryActionGates = { refreshTree: read, openFile: read, refreshFile: read,
     openCentral: denied ? unavailable(reason) : allowed, refreshChanges: read, readDiff: read,
     commit: write, push: write }
   const allRows = previewRows(project.expanded)
-  const tree: ProjectTreeView = {
+  const tree: DirectoryTreeView = {
     status: project.treeMode === "loading" ? "loading" : project.treeMode === "error" ? "error" : "ready",
     rows: ["loading", "empty", "error"].includes(project.treeMode) ? [] : project.treeMode === "limited" ? allRows.slice(0, 4) : allRows,
     limited: project.treeMode === "limited", freshness: offline ? "cached" : "live",
@@ -229,8 +230,8 @@ function PreviewWorkspace({ scope, project, actions, updateProject }: PreviewWor
     closing.current = null
     tabList.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus()
   }, [paths, activePath])
-  const activate = (_scope: ProjectScope, path: string): void => updateProject(scope, value => ({ ...value, centralActive: path }))
-  const close = (_scope: ProjectScope, path: string): void => {
+  const activate = (_scope: DirectoryScope, path: string): void => updateProject(scope, value => ({ ...value, centralActive: path }))
+  const close = (_scope: DirectoryScope, path: string): void => {
     closing.current = path
     updateProject(scope, value => {
       const index = value.centralPaths.indexOf(path)
@@ -262,7 +263,7 @@ function PreviewWorkspace({ scope, project, actions, updateProject }: PreviewWor
         <div className="hc207-chat-tab" data-selected={activePath === null}><button type="button" role="tab" id={`${uid}-chat-tab`}
           aria-controls={`${uid}-chat-panel`} aria-selected={activePath === null} tabIndex={activePath === null ? 0 : -1}
           onClick={() => updateProject(scope, value => ({ ...value, centralActive: null }))}>对话</button></div>
-        {paths.map(path => <ProjectFileTab key={path} scope={scope} path={path} name={path.split("/").at(-1) ?? path}
+        {paths.map(path => <FileTab key={path} scope={scope} path={path} name={path.split("/").at(-1) ?? path}
           selected={activePath === path} tabId={`${fileId(path)}-tab`} panelId={`${fileId(path)}-panel`}
           onActivate={activate} onClose={close} />)}
       </div>
@@ -273,12 +274,12 @@ function PreviewWorkspace({ scope, project, actions, updateProject }: PreviewWor
         {denied ? <p role="status">当前无权查看项目文件。</p> : null}
         <label>保留的个人草稿<textarea defaultValue="切换文件页签后，这段预览草稿仍在。" /></label>
       </section>
-      {paths.map(path => <ProjectFilePanel key={path} scope={scope} path={path} view={project.files[path]} refresh={gates.refreshFile}
+      {paths.map(path => <FilePanel key={path} scope={scope} path={path} view={project.files[path]} refresh={gates.refreshFile}
         onRefresh={actions.refreshFile} active={activePath === path} tabId={`${fileId(path)}-tab`} panelId={`${fileId(path)}-panel`} />)}
     </main>
-    <ProjectDock scope={scope} projectName="示例项目" availability={denied ? { state: "denied", message: reason }
+    <DirectoryDock scope={scope} directoryName="示例项目" availability={denied ? { state: "denied", message: reason }
       : offline ? { state: "offline", message: reason } : { state: "available" }} tree={tree} files={project.files}
-      changes={project.changes} gates={gates} personal={project.personal} actions={actions} />
+      changes={project.changes} gates={gates} viewState={project.personal} actions={actions} />
   </div>
 }
 

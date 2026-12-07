@@ -1,0 +1,26 @@
+/* 从当前浅深主题的色表选择强调色。未设置时使用紫罗兰。 */
+:root,
+:root[data-accent="violet"] {
+  --accent: var(--accent-violet);
+  --accent-hover: var(--accent-violet-hover);
+  --accent-fg: var(--accent-violet-fg);
+  --accent-text: var(--accent-violet-text);
+}
+:root[data-accent="indigo"] {
+  --accent: var(--accent-indigo);
+  --accent-hover: var(--accent-indigo-hover);
+  --accent-fg: var(--accent-indigo-fg);
+  --accent-text: var(--accent-indigo-text);
+}
+:root[data-accent="teal"] {
+  --accent: var(--accent-teal);
+  --accent-hover: var(--accent-teal-hover);
+  --accent-fg: var(--accent-teal-fg);
+  --accent-text: var(--accent-teal-text);
+}
+:root[data-accent="ink"] {
+  --accent: var(--accent-ink);
+  --accent-hover: var(--accent-ink-hover);
+  --accent-fg: var(--accent-ink-fg);
+  --accent-text: var(--accent-ink-text);
+}

@@ -58,8 +58,10 @@ npm run check:boundaries -- --self-check
 npm run project:check
 ```
 
-四个 workspace（`desktop`、`packages/collaboration-client`、`packages/acp-runtime`、`packages/harness-acp`）共用唯一根 `package-lock.json`；普通安装使用 `npm ci`。必要工程管理小套为 `npm run test:project`，完整回归在总体开发后统一执行。
+五个 workspace（`desktop`、`packages/workbench-ui`、`packages/collaboration-client`、`packages/acp-runtime`、`packages/harness-acp`）共用根 `package-lock.json`，通过 `npm ci` 安装。`npm run test:project` 运行工程管理测试。
 
-架构采用五层多语言目录：`contracts/` 存放语言无关的线上 OpenAPI 与 Schema 契约；桌面壳与工作台 UI/本地文件服务位于 `desktop/`（含 `src/ui`、`src/shared`、`src/main/project-service`），跨平台协作客户端位于 `packages/collaboration-client`，通用 ACP 运行时位于 `packages/acp-runtime`，可选 Harness ACP 适配器与 Python 内核位于 `packages/harness-acp` 和顶层 `agent/`，Java 协作服务端位于 `server/`。旧 CLI、TUI、独立 Web、旧 `@za38/protocol`、旧 `apps/runner` / `packages/runner-core`、`packages/providers/{pi,qwen}` 及 OpenTUI/Bun vendor 源码已退役；`agent/` 作为可选 Harness Python ACP Agent 独立保留，不进入默认安装和运行路径，平台可在无 Harness/Python 时使用其他 ACP Agent。
+架构采用五层多语言目录：`contracts/` 存放语言无关的线上 OpenAPI 与 Schema 契约；Electron 装配、桌面协作视图与本机文件服务位于 `desktop/`，共享工作台 UI 和 ACP 显示投影位于 `packages/workbench-ui`，跨平台协作客户端位于 `packages/collaboration-client`，通用 ACP 运行时位于 `packages/acp-runtime`，可选 Harness ACP 适配器与 Python 内核位于 `packages/harness-acp` 和顶层 `agent/`，Java 协作服务端位于 `server/`。旧 CLI、TUI、独立 Web、旧 `@za38/protocol`、旧 `apps/runner` / `packages/runner-core`、`packages/providers/{pi,qwen}` 及 OpenTUI/Bun vendor 源码已退役；`agent/` 作为可选 Harness Python ACP Agent 独立保留，不进入默认安装和运行路径，平台可在无 Harness/Python 时使用其他 ACP Agent。
+
+桌面通过根 workspace 链接消费 `@workbench/workbench-ui`，正式入口统一加载 `@workbench/workbench-ui/styles.css`。独立页面可组合 `/sidebar`、`/session` 和 `/directory`，并通过 Props 提供各自的执行与文件端口。`/contracts` 可在主进程和 preload 中复用。离线包结构可用 `npm --workspace @workbench/workbench-ui pack --dry-run --offline` 检查。独立目录使用本地路径或压缩包时，同样需要解析匹配版本的 `@workbench/acp-runtime` 与既有 React 19 依赖。见 [HC-258 规格](docs/developer/spec/HC-258-拆分独立工作台UI组件包.md)。
 
 设计与进度见 [HC-193](docs/developer/task/HC-193-独立桌面工程与分包.md)、[总体设计](docs/developer/architecture/多人协作工作台顶层设计.md)和[开发工作流](docs/developer/project/开发工作流.md)。

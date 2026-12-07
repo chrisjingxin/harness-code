@@ -1,7 +1,7 @@
 /** 两处现有区域共用的本机 MD 入口；仅预览/文本编辑，不管理条目或目录授权。 */
 import { useEffect, useRef, useState } from "react"
 import type { LocalExecutionScope, ProjectMemoryDocument, ProjectMemoryResult, WorkbenchContextHost } from "../../../shared/index.js"
-import { Markdown } from "../../../ui/index.js"
+import { Markdown } from "@workbench/workbench-ui/rendering"
 
 type Ready = Extract<ProjectMemoryResult, { status: "ready" }>
 type View = { key: string; saved?: Ready; draft: string; editing: boolean; busy: boolean; notice: string }

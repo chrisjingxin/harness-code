@@ -1,5 +1,5 @@
 /** 引用确认与触发片段移除属于同一次草稿修订，旧预览不能删除后来编辑的文字。 */
-import type { ConversationDraft } from "../../../ui/index.js"
+import type { ConversationDraft } from "@workbench/workbench-ui/conversation"
 import type { NewSessionReferenceChange } from "./contracts.js"
 
 export function mergeReferenceDraft(previous: ConversationDraft, change: NewSessionReferenceChange, originId: string): ConversationDraft | null {

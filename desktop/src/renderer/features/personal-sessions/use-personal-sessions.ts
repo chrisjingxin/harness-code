@@ -1,3 +1,4 @@
+import { groupSessionsByDirectory } from "@workbench/workbench-ui/sidebar"
 /**
  * 个人优先会话协同控制器 Hook：
  *
@@ -25,38 +26,24 @@ import {
   type LocalConversationTurn,
   type LocalDirectoryHost,
   type LocalExecutionScope,
-  type PersonalDraftImage,
+  type DraftImage,
   type ProjectConversationHost,
 } from "../../../shared/index.js"
-import { mergeAttachmentPaths } from "../../../ui/index.js"
-import type {
-  ConversationDraftImage,
-  ConversationPersonalChange,
-  ConversationPersonalState,
-  ConversationScope,
-  RenderingActions,
-  WorkbenchRightSlot,
-} from "../../../ui/index.js"
+import { mergeAttachmentPaths } from "@workbench/workbench-ui/conversation"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { ConversationDraftImage, ConversationViewChange, ConversationViewState } from "@workbench/workbench-ui/conversation"
+import type { ConversationFileTarget, ConversationScope } from "@workbench/workbench-ui/contracts"
+import type { WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
 import type { PersonalPersistence } from "../../personal-persistence.js"
-import type { SessionCentralFilesState } from "../session/session-center.js"
-import { SessionRightDock } from "../session/session-center.js"
+import type { SessionCentralFilesState } from "@workbench/workbench-ui/session"
+import { SessionDirectoryGuideDock } from "@workbench/workbench-ui/session"
 import type { SessionExecutionScope } from "../session/contracts.js"
-import { EMPTY_PERSONAL_STATE, applyConversationPersonalChange } from "../session/session-provider.js"
+import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
 import { useLocalDirectory } from "../session/use-local-directory.js"
 import { useLocalExecution } from "../session/use-local-execution.js"
-import {
-  conversationToMarkdown,
-  groupPersonalRecordsByDirectory,
-  localRecordToConversationSummary,
-  localTurnsToTimelineEntries,
-  makePersonalScopeKey,
-  mergeLoadedPersonalRuntime,
-  localTurnsBeforeLiveTail,
-  partitionPersonalRecords,
-  shouldPersistAgentTitle,
-  type PersonalRuntimeState,
-} from "./personal-sessions-model.js"
-import type { PersonalNewSessionDraft } from "./personal-new-session-page.js"
+import { localRecordToConversationSummary, localTurnsToTimelineEntries, makePersonalScopeKey, mergeLoadedPersonalRuntime, localTurnsBeforeLiveTail, partitionPersonalRecords, shouldPersistAgentTitle, type PersonalRuntimeState } from "./personal-sessions-model.js"
+import { conversationToMarkdown } from "@workbench/workbench-ui/session"
+import type { NewSessionDraft } from "@workbench/workbench-ui/session"
 import type { PublishConversationSubmitInput } from "./publish-conversation-dialog.js"
 
 const PERSONAL_NAMESPACE = "desktop-personal"
@@ -105,11 +92,11 @@ type DetailEntry = {
 const DEFAULT_PERSONAL_RUNTIME: PersonalRuntimeState = {
   loaded: false,
   loadedScopeKey: null,
-  personal: EMPTY_PERSONAL_STATE,
+  personal: EMPTY_CONVERSATION_VIEW_STATE,
   providerId: null,
 }
 
-function toPersistedImages(images: readonly ConversationDraftImage[] | undefined): readonly PersonalDraftImage[] {
+function toPersistedImages(images: readonly ConversationDraftImage[] | undefined): readonly DraftImage[] {
   if (!images?.length) return []
   return images
     .filter(item => item.status !== "preparing")
@@ -124,8 +111,8 @@ function toPersistedImages(images: readonly ConversationDraftImage[] | undefined
 }
 
 function boundSentImages(
-  sentImages: Readonly<Record<string, readonly PersonalDraftImage[]>> | undefined,
-): Readonly<Record<string, readonly PersonalDraftImage[]>> | undefined {
+  sentImages: Readonly<Record<string, readonly DraftImage[]>> | undefined,
+): Readonly<Record<string, readonly DraftImage[]>> | undefined {
   if (!sentImages) return undefined
   const entries = Object.entries(sentImages).filter(([, list]) => list.length > 0)
   if (entries.length === 0) return undefined
@@ -142,7 +129,7 @@ function restorePersonalFromSaved(
     return {
       loaded: true,
       loadedScopeKey,
-      personal: EMPTY_PERSONAL_STATE,
+      personal: EMPTY_CONVERSATION_VIEW_STATE,
       providerId: fallbackProviderId,
     }
   }
@@ -237,9 +224,10 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
   const [checkingProviders, setCheckingProviders] = useState(false)
   const [preflightProviders, setPreflightProviders] = useState<AcpAgentList | undefined>(undefined)
 
-  const [newDraft, setNewDraft] = useState<PersonalNewSessionDraft>({
+  const [newDraft, setNewDraft] = useState<NewSessionDraft>({
     directoryPath: null,
     draftText: "",
+    referenceIds: [],
     providerId: null,
     revision: 0,
     selectionStart: 0,
@@ -451,7 +439,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     titleActivityRef.current.add(conversationId)
     mutatePersonalRuntime(rec, prev => ({
       ...prev,
-      personal: applyConversationPersonalChange(prev.personal, { kind: "clear-draft", expectedRevision: revision }),
+      personal: applyConversationViewChange(prev.personal, { kind: "clear-draft", expectedRevision: revision }),
     }), true)
   }, [user.id, mutatePersonalRuntime])
 
@@ -507,7 +495,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
   const onExecutionTurnUploaded = useCallback((
     scope: LocalExecutionScope,
     userSequence: number,
-    images: readonly PersonalDraftImage[],
+    images: readonly DraftImage[],
   ) => {
     const rec = recordsRef.current.find(item => item.conversationId === scope.conversationId)
     if (!rec || !images.length || userSequence < 1) return
@@ -612,7 +600,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       personal,
       archived,
       publishedCount,
-      groups: groupPersonalRecordsByDirectory(personal),
+      groups: groupSessionsByDirectory(personal),
     }
   }, [records])
 
@@ -678,9 +666,9 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
         loadedScopeKey: loadRes?.ok ? createdScopeKey : null,
         providerId: created.providerId,
         personal: {
-          ...EMPTY_PERSONAL_STATE,
+          ...EMPTY_CONVERSATION_VIEW_STATE,
           draft: {
-            ...EMPTY_PERSONAL_STATE.draft,
+            ...EMPTY_CONVERSATION_VIEW_STATE.draft,
             text: newDraft.draftText,
             selectionStart: newDraft.selectionStart,
             selectionEnd: newDraft.selectionEnd,
@@ -992,7 +980,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       if (!picked.length || !mountedRef.current) return
       mutatePersonalRuntime(rec, prev => ({
         ...prev,
-        personal: applyConversationPersonalChange(prev.personal, {
+        personal: applyConversationViewChange(prev.personal, {
           kind: "draft-attachments",
           attachmentIds: mergeAttachmentPaths(prev.personal.draft.attachmentIds, picked),
         }),
@@ -1000,12 +988,12 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     }).catch(() => {})
   }, [mutatePersonalRuntime])
 
-  const onPersonalChange = useCallback((scope: ConversationScope, change: ConversationPersonalChange) => {
+  const onViewChange = useCallback((scope: ConversationScope, change: ConversationViewChange) => {
     const rec = recordsRef.current.find(item => item.conversationId === scope.conversationId)
     if (!rec) return
     mutatePersonalRuntime(rec, prev => ({
       ...prev,
-      personal: applyConversationPersonalChange(prev.personal, change),
+      personal: applyConversationViewChange(prev.personal, change),
     }), true)
   }, [mutatePersonalRuntime])
 
@@ -1164,8 +1152,8 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
   }, [selectedRecord, user.id, agentTitles])
 
   const selectedPersonalState = selectedRecord
-    ? (personalRuntimes[selectedRecord.conversationId]?.personal ?? EMPTY_PERSONAL_STATE)
-    : EMPTY_PERSONAL_STATE
+    ? (personalRuntimes[selectedRecord.conversationId]?.personal ?? EMPTY_CONVERSATION_VIEW_STATE)
+    : EMPTY_CONVERSATION_VIEW_STATE
 
   const renderRight = useCallback((slot: WorkbenchRightSlot): ReactNode | null => {
     if (activeSpace !== "personal" || !selectedRecord || !executionScope) return null
@@ -1178,7 +1166,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       slot,
     })
     const runtime = localDir.getRuntime(executionScope, selectedRecord.conversationId)
-    return createElement(SessionRightDock, {
+    return createElement(SessionDirectoryGuideDock, {
       directoryPath: selectedRecord.directoryPath,
       bindingError: runtime.directory.error,
       dockProps,
@@ -1192,10 +1180,9 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     return {
       uiScope: {
         namespace: executionScope.namespace,
-        accountId: executionScope.accountId,
-        workspaceId: executionScope.workspaceId ?? "__solo__",
-        deviceId: user.id,
-        projectId: executionScope.projectId ?? "__personal__",
+        ownerId: executionScope.accountId,
+        contextId: executionScope.workspaceId ?? undefined,
+        directoryId: selectedRecord.conversationId,
       },
       tabs: central.centralTabs,
       activeCentral: central.activeCentral,
@@ -1217,8 +1204,8 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     }
   }, [selectedRecord, executionScope, localDir, user.id, rendering])
 
-  const [searchTarget, setSearchTarget] = useState<{ conversationId: string; target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null } | null>(null)
-  const revealSearchHit = async (locator: import("../../../shared/search-host.js").LocalMessageLocator, target: import("../../../ui/conversation/types.js").ConversationRevealTarget | null,
+  const [searchTarget, setSearchTarget] = useState<{ conversationId: string; target: import("@workbench/workbench-ui/conversation").ConversationRevealTarget | null } | null>(null)
+  const revealSearchHit = async (locator: import("../../../shared/search-host.js").LocalMessageLocator, target: import("@workbench/workbench-ui/conversation").ConversationRevealTarget | null,
     source: "search" | "reference" = "search") => {
     const detail = await loadDetail(locator.conversationId)
     if (!detail || !mountedRef.current) return "来源会话已不可读取。"
@@ -1339,20 +1326,15 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     refreshGitStatus: (id: string) => {
       if (executionScope) localDir.refreshGitStatus(executionScope, id)
     },
-    requestFileCandidates: (targetConvScope: ConversationScope, _targetProject: { projectId: string }, request: Parameters<typeof localDir.requestFileCandidates>[2]) =>
-      localDir.requestFileCandidates(
-        {
-          namespace: PERSONAL_NAMESPACE,
-          accountId: targetConvScope.accountId,
-          workspaceId: executionScope?.workspaceId ?? null,
-          projectId: executionScope?.projectId ?? null,
-        },
-        targetConvScope.conversationId,
-        request,
-      ),
+    requestFileCandidates: async (targetConvScope: ConversationScope, _target: ConversationFileTarget, request: Parameters<typeof localDir.requestFileCandidates>[2]) => {
+      if (!executionScope || targetConvScope.ownerId !== user.id || targetConvScope.conversationId !== selectedRecord?.conversationId) {
+        return { status: "unavailable" as const, items: [], truncated: false, message: "会话范围已变化。" }
+      }
+      return localDir.requestFileCandidates(executionScope, targetConvScope.conversationId, request)
+    },
     openFile: (
       targetConvScope: ConversationScope,
-      _targetProject: { projectId: string },
+      _target: ConversationFileTarget,
       relativePath: string,
       destination: "preview" | "central",
       lineRange?: { readonly line: number; readonly endLine?: number },
@@ -1362,7 +1344,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       localDir.openFileTab(executionScope, targetConvScope.conversationId, relativePath, mode, "code", lineRange)
       if (mode === "preview") onOpenRightPanel?.()
     },
-    onPersonalChange,
+    onViewChange,
     findRecord: (conversationId: string) => records.find(item => item.conversationId === conversationId) ?? null,
     publishDialogConvId,
     stopSharingDialogConvId,

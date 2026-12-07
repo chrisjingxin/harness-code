@@ -23,15 +23,8 @@ html, body, #root { height: 100%; overflow: hidden; }
 .desktop-history-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-bottom: 10px; color: var(--muted); font-size: var(--text-xs); }
 .desktop-history-toolbar button { margin-left: auto; }
 .desktop-project-center { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.desktop-center-tabs { display: flex; flex: 0 0 auto; align-items: stretch; min-height: 44px; overflow-x: auto; box-shadow: inset 0 -1px 0 var(--line); }
-.desktop-conversation-tab { display: flex; flex: 0 0 auto; border-bottom: 2px solid transparent; }
-.desktop-conversation-tab[data-selected="true"] { border-bottom-color: var(--accent); }
-.desktop-conversation-tab button { border: 0; background: transparent; color: var(--muted); padding: 0 16px; font: inherit; font-size: var(--text-sm); cursor: pointer; }
-.desktop-conversation-tab[data-selected="true"] button { color: var(--text); font-weight: 600; }
 .desktop-center-conversation, .desktop-project-center .project-workbench-file-panel { flex: 1 1 auto; min-height: 0; }
 .desktop-center-conversation[hidden] { display: none; }
-.desktop-project-dock { position: relative; height: 100%; min-height: 0; }
-.desktop-project-retry { position: absolute; z-index: 2; right: 48px; top: 12px; }
 
 /* 未登录或连接异常时的简洁居中登录引导卡片（已确认用户使用 features/admin 1200px 管理台） */
 .desktop-login-stage {

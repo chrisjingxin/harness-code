@@ -1,24 +1,13 @@
+import { readFileSync } from "node:fs"
 /**
  * HC-218 会话模型单元测试：覆盖归属分类、同步五态推导、左栏徽标投影、
  * 增量历史单调校验合并、1MB 容量裁剪兜底与四类消息防御性解码。
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import {
-  EMPTY_PERSONAL_STATE,
-  applyConversationPersonalChange,
-  applyConversationTitleOverrides,
-  boundCachedMessages,
-  buildSessionBadge,
-  classifyConversation,
-  decodeHistoryToTimelineEntries,
-  deriveSyncStatus,
-  emptySyncState,
-  isToolCallMarkupTitle,
-  mergeIncrementalHistory,
-  resolveConversationTitle,
-  toNavigationSessionEntries,
-} from "../src/renderer/features/session/session-model.ts"
+import { applyConversationTitleOverrides, boundCachedMessages, buildSessionBadge, classifyConversation, decodeHistoryToTimelineEntries, deriveSyncStatus, emptySyncState, mergeIncrementalHistory, toNavigationSessionEntries } from "../src/renderer/features/session/session-model.ts"
+import { isToolCallMarkupTitle, resolveConversationTitle } from "@workbench/workbench-ui/session"
+import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
 import { MAX_DRAFT_IMAGES } from "../src/shared/personal.ts"
 import { getBoardSyncLabel } from "../src/renderer/features/board/board-model.ts"
 import type { ProjectConversationSummary, ProjectHistoryMessage } from "../src/renderer/features/session/contracts.ts"
@@ -203,14 +192,14 @@ test("HC-238 draft-images 维护草稿图片与 clear-draft 重置，历史解�
     sizeBytes: 1024 + idx,
   })
   const overLimit = Array.from({ length: MAX_DRAFT_IMAGES + 2 }, (_, idx) => makeImage(idx + 1))
-  const withImages = applyConversationPersonalChange(EMPTY_PERSONAL_STATE, {
+  const withImages = applyConversationViewChange(EMPTY_CONVERSATION_VIEW_STATE, {
     kind: "draft-images",
     images: overLimit,
   })
   assert.equal(withImages.draft.images?.length, MAX_DRAFT_IMAGES)
-  assert.equal(withImages.draft.revision, EMPTY_PERSONAL_STATE.draft.revision + 1)
+  assert.equal(withImages.draft.revision, EMPTY_CONVERSATION_VIEW_STATE.draft.revision + 1)
 
-  const cleared = applyConversationPersonalChange(withImages, {
+  const cleared = applyConversationViewChange(withImages, {
     kind: "clear-draft",
     expectedRevision: withImages.draft.revision,
   })
@@ -276,4 +265,12 @@ test("isToolCallMarkupTitle 识别伪工具调用标记并放行普通标题", (
   assert.equal(isToolCallMarkupTitle("</INVOKE>"), true)
   assert.equal(isToolCallMarkupTitle("修掉登录失败"), false)
   assert.equal(isToolCallMarkupTitle("tool_call 相关的讨论"), false)
+})
+
+test("session-provider 顶栏不再重复渲染目录切换按钮，保留标题与运行中状态", () => {
+  const source = readFileSync(new URL("../src/renderer/features/session/session-provider.tsx", import.meta.url), "utf8")
+  assert.doesNotMatch(source, /\btb-dir\b/)
+  assert.doesNotMatch(source, /session-directory-button/)
+  assert.match(source, /className="tb-name"/)
+  assert.match(source, /className="tb-state running"/)
 })

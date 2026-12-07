@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type * as A from "@workbench/collaboration-client/types"
 import type { TeamAssetsHost, ProjectUpdatesHost } from "../../../shared/index.js"
-import { CodeBlock } from "../../../ui/index.js"
+import { CodeBlock } from "@workbench/workbench-ui/rendering"
 import { AssetContent, AssetDifference, proposalStates, ScanReport } from "./asset-content.js"
 import { AssetEditor, useAssetRequestId } from "./asset-editor.js"
 import { AssetDirectory, assetDirectoryKey, emptyAssetDirectory } from "./asset-directory.js"

@@ -4,10 +4,10 @@ import type { ReactNode } from "react"
 import { IconRefresh, IconX } from "@tabler/icons-react"
 import type { BoardConversation, BoardResponse, TaskSummary } from "@workbench/collaboration-client/types"
 import type { ProjectUpdatesStatus } from "../../../shared/index.js"
-import { MemberAvatar } from "../../../ui/index.js"
+import { MemberAvatar } from "../project-navigation/project-navigation.js"
 import { formatRelativeTime } from "../inbox/inbox-model.js"
 import type { SessionSyncState } from "../session/contracts.js"
-import { formatShortTime } from "../session/session-model.js"
+import { formatShortTime } from "@workbench/workbench-ui/common"
 import {
   boardTaskStatusTone,
   boardTaskStatuses,

@@ -7,8 +7,8 @@
     "build": "node ../scripts/workbench/generate-native-theme.mjs && electron-vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --no-warnings --experimental-loader ../scripts/typescript_loader.mjs --test tests/*.test.ts",
-    "dev": "node -e \"import('electron')\" && node ../scripts/workbench/generate-native-theme.mjs && electron-vite dev",
-    "preview": "node -e \"import('electron')\" && electron-vite preview --skipBuild",
+    "dev": "node ../scripts/workbench/dev-desktop.mjs --no-workspace-build",
+    "preview": "node ../scripts/workbench/dev-desktop.mjs --preview --no-workspace-build",
     "dev:ui-preview": "node ../scripts/workbench/ui-preview.mjs hc205 dev",
     "build:ui-preview": "node ../scripts/workbench/ui-preview.mjs hc205 build",
     "preview:ui": "node ../scripts/workbench/ui-preview.mjs hc205 preview",
@@ -34,7 +34,7 @@
     "marked": "17.0.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "shiki": "3.23.0"
+    "@workbench/workbench-ui": "0.2.0"
   },
   "devDependencies": {
     "@types/node": "22.20.5",

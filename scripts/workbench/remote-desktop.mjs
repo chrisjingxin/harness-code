@@ -1,7 +1,7 @@
 /** 将服务地址交给现有桌面入口，不在命令或仓库中保存登录信息。 */
-import { spawn } from "node:child_process"
-import { dirname, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { spawnManagedProcess } from "./electron-runner.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const address = process.argv[2] ?? process.env.WORKBENCH_SERVICE_ORIGIN
@@ -23,11 +23,16 @@ if (url.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(ur
 const npm = process.env.npm_execpath
 if (!npm) { console.error("请通过 npm run dev:remote 启动。"); process.exit(1) }
 console.log(`连接 Java 服务：${url.origin}`)
-const child = spawn(process.execPath, [npm, "run", "dev"], {
+const managed = spawnManagedProcess(process.execPath, [join(root, "scripts/workbench/dev-desktop.mjs")], {
   cwd: root,
   env: { ...process.env, WORKBENCH_SERVICE_ORIGIN: url.origin },
   stdio: "inherit",
+  trapParentSignals: true,
 })
-for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => child.kill(signal))
-child.once("error", error => { console.error(`启动桌面失败：${error.message}`); process.exitCode = 1 })
-child.once("exit", (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0) })
+try {
+  const result = await managed.wait()
+  process.exitCode = result.code ?? (result.signal ? 1 : 0)
+} catch (error) {
+  console.error(`启动桌面失败：${error.message}`)
+  process.exitCode = 1
+}

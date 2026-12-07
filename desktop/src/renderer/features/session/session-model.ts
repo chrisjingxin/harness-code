@@ -1,3 +1,5 @@
+import { resolveConversationTitle } from "@workbench/workbench-ui/session"
+import { formatShortTime } from "@workbench/workbench-ui/common"
 /**
  * 会话领域纯模型：归类判定、同步五态推导、左栏条目投影与历史消息防御解码。
  *
@@ -6,22 +8,11 @@
  * 确定性数据结构，不持有网络、React 状态或磁盘读写。
  */
 import {
-  EMPTY_CONVERSATION_PERSONAL,
-  MAX_DRAFT_ANNOTATIONS,
-  MAX_DRAFT_IMAGES,
   parseFixedReference,
-  type PersonalDraftImage,
+  type DraftImage,
 } from "../../../shared/index.js"
-import type {
-  ConversationAvailability,
-  ConversationContextActionItem,
-  ConversationDirectoryContextView,
-  ConversationMessageAttachment,
-  ConversationPersonalChange,
-  ConversationPersonalState,
-  ConversationTimelineEntry,
-  NavigationSessionEntry,
-} from "../../../ui/index.js"
+import type { ConversationMessageAttachment, ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
+import type { NavigationSessionEntry } from "../project-navigation/project-navigation.js"
 import type {
   ProjectConversationSummary,
   ProjectHistoryMessage,
@@ -198,7 +189,7 @@ export function boundCachedMessages(
 export function decodeHistoryToTimelineEntries(
   messages: readonly ProjectHistoryMessage[],
   owner: { readonly userId: string; readonly displayName: string },
-  sentImages?: Readonly<Record<string, readonly PersonalDraftImage[]>>,
+  sentImages?: Readonly<Record<string, readonly DraftImage[]>>,
 ): ConversationTimelineEntry[] {
   return messages.map(message => {
     const parsed = parsePayloadObject(message.payload)
@@ -278,42 +269,6 @@ export function decodeHistoryToTimelineEntries(
   })
 }
 
-export function formatShortTime(timestamp: string | number | null | undefined, nowMs = Date.now()): string {
-  if (timestamp === null || timestamp === undefined || timestamp === "") return "—"
-  const ms = typeof timestamp === "number" ? timestamp : Date.parse(timestamp)
-  if (!Number.isFinite(ms) || ms <= 0) return "—"
-  const date = new Date(ms)
-  const now = new Date(nowMs)
-  const hhmm = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
-  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
-    return hhmm
-  }
-  const yesterday = new Date(nowMs - 86_400_000)
-  if (date.getFullYear() === yesterday.getFullYear() && date.getMonth() === yesterday.getMonth() && date.getDate() === yesterday.getDate()) {
-    return `昨天 ${hhmm}`
-  }
-  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
-}
-
-export function directoryBasename(directoryPath: string | null): string {
-  if (!directoryPath) return ""
-  const trimmed = directoryPath.replace(/[\\/]+$/, "")
-  if (!trimmed) return directoryPath
-  const parts = trimmed.split(/[\\/]/)
-  return parts.at(-1) || directoryPath
-}
-
-/** 部分 ACP Agent 会把伪工具调用标记误报为会话标题，命中即整条丢弃。 */
-const TOOL_CALL_MARKUP_TITLE_RE = /<\s*\/?\s*(tool_call|tool_use|function_call|invoke)\b|^\s*[{[]\s*"(?:name|tool|function)"\s*:/i
-
-export function isToolCallMarkupTitle(title: string): boolean {
-  return TOOL_CALL_MARKUP_TITLE_RE.test(title)
-}
-
-/** 本机手动标题优先于当前 Agent 建议与服务端登记标题。 */
-export function resolveConversationTitle(conversationTitle: string, sessionTitle?: string | null, customTitle?: string): string {
-  return customTitle?.trim() || sessionTitle?.trim() || conversationTitle.trim() || "未命名会话"
-}
 
 /** 摘要列表是左栏、顶栏、搜索和会话选择器共用的展示来源。 */
 export function applyConversationTitleOverrides(
@@ -351,202 +306,4 @@ function pickString(record: Record<string, unknown> | null, keys: readonly strin
     if (typeof value === "string" && value.length > 0) return value
   }
   return null
-}
-
-/** 构造输入框顶部的工作目录上下文视图及最近目录映射，供本机会话与新建会话页复用。 */
-export function buildDirectoryContextView(input: {
-  readonly directoryPath: string | null
-  readonly recentDirectories?: readonly string[]
-  readonly statusLabel?: string
-  readonly statusTone?: "default" | "warning" | "danger"
-  readonly quickAction?: ConversationDirectoryContextView["quickAction"]
-  readonly switchingAvailability: ConversationAvailability
-  readonly confirmItem?: { readonly label: string; readonly availability: ConversationAvailability }
-  readonly canCopyPath?: boolean
-}): {
-  readonly directory: ConversationDirectoryContextView
-  readonly recentById: Readonly<Record<string, string>>
-} {
-  const {
-    directoryPath,
-    recentDirectories = [],
-    statusLabel,
-    statusTone,
-    quickAction,
-    switchingAvailability,
-    confirmItem,
-    canCopyPath,
-  } = input
-  const items: ConversationContextActionItem[] = []
-  const recentById: Record<string, string> = {}
-
-  if (confirmItem) {
-    items.push({
-      id: "confirm",
-      label: confirmItem.label,
-      description: directoryPath ?? undefined,
-      tone: "accent",
-      availability: confirmItem.availability,
-    })
-  }
-
-  const orderedDirs: string[] = []
-  const pushUnique = (path: string | null | undefined) => {
-    const trimmed = path?.trim()
-    if (trimmed && !orderedDirs.includes(trimmed)) orderedDirs.push(trimmed)
-  }
-  pushUnique(directoryPath)
-  for (const path of recentDirectories) pushUnique(path)
-
-  orderedDirs.forEach((path, index) => {
-    const id = `recent:${index}`
-    recentById[id] = path
-    items.push({
-      id,
-      label: directoryBasename(path) || path,
-      description: path,
-      active: path === directoryPath,
-      availability: switchingAvailability,
-    })
-  })
-
-  if (directoryPath && canCopyPath) {
-    items.push({
-      id: "copy-path",
-      label: "复制完整路径",
-      availability: { enabled: true },
-    })
-  }
-
-  items.push({
-    id: "choose",
-    label: "选择本机文件夹…",
-    tone: "accent",
-    availability: switchingAvailability,
-  })
-
-  return {
-    directory: {
-      label: directoryBasename(directoryPath) || "选择工作目录",
-      fullPath: directoryPath,
-      ...(statusLabel ? { statusLabel } : {}),
-      ...(statusTone ? { statusTone } : {}),
-      ...(quickAction ? { quickAction } : {}),
-      availability: { enabled: true },
-      items,
-    },
-    recentById,
-  }
-}
-
-/** 统一分发顶部工作目录浮层的条目点击动作。 */
-export function handleDirectoryContextAction(input: {
-  readonly itemId: string
-  readonly directoryPath: string | null
-  readonly recentById: Readonly<Record<string, string>>
-  readonly onConfirmDirectory?: () => void
-  readonly onChooseDirectory?: () => void
-  readonly onSelectDirectory?: (directoryPath: string) => void
-  readonly onCopyPath?: (directoryPath: string) => void
-}): void {
-  const { itemId, directoryPath, recentById, onConfirmDirectory, onChooseDirectory, onSelectDirectory, onCopyPath } = input
-  if (itemId === "confirm") {
-    onConfirmDirectory?.()
-    return
-  }
-  if (itemId === "choose") {
-    onChooseDirectory?.()
-    return
-  }
-  if (itemId === "copy-path") {
-    if (directoryPath) onCopyPath?.(directoryPath)
-    return
-  }
-  const nextPath = recentById[itemId]
-  if (nextPath && nextPath !== directoryPath) {
-    onSelectDirectory?.(nextPath)
-  }
-}
-
-export const EMPTY_PERSONAL_STATE: ConversationPersonalState = {
-  scroll: EMPTY_CONVERSATION_PERSONAL.scroll,
-  expandedTools: EMPTY_CONVERSATION_PERSONAL.expandedTools,
-  expandedOutputs: EMPTY_CONVERSATION_PERSONAL.expandedOutputs,
-  draft: EMPTY_CONVERSATION_PERSONAL.draft,
-  interactions: {},
-}
-
-export function applyConversationPersonalChange(
-  previous: ConversationPersonalState,
-  change: ConversationPersonalChange,
-): ConversationPersonalState {
-  switch (change.kind) {
-    case "scroll":
-      return { ...previous, scroll: change.value }
-    case "tool":
-      return {
-        ...previous,
-        expandedTools: change.expanded
-          ? (previous.expandedTools.includes(change.entryId) ? previous.expandedTools : [...previous.expandedTools, change.entryId])
-          : previous.expandedTools.filter(id => id !== change.entryId),
-      }
-    case "output":
-      return {
-        ...previous,
-        expandedOutputs: change.expanded
-          ? (previous.expandedOutputs.includes(change.entryId) ? previous.expandedOutputs : [...previous.expandedOutputs, change.entryId])
-          : previous.expandedOutputs.filter(id => id !== change.entryId),
-      }
-    case "draft-text":
-      return {
-        ...previous,
-        draft: {
-          ...previous.draft,
-          text: change.text,
-          selectionStart: change.selectionStart,
-          selectionEnd: change.selectionEnd,
-          revision: previous.draft.revision + 1,
-        },
-      }
-    case "draft-references":
-      return {
-        ...previous,
-        draft: { ...previous.draft, referenceIds: [...change.referenceIds], revision: previous.draft.revision + 1 },
-      }
-    case "draft-attachments":
-      return {
-        ...previous,
-        draft: { ...previous.draft, attachmentIds: [...change.attachmentIds], revision: previous.draft.revision + 1 },
-      }
-    case "draft-annotations":
-      return {
-        ...previous,
-        draft: {
-          ...previous.draft,
-          annotations: change.annotations.slice(0, MAX_DRAFT_ANNOTATIONS),
-          revision: previous.draft.revision + 1,
-        },
-      }
-    case "draft-images":
-      return {
-        ...previous,
-        draft: {
-          ...previous.draft,
-          images: change.images.slice(0, MAX_DRAFT_IMAGES),
-          revision: previous.draft.revision + 1,
-        },
-      }
-    case "clear-draft":
-      if (previous.draft.revision !== change.expectedRevision) return previous
-      return {
-        ...previous,
-        draft: { ...EMPTY_PERSONAL_STATE.draft, annotations: [], images: [], revision: previous.draft.revision + 1 },
-      }
-    case "interaction": {
-      const nextInteractions = { ...previous.interactions }
-      if (change.answer === null) delete nextInteractions[change.interactionId]
-      else nextInteractions[change.interactionId] = change.answer
-      return { ...previous, interactions: nextInteractions }
-    }
-  }
 }

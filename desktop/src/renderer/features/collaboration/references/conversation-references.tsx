@@ -4,7 +4,8 @@
  */
 import { useId, useLayoutEffect, useRef, useState } from "react"
 import type { SnapshotRequestedRange } from "@workbench/collaboration-client/types"
-import type { ConversationActions, ConversationMentionOrigin, ConversationReferenceView, ConversationScope } from "../../../../ui/index.js"
+import type { ConversationActions, ConversationMentionOrigin, ConversationReferenceView } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
 import type { SessionDraftScope, SessionDraftTarget, SessionReferenceDraftResult } from "../../session/index.js"
 import "./references.css"
 
@@ -272,7 +273,7 @@ export function useConversationReferences(
   }
 
   const onReferenceAction: NonNullable<ConversationActions["onReferenceAction"]> = (source, id, action) => {
-    if (!scope || conversationKey({ ...source, conversationId: pendingDraft ? null : source.conversationId }) !== origin || active.current || cardAction.current) return
+    if (!scope || JSON.stringify([source.namespace, source.ownerId, source.contextId, pendingDraft ? null : source.conversationId]) !== origin || active.current || cardAction.current) return
     if (action === "refresh") void load({ kind: "refresh", referenceId: id })
     if (action === "remove") void runCardAction<{ readonly conversationId: string | null; readonly draftRevision: number }>(
       () => actions.applyDraft(scope, { kind: "remove", referenceId: id }), "无法移除引用，请重试。")
