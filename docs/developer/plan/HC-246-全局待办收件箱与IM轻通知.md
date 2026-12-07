@@ -62,7 +62,7 @@
    - 扩展 `desktop/src/shared/desktop-hosts.ts`（新增 `InboxHost` 接口与 IPC 通道常量）、`desktop/src/main/inbox-ipc.ts`、`desktop/src/preload/` 与 `desktop/src/main/index.ts`；
    - 主进程维持跨团队 `UserUpdatesService` 订阅（遵循登录态与 `isCurrent` 守卫，退出或失效立即中止）。
 2. **左栏双轨顶置入口与跨空间提示**：
-   - 改造 [desktop/src/ui/navigation/index.tsx](../../../desktop/src/ui/navigation/index.tsx) 与 `navigation.css`：在「个人 | 团队」切换器下方放置全局「收件箱」条目；仅将云端 `counts.actionRequired` 渲染为红点角标，当本机存在非当前查看的 `waiting_approval` / `error` 会话时展示独立的琥珀色本机状态指示（绝不混入云端数字）。
+   - 改造 [desktop/src/ui/navigation/index.tsx](../../../desktop/src/renderer/features/project-navigation/project-navigation.tsx) 与 `navigation.css`：在「个人 | 团队」切换器下方放置全局「收件箱」条目；仅将云端 `counts.actionRequired` 渲染为红点角标，当本机存在非当前查看的 `waiting_approval` / `error` 会话时展示独立的琥珀色本机状态指示（绝不混入云端数字）。
 3. **方案 A 本机待确认收集器与 Inbox 主页面**：
    - 在渲染层构建本机待确认会话摘要模型（聚合 `LocalConversations` 与项目内本机会话的 `waiting_approval`（权限审批 / Plan 确认 / Goal 确认 / 澄清问答）与 `error` 状态，排除当前正在查看的会话）；
    - 新建 `desktop/src/renderer/features/inbox/`（`inbox-model.ts`、`use-inbox.ts`、`inbox-page.tsx`、`inbox.css`）：

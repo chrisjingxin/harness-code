@@ -3,23 +3,23 @@
  * 所有状态只保存在预览内存中，不存在 Agent、线上会话和实际目录。
  */
 import { useEffect, useReducer, useRef, useState } from "react"
-import { ConversationView } from "../../ui/index.js"
-import type { ConversationScope } from "../../ui/index.js"
-import { applyLocalExecutionUpdate, emptyLocalExecutionView, projectLocalExecution } from "../features/session/local-execution-view.js"
-import { applyConversationPersonalChange, EMPTY_PERSONAL_STATE } from "../features/session/session-provider.js"
+import { ConversationView } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
+import { applyAcpExecutionEvent, emptyAcpExecutionView, projectAcpExecution } from "@workbench/workbench-ui/acp"
+import { applyConversationViewChange, EMPTY_CONVERSATION_VIEW_STATE } from "@workbench/workbench-ui/session"
 
 export const localExecutionFixtureTitle = "本机执行界面夹具"
 
 export function LocalExecutionFixture({ scope }: { readonly scope: ConversationScope }) {
-  const [personal, updatePersonal] = useReducer(applyConversationPersonalChange, EMPTY_PERSONAL_STATE)
-  const [execution, updateExecution] = useReducer(applyLocalExecutionUpdate, emptyLocalExecutionView)
+  const [personal, updatePersonal] = useReducer(applyConversationViewChange, EMPTY_CONVERSATION_VIEW_STATE)
+  const [execution, updateExecution] = useReducer(applyAcpExecutionEvent, emptyAcpExecutionView)
   const [available, setAvailable] = useState(true)
   const pending = useRef<number[]>([])
   useEffect(() => () => {
     pending.current.forEach(timer => window.clearTimeout(timer))
   }, [])
 
-  const view = projectLocalExecution({
+  const view = projectAcpExecution({
     entries: [],
     contentRevision: 0,
     composer: {
@@ -29,7 +29,7 @@ export function LocalExecutionFixture({ scope }: { readonly scope: ConversationS
       statusText: available ? undefined : "夹具：本机宿主不可用",
       commands: [],
       controls: [],
-      projectTarget: null,
+      fileTarget: null,
       references: [],
       attachments: [],
     },
@@ -56,13 +56,13 @@ export function LocalExecutionFixture({ scope }: { readonly scope: ConversationS
           scope={scope}
           visible
           interaction={null}
-          personal={personal}
+          viewState={personal}
           actions={{
-            onPersonalChange: (_scope, change) => updatePersonal(change),
+            onViewChange: (_scope, change) => updatePersonal(change),
             onSend: async (_scope, _revision, text) => {
               if (text.trim() === "拒绝测试") return { status: "rejected", message: "夹具：发送未被受理，草稿已保留" }
               const turnId = crypto.randomUUID()
-              updateExecution({ kind: "accepted", turnId, text, author: { id: scope.accountId, displayName: "预览用户" } })
+              updateExecution({ kind: "accepted", turnId, text, author: { id: scope.ownerId ?? "preview", displayName: "预览用户" } })
               const push = (delay: number, update: Parameters<typeof updateExecution>[0]) =>
                 window.setTimeout(() => updateExecution(update), delay)
               pending.current = [

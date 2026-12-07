@@ -10,6 +10,7 @@
  */
 import { randomUUID } from "node:crypto"
 import type { BrowserWindow } from "electron"
+import { safeSendToWindow } from "./main-safety.js"
 import type {
   AcpAgentList,
   LocalAcpElicitationAnswer,
@@ -53,13 +54,13 @@ import {
   type LocalExecutionScope,
   type LocalExecutionSessionState,
   type LocalSteerInput,
-  type PersonalDraftImage,
+  type DraftImage,
   type PromptQueueAction,
   type PromptQueueRecord,
   type PromptQueueView,
   type QueuedPrompt,
-  type ReadLocalImageResult,
-  type StageLocalImageInput,
+  type ImagePreviewData,
+  type DraftImageInput,
 } from "../shared/index.js"
 import {
   createLocalAttachmentGrantStore,
@@ -172,7 +173,7 @@ type ActiveTurn = Omit<FinalizedTurn, "completedAtMs" | "tools"> & {
   needsSegmentBreak?: boolean
   checkpoint?: CheckpointStart
   ephemeral?: boolean
-  images?: readonly PersonalDraftImage[]
+  images?: readonly DraftImage[]
   steering?: Promise<"accepted" | "rejected" | "unknown">
   steerKind?: "harness" | "kiro"
   toolStates: Map<string, LocalAcpTool>
@@ -496,9 +497,9 @@ export function createLocalExecutionCoordinator(
   }
 
   function publish(login: Login, notice: LocalExecutionNotice): void {
-    if (!isCurrent(login) || window.webContents.isDestroyed()) return
+    if (!isCurrent(login)) return
     // 页面退出期间通知可以丢弃，已经受理的提交仍须正常返回其结果。
-    try { window.webContents.send("workbench:local-execution:notice", notice) } catch {}
+    safeSendToWindow(window, "workbench:local-execution:notice", notice)
   }
 
   function publishSessionSnapshot(login: Login, scope: LocalExecutionScope, binding: Binding): void {
@@ -724,7 +725,7 @@ export function createLocalExecutionCoordinator(
       publishSessionSnapshot(login, scope, binding)
     }
     let imageBlocks: readonly LocalAcpPromptBlock[] = []
-    let claimedImages: readonly PersonalDraftImage[] = []
+    let claimedImages: readonly DraftImage[] = []
     if (images.length > 0) {
       if (!binding.session.getState?.()?.agentCapabilities && binding.session.connect) {
         try {
@@ -1715,8 +1716,8 @@ export function createLocalExecutionCoordinator(
 
     async stageImage(
       scope: LocalExecutionScope,
-      input: StageLocalImageInput,
-    ): Promise<CollaborationResult<PersonalDraftImage>> {
+      input: DraftImageInput,
+    ): Promise<CollaborationResult<DraftImage>> {
       const login = identity.personalIdentity()
       if (!login || !isCurrent(login)) return forbidden()
       const authorized = await authorize(scope, login)
@@ -1732,7 +1733,7 @@ export function createLocalExecutionCoordinator(
     async readImage(
       scope: LocalExecutionScope,
       imageId: string,
-    ): Promise<CollaborationResult<ReadLocalImageResult>> {
+    ): Promise<CollaborationResult<ImagePreviewData>> {
       const login = identity.personalIdentity()
       if (!login || !isCurrent(login)) return forbidden()
       const authorized = await authorize(scope, login)
@@ -1762,7 +1763,7 @@ export function createLocalExecutionCoordinator(
       text: string,
       referenceIds: readonly string[],
       attachments: readonly string[] = [],
-      images: readonly PersonalDraftImage[] = [],
+      images: readonly DraftImage[] = [],
     ): Promise<CollaborationResult<LocalExecutionReceipt>> {
       const login = identity.personalIdentity()
       if (!login || !isCurrent(login)) return forbidden()

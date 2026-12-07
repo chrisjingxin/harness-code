@@ -11,26 +11,17 @@ import {
   MAX_DRAFT_IMAGES,
   type LocalConversationRecord,
   type LocalConversationTurn,
-  type PersonalDraftImage,
+  type DraftImage,
 } from "../../../shared/index.js"
-import type {
-  ConversationPersonalState,
-  ConversationTimelineEntry,
-} from "../../../ui/index.js"
+import type { ConversationViewState, ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
 import type { ProjectConversationSummary, ProjectHistoryMessage } from "../session/contracts.js"
-import { decodeHistoryToTimelineEntries, directoryBasename } from "../session/session-model.js"
+import { partitionSessions } from "@workbench/workbench-ui/sidebar"
+import { decodeHistoryToTimelineEntries } from "../session/session-model.js"
 
 /** 与服务端及待传账本一致的单条共享消息 UTF-8 字节上限（32 KiB）。 */
 export const SYNC_MESSAGE_LIMIT_BYTES = 32 * 1024
 
 const textEncoder = new TextEncoder()
-
-export type PersonalDirectoryGroup = {
-  readonly directoryKey: string
-  readonly directoryPath: string | null
-  readonly label: string
-  readonly records: readonly LocalConversationRecord[]
-}
 
 export type PublishTargetOption = {
   readonly workspaceId: string
@@ -63,98 +54,9 @@ export function partitionPersonalRecords(
   readonly archived: readonly LocalConversationRecord[]
   readonly publishedCount: number
 } {
-  const pinned: LocalConversationRecord[] = []
-  const personal: LocalConversationRecord[] = []
-  const archived: LocalConversationRecord[] = []
-  let publishedCount = 0
-  for (const record of records) {
-    if (record.shareStatus === "active") {
-      publishedCount += 1
-    } else if (record.archivedAtMs !== undefined) {
-      archived.push(record)
-    } else if (record.pinnedAtMs !== undefined) {
-      pinned.push(record)
-    } else {
-      personal.push(record)
-    }
-  }
-  pinned.sort((a, b) => (b.pinnedAtMs ?? 0) - (a.pinnedAtMs ?? 0) || b.conversationId.localeCompare(a.conversationId))
-  archived.sort((a, b) => (b.archivedAtMs ?? 0) - (a.archivedAtMs ?? 0) || b.conversationId.localeCompare(a.conversationId))
-  return { pinned, personal, archived, publishedCount }
-}
-
-/** 将本机个人会话按工程目录分组并按最近更新时间倒序排列。 */
-export function groupPersonalRecordsByDirectory(
-  records: readonly LocalConversationRecord[],
-): readonly PersonalDirectoryGroup[] {
-  const sorted = [...records].sort(
-    (a, b) => b.updatedAtMs - a.updatedAtMs || b.conversationId.localeCompare(a.conversationId),
-  )
-  const groups = new Map<string, { directoryPath: string | null; label: string; records: LocalConversationRecord[] }>()
-  for (const record of sorted) {
-    const dir = record.directoryPath?.trim() || null
-    const key = dir ?? "__unset__"
-    const existing = groups.get(key)
-    if (existing) {
-      existing.records.push(record)
-    } else {
-      groups.set(key, {
-        directoryPath: dir,
-        label: dir ? directoryBasename(dir) || dir : "未设置目录",
-        records: [record],
-      })
-    }
-  }
-  return [...groups.entries()].map(([directoryKey, value]) => ({
-    directoryKey,
-    directoryPath: value.directoryPath,
-    label: value.label,
-    records: value.records,
-  }))
-}
-
-/**
- * 将一段本机个人会话导出为 Markdown 文本（供「复制为 Markdown」菜单项使用）：
- * - 按 `sequenceStart` 升序逐轮输出 `## 用户` / `## 用户（追加）` / `## 助手` 小节，各节之间空一行；
- * - 附件只输出展示名（`label`），不输出任何绝对路径；图片折叠为 `[图片 ×N]` 一行；
- * - 终态为停止/失败时助手小节追加 `（本轮已停止）` / `（本轮失败：{failure}）`；
- * - 不输出引用标识与工具摘要；结尾保留单个换行符。
- */
-export function conversationToMarkdown(
-  title: string,
-  turns: readonly LocalConversationTurn[],
-  options: { readonly historyTrimmed?: boolean } = {},
-): string {
-  const sorted = [...turns].sort(
-    (a, b) => a.sequenceStart - b.sequenceStart || a.turnId.localeCompare(b.turnId),
-  )
-  const blocks: string[] = [`# ${title.trim() || "新会话"}`]
-  if (options.historyTrimmed) {
-    blocks.push("> 早期轮次已折叠或省略。")
-  }
-  for (const turn of sorted) {
-    const userLines = [`## 用户`, turn.userText]
-    if (turn.attachments?.length) {
-      userLines.push(`附件：${turn.attachments.map(item => item.label).join("、")}`)
-    }
-    if (turn.images?.length) {
-      userLines.push(`[图片 ×${turn.images.length}]`)
-    }
-    blocks.push(userLines.join("\n"))
-    for (const followUp of turn.followUps ?? []) {
-      blocks.push([`## 用户（追加）`, followUp.text].join("\n"))
-    }
-    const notice = turn.status === "cancelled"
-      ? "（本轮已停止）"
-      : turn.status === "failed"
-        ? `（本轮失败：${turn.failure ?? "未知原因"}）`
-        : null
-    const assistantContent = [turn.reply, notice].filter(Boolean).join("\n\n")
-    if (assistantContent) {
-      blocks.push([`## 助手`, assistantContent].join("\n"))
-    }
-  }
-  return `${blocks.join("\n\n")}\n`
+  const local = records.filter(record => record.shareStatus !== "active")
+  const { pinned, sessions, archived } = partitionSessions(local)
+  return { pinned, personal: sessions, archived, publishedCount: records.length - local.length }
 }
 
 /** 将本机独立存储 `LocalConversationTurn[]` 投影为通用对话时间线条目。 */
@@ -240,7 +142,7 @@ export function projectLocalConversationHistory(
   turns: readonly LocalConversationTurn[],
   owner: { readonly userId: string; readonly displayName: string },
   liveEntries: readonly ConversationTimelineEntry[] = [],
-  sentImages?: Readonly<Record<string, readonly PersonalDraftImage[]>>,
+  sentImages?: Readonly<Record<string, readonly DraftImage[]>>,
 ): readonly ConversationTimelineEntry[] {
   const cloudEntries = decodeHistoryToTimelineEntries(messages, owner, sentImages)
   const textOf = (message: ProjectHistoryMessage) => {
@@ -394,9 +296,9 @@ export function buildDefaultPublishBrief(
 export interface PersonalRuntimeState {
   readonly loaded: boolean
   readonly loadedScopeKey: string | null
-  readonly personal: ConversationPersonalState
+  readonly personal: ConversationViewState
   readonly providerId: string | null
-  readonly sentImages?: Readonly<Record<string, readonly PersonalDraftImage[]>>
+  readonly sentImages?: Readonly<Record<string, readonly DraftImage[]>>
 }
 
 /** 计算个人持久化密钥对应的团队/项目归属键，用于识别发布或停止共享后的范围切换。 */

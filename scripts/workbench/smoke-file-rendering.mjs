@@ -1,13 +1,10 @@
 /** 文件图标与安全 Markdown 预览的最小检查。 */
 import assert from "node:assert/strict"
-import { createRequire, register } from "node:module"
 import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { fileIconFor, Markdown, FilePanel, ConversationView } from "@workbench/workbench-ui"
 
-// 导入 ui 源码会引入 CSS；Node 冒烟时忽略样式，仍直接验证源码组件。
-register(`data:text/javascript,${encodeURIComponent('export function load(url, context, next) { return url.endsWith(".css") ? { format: "module", shortCircuit: true, source: "" } : next(url, context) }')}`, import.meta.url)
-const { fileIconFor, Markdown, ProjectFilePanel, ConversationView } = await import("../../desktop/src/ui/index.ts")
-const { renderToStaticMarkup } = createRequire(new URL("../../desktop/package.json", import.meta.url))("react-dom/server")
-const { resolveSessionFileReference } = await import("../../desktop/src/renderer/features/session/session-file-reference.ts")
+import { resolveSessionFileReference } from "@workbench/workbench-ui/session"
 
 assert.equal(fileIconFor("src/main.ts").type, "ts")
 assert.equal(fileIconFor("test.PY").type, "python")
@@ -43,16 +40,16 @@ assert.match(clickable, /aria-label="打开文件 docs\/a%20b.md#L5"/)
 assert.doesNotMatch(clickable, /aria-label="打开文件 javascript:/)
 
 const timeline = renderToStaticMarkup(createElement(ConversationView, {
-  scope: { namespace: "test", accountId: "a", workspaceId: "w", conversationId: "c" }, visible: true, contentRevision: 1,
+  scope: { namespace: "test", ownerId: "a", contextId: "w", conversationId: "c" }, visible: true, contentRevision: 1,
   entries: [{ kind: "tool", id: "tool", label: "读取文件", status: "completed", tone: "read", detail: { blocks: [{ kind: "paths", paths: ["src/main.ts"] }] } }],
-  personal: { scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null }, expandedTools: ["tool"], expandedOutputs: [], draft: { text: "", selectionStart: 0, selectionEnd: 0, revision: 0, referenceIds: [], attachmentIds: [] }, interactions: {} },
-  composer: { send: { enabled: false }, cancel: { enabled: false }, primaryActions: "none", commands: [], controls: [], projectTarget: null, references: [], attachments: [] },
-  interaction: null, actions: { onPersonalChange() {}, rendering: { openFile: async () => {} } },
+  viewState: { scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null }, expandedTools: ["tool"], expandedOutputs: [], draft: { text: "", selectionStart: 0, selectionEnd: 0, revision: 0, referenceIds: [], attachmentIds: [] }, interactions: {} },
+  composer: { send: { enabled: false }, cancel: { enabled: false }, primaryActions: "none", commands: [], controls: [], fileTarget: null, references: [], attachments: [] },
+  interaction: null, actions: { onViewChange() {}, rendering: { openFile: async () => {} } },
 }))
 assert.match(timeline, /aria-label="打开文件 src\/main.ts"/)
 
 const content = "# 文件标题\n\n**正文**\n\n<script>alert(1)</script>"
-const panel = (path, language) => renderToStaticMarkup(createElement(ProjectFilePanel, {
+const panel = (path, language) => renderToStaticMarkup(createElement(FilePanel, {
   scope: {}, path, view: { status: "ready", file: { path, language, content, sizeBytes: 60, lineCount: 5 } },
   refresh: { enabled: true }, onRefresh() {}, active: true, tabId: "tab", panelId: "panel",
 }))
@@ -65,7 +62,7 @@ const source = panel("example.txt", null)
 assert.match(source, /project-file-code-pre/)
 assert.doesNotMatch(source, /Markdown 显示方式/)
 
-const targeted = renderToStaticMarkup(createElement(ProjectFilePanel, {
+const targeted = renderToStaticMarkup(createElement(FilePanel, {
   scope: {}, path: "README.md", view: { status: "ready", file: { path: "README.md", language: "markdown", content, sizeBytes: 60, lineCount: 5 } },
   refresh: { enabled: true }, onRefresh() {}, active: true, tabId: "tab", panelId: "panel",
   preview: false, targetLine: { line: 2, endLine: 3, seq: 1 },

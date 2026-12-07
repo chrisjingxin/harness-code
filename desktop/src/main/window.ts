@@ -7,12 +7,14 @@ import { bindDesktopIpc } from "./desktop-ipc.js"
 import { bindCollaborationIpc } from "./collaboration-ipc.js"
 import type { LocalExecutionRuntime } from "./local-execution-coordinator.js"
 import type { DeepLinkBroker } from "./deep-link.js"
+import { trackRendererLifecycle } from "./main-safety.js"
 
 /** 创建基础窗口；开发 URL 必须是实际 electron-vite 本机端口，生产只读取本地页面。 */
 export function createWindow(
   onCloseAborted: () => void,
   execution?: LocalExecutionRuntime,
   deepLinkBroker?: DeepLinkBroker,
+  closeOptions?: { readonly isQuitting?: () => boolean; readonly isSignalQuit?: () => boolean },
 ): BrowserWindow {
   // 构建时固定开发标志，避免预览或生产进程继承开发环境变量后加载网络页面。
   const developmentUrl = import.meta.env.DEV ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -32,9 +34,11 @@ export function createWindow(
     ...(process.platform === "win32" ? { titleBarStyle: "hidden" as const, titleBarOverlay: { color: colors.background, symbolColor: colors.text, height: 48 } } : {}),
     webPreferences: { preload: fileURLToPath(new URL("../preload/index.cjs", import.meta.url)), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false },
   })
+  const untrackRenderer = trackRendererLifecycle(window)
+  window.once("closed", untrackRenderer)
   // 预览不挂载身份或执行端口，避免接触现有服务和本机执行。
   const selectionCapture = execution
-    ? bindCollaborationIpc(window, trustedUrl, onCloseAborted, execution, deepLinkBroker)
+    ? bindCollaborationIpc(window, trustedUrl, onCloseAborted, execution, deepLinkBroker, closeOptions)
     : undefined
   bindDesktopIpc(window, trustedUrl, selectionCapture, deepLinkBroker)
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }))

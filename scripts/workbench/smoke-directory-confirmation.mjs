@@ -1,6 +1,5 @@
 /** 目录确认定点冒烟：独立 Electron profile、正式页面/Hook 与受控宿主，不登录或访问模型。 */
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -9,11 +8,12 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as pause } from "node:timers/promises"
 import { build } from "esbuild"
+import { spawnManagedProcess } from "./electron-runner.mjs"
 
 const require = createRequire(import.meta.url)
 const repo = fileURLToPath(new URL("../..", import.meta.url))
 const root = await mkdtemp(join(tmpdir(), "hc218-confirm-click-"))
-let child, socket
+let managed, child, socket
 let logs = ""
 
 try {
@@ -27,11 +27,10 @@ try {
         import { createRoot } from "react-dom/client"
         import { LocalSessionPage } from "./desktop/src/renderer/features/session/local-session-page.tsx"
         import { useLocalExecution } from "./desktop/src/renderer/features/session/use-local-execution.ts"
-        import { EMPTY_PERSONAL_STATE } from "./desktop/src/renderer/features/session/session-model.ts"
+        import { EMPTY_CONVERSATION_VIEW_STATE } from "@workbench/workbench-ui/session"
         import { useProjectSessions } from "./desktop/src/renderer/features/session/use-project-sessions.ts"
         import { createSessionPageProvider } from "./desktop/src/renderer/features/session/session-provider.tsx"
-        import "./desktop/src/ui/theme.css"
-        import "./desktop/src/renderer/features/session/session.css"
+        import "@workbench/workbench-ui/styles.css"
         const scope = { namespace: "controlled", accountId: "controlled-user", workspaceId: null, projectId: null }
         const conversation = { conversationId: "controlled-conversation", projectId: null, ownerUserId: scope.accountId,
           title: "目录确认受控冒烟", status: "idle", briefText: "", briefSource: "rule", briefUpdatedAtMs: 0,
@@ -58,14 +57,14 @@ try {
           },
         }
         function Fixture() {
-          const [personal] = useState({ ...EMPTY_PERSONAL_STATE, draft: { ...EMPTY_PERSONAL_STATE.draft,
+          const [personal] = useState({ ...EMPTY_CONVERSATION_VIEW_STATE, draft: { ...EMPTY_CONVERSATION_VIEW_STATE.draft,
             text: "目录确认前保留的草稿", revision: 7, selectionStart: 11, selectionEnd: 11, referenceIds: ["fixed-reference"] } })
           const execution = useLocalExecution(host, scope, conversation.conversationId, config.directory, 0, "本人", () => { calls.accepted++ })!
           latest = config.answer === "port-throw" ? { ...execution, confirmDirectory: async () => { throw Error("受控页面确认异常") } } : execution
-          return <LocalSessionPage scope={{ ...scope, workspaceId: "__solo__", conversationId: conversation.conversationId }}
+          return <LocalSessionPage scope={{ namespace: scope.namespace, ownerId: scope.accountId, contextId: "__solo__", conversationId: conversation.conversationId }}
             executionScope={scope} visible={true} conversation={conversation} directoryPath={config.directory}
-            entries={[]} contentRevision={0} personal={personal} execution={latest} rendering={{}}
-            onPersonalChange={() => { calls.draftChanges++ }} onChooseDirectory={() => { calls.choose++ }} />
+            entries={[]} contentRevision={0} viewState={personal} execution={latest} rendering={{}}
+            onViewChange={() => { calls.draftChanges++ }} onChooseDirectory={() => { calls.choose++ }} />
         }
         const projectScope = { ...scope, workspaceId: "controlled-team", projectId: "controlled-project" }
         const projectConversation = { ...conversation, projectId: projectScope.projectId }
@@ -124,7 +123,13 @@ try {
     app.on("window-all-closed", () => app.quit())
   `)
   const env = { PATH: process.env.PATH, TMPDIR: tmpdir() }
-  child = spawn(require("electron"), ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", join(root, "main.cjs")], { env, stdio: ["ignore", "pipe", "pipe"] })
+  const profileDir = join(root, "profile")
+  managed = spawnManagedProcess(
+    require("electron"),
+    [`--user-data-dir=${profileDir}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", join(root, "main.cjs")],
+    { env, stdio: ["ignore", "pipe", "pipe"], trapParentSignals: true, graceMs: 2500 },
+  )
+  child = managed.child
   child.stdout.on("data", data => { logs += data })
   child.stderr.on("data", data => { logs += data })
 
@@ -226,10 +231,6 @@ try {
   throw error
 } finally {
   socket?.close()
-  if (child && child.exitCode === null && child.signalCode === null) {
-    const exited = once(child, "exit")
-    child.kill("SIGTERM")
-    await Promise.race([exited, pause(2000)])
-  }
+  if (managed) await managed.stop("finally")
   await rm(root, { recursive: true, force: true })
 }

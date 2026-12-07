@@ -14,6 +14,8 @@ import { bindWorkspaceIpc } from "./workspace-ipc.js"
 import { app, safeStorage, dialog, shell } from "electron"
 import type { BrowserWindow } from "electron"
 import { createHash, randomUUID } from "node:crypto"
+import { isRendererReachable, safeSendToWindow } from "./main-safety.js"
+import { createWindowCloseCoordinator } from "./window-close.js"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type {
@@ -269,6 +271,7 @@ export function bindCollaborationIpc(
   onCloseAborted: () => void,
   runtime: LocalExecutionRuntime,
   deepLinkBroker?: DeepLinkBroker,
+  closeOptions?: { readonly isQuitting?: () => boolean; readonly isSignalQuit?: () => boolean },
 ) {
   const origin = process.env.WORKBENCH_SERVICE_ORIGIN
   const userData = app.getPath("userData")
@@ -314,8 +317,8 @@ export function bindCollaborationIpc(
               notice.syncedSequence,
             ).catch(() => {})
           }
-          if (identity.personalIdentity()?.accountId === notice.scope.accountId && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-            try { window.webContents.send("workbench:local-execution:notice", notice) } catch { /* 窗口可能正好关闭。 */ }
+          if (identity.personalIdentity()?.accountId === notice.scope.accountId) {
+            safeSendToWindow(window, "workbench:local-execution:notice", notice)
           }
         },
       )
@@ -353,10 +356,9 @@ export function bindCollaborationIpc(
       return detail.ok && detail.value.conversation.ownerUserId === scope.accountId
     },
     onFeedback: feedback => {
-      if (window.isDestroyed() || window.webContents.isDestroyed()) return
       const result = feedback.result
       const failed = ["error", "conflict", "unavailable"].includes(result.status)
-      window.webContents.send("workbench:local-execution:notice", {
+      safeSendToWindow(window, "workbench:local-execution:notice", {
         kind: "context-tool", scope: feedback.scope, bindingId: feedback.bindingId, requestId: feedback.turnId,
         tool: {
           id: feedback.toolId, kind: "other", title: "message" in result ? result.message : "已读取项目记忆。",
@@ -370,7 +372,7 @@ export function bindCollaborationIpc(
     localConversations, personal, memory: context.store, workerUrl: new URL("./search-index-worker.js", import.meta.url) })
   localConversations.prepareReferenceStore(() => search.prepareReferences())
   const unwatchSearch = search.onChanged(status => {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send("workbench:search:changed", status)
+    safeSendToWindow(window, "workbench:search:changed", status)
   })
   const unbindContext = bindWorkbenchContextIpc(window, trustedUrl, identity, context)
   const localImages = new LocalImageStore(join(app.getPath("userData"), "local-images"))
@@ -392,8 +394,8 @@ export function bindCollaborationIpc(
     personal,
     localConversations,
     onLocalConversationChanged: conversationId => {
-      if (identity.personalIdentity() && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        try { window.webContents.send("workbench:local-conversations:changed", { conversationId }) } catch { /* 窗口可能正在关闭。 */ }
+      if (identity.personalIdentity()) {
+        safeSendToWindow(window, "workbench:local-conversations:changed", { conversationId })
       }
     },
     contextAssembler: context,
@@ -415,7 +417,7 @@ export function bindCollaborationIpc(
     },
   })
   const knowledgeDrafts=new KnowledgeDraftService(identity,localConversations,runtime,context,(scope,path,provider)=>execution.prepare(scope,path,provider),state=>{
-    if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send("workbench:knowledge-drafts:state",state)
+    safeSendToWindow(window,"workbench:knowledge-drafts:state",state)
   },personal)
   const taskDelivery = new TaskDeliveryService(identity, uploads, execution)
   const unbindKnowledgeDrafts=bindKnowledgeDraftIpc(window,trustedUrl,knowledgeDrafts)
@@ -446,7 +448,7 @@ export function bindCollaborationIpc(
       return result.canceled ? null : result.filePath ?? null
     },
     notify: notice => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(attachmentChannels.notice, notice)
+      safeSendToWindow(window, attachmentChannels.notice, notice)
     },
   })
   const unbindAttachments = bindAttachmentsIpc(window, trustedUrl, attachmentService)
@@ -460,7 +462,7 @@ export function bindCollaborationIpc(
     }
     uploads?.useAccount(state.status === "signedIn" ? state.user.id : null)
     deepLinkBroker?.setSignedIn(state.status === "signedIn")
-    if (!window.isDestroyed()) window.webContents.send("collaboration:state", state)
+    safeSendToWindow(window, "collaboration:state", state)
   })
 
   const ipc = createCollaborationIpcRegistrar({
@@ -599,44 +601,90 @@ export function bindCollaborationIpc(
   ipc.handleRaw("personal:rename-conversation", 2, (key, title) => personal.renameConversation(key, title),
     () => ({ ok: false, message: "无法保存会话标题。" }))
 
-  let allowedToClose = false
-  let closeRequest: string | null = null
-  let closeTimer: ReturnType<typeof setTimeout> | null = null
-  const closeFailed = (executionFailed = false) => {
-    closeRequest = null
-    if (closeTimer) clearTimeout(closeTimer)
-    closeTimer = null
-    onCloseAborted()
-    if (!window.isDestroyed()) {
-      if (executionFailed) dialog.showErrorBox("本机 Agent 未确认停止", "请稍后再次关闭窗口。")
-      else dialog.showErrorBox("个人视图未保存", "请检查应用数据目录，然后再次关闭窗口。")
-    }
-  }
-  window.on("close", event => {
-    if (allowedToClose) return
-    event.preventDefault()
-    if (closeRequest) return
-    closeRequest = randomUUID()
-    closeTimer = setTimeout(closeFailed, 10000)
-    window.webContents.send("personal:prepare-close", closeRequest)
+  const contents = window.webContents
+  let rendererReady = false
+  const closeCoordinator = createWindowCloseCoordinator({
+    createRequestId: randomUUID,
+    isWindowDestroyed: () => window.isDestroyed(),
+    isRendererReachable: () => isRendererReachable(window),
+    isRendererReady: () => rendererReady,
+    isQuitting: () => closeOptions?.isQuitting?.() ?? false,
+    isSignalQuit: () => closeOptions?.isSignalQuit?.() ?? false,
+    sendPrepareClose: request => safeSendToWindow(window, "personal:prepare-close", request),
+    flushPersonal: () => personal.flush(),
+    disposeResources: async () => {
+      let firstError: unknown
+      try { await knowledgeDrafts.dispose() } catch (error) { firstError = error }
+      try { await execution.dispose() } catch (error) { firstError ??= error }
+      if (firstError !== undefined) throw firstError
+    },
+    allowAndClose: force => {
+      if (window.isDestroyed()) return
+      if (force) window.destroy()
+      else window.close()
+    },
+    onCloseAborted,
+    onFailure: async context => {
+      if (window.isDestroyed()) return "force-close"
+      const actionLabel = context.quitting ? "仍然退出" : "仍然关闭"
+      const message = context.reason === "execution-dispose-failed"
+        ? "本机 Agent 未确认停止"
+        : context.reason === "renderer-timeout"
+          ? "页面未响应"
+          : "个人视图未保存"
+      const detail = context.reason === "execution-dispose-failed"
+        ? (context.rendererUnavailable
+            ? "页面已失效，主进程已尝试保存已接收的个人视图，但本机 Agent 尚未确认停止。你可以稍后再试，或直接强制关闭。"
+            : "个人视图已保存，但本机 Agent 尚未确认停止。你可以取消后稍后再试，或直接强制关闭。")
+        : context.reason === "renderer-timeout"
+          ? (context.mainFlushed
+              ? "等待页面保存回执超时。主进程已落盘此前接收的个人视图，未发送的界面草稿可能丢失。"
+              : "等待页面保存回执超时，且主进程落盘个人视图失败。你可以取消后检查应用数据目录，或直接强制关闭。")
+          : context.rendererUnavailable
+            ? "页面已失效，且主进程落盘已接收的个人视图失败。你可以取消后检查应用数据目录，或直接强制关闭。"
+            : "请检查应用数据目录后重试；如确需立即离开，可选择直接关闭（未保存的更改可能丢失）。"
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        message,
+        detail,
+        buttons: ["取消", actionLabel],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return response === 1 ? "force-close" : "abort"
+    },
   })
-  ipc.handleRaw("personal:close-ready", 2, async (request, ready) => {
-    if (typeof request !== "string" || request !== closeRequest || typeof ready !== "boolean") return
-    if (!ready) { closeFailed(); return }
-    const flushed = await personal.flush()
-    // 超时后的旧结果不能取消用户发起的下一次关窗。
-    if (request !== closeRequest) return
-    if (!flushed) { closeFailed(); return }
-    try { await knowledgeDrafts.dispose(); await execution.dispose() }
-    catch { closeFailed(true); return }
-    if (request !== closeRequest) return
-    if (closeTimer) clearTimeout(closeTimer)
-    closeTimer = null; closeRequest = null; allowedToClose = true
-    if (!window.isDestroyed()) window.close()
-  }, () => undefined)
+  const markReady = () => { rendererReady = true }
+  const markUnavailableForClose = () => {
+    rendererReady = false
+    closeCoordinator.handleRendererUnavailable()
+  }
+  const onCloseNavigation = (details: Electron.WebContentsDidStartNavigationEventParams) => {
+    if (details.isMainFrame && !details.isSameDocument) markUnavailableForClose()
+  }
+  const onCloseFailLoad = (_event: unknown, errorCode: number, _desc: string, _url: string, isMainFrame: boolean) => {
+    if (isMainFrame && errorCode !== -3) markUnavailableForClose()
+  }
+  contents.on("dom-ready", markReady)
+  contents.on("did-finish-load", markReady)
+  contents.on("did-start-navigation", onCloseNavigation)
+  contents.on("render-process-gone", markUnavailableForClose)
+  contents.on("did-fail-load", onCloseFailLoad)
+  window.on("close", event => {
+    closeCoordinator.handleClose(() => event.preventDefault())
+  })
+  ipc.handleRaw("personal:close-ready", 2, (request, ready) => closeCoordinator.handleCloseReady(request, ready), () => undefined)
 
   window.once("closed", () => {
-    if (closeTimer) clearTimeout(closeTimer)
+    closeCoordinator.dispose()
+    if (!contents.isDestroyed()) {
+      contents.removeListener("dom-ready", markReady)
+      contents.removeListener("did-finish-load", markReady)
+      contents.removeListener("did-start-navigation", onCloseNavigation)
+      contents.removeListener("render-process-gone", markUnavailableForClose)
+      contents.removeListener("did-fail-load", onCloseFailLoad)
+    }
     unbindKnowledgeDrafts()
     void knowledgeDrafts.dispose().catch(()=>{})
     taskDelivery.dispose()

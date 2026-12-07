@@ -1,3 +1,8 @@
+import { NewSessionPage, NEW_SESSION_DRAFT_ID } from "@workbench/workbench-ui/session"
+import type { DesktopNavId } from "./features/project-navigation/contracts.js"
+import { IconBook2, IconHome, IconInbox, IconLayoutKanban, IconSearch, IconSettings } from "@tabler/icons-react"
+import { WorkbenchRail, type RailNavItem } from "@workbench/workbench-ui/layout"
+import { WorkbenchAccountMenu } from "./features/identity/workbench-account-menu.js"
 /**
  * 正式窗口装配（HC-255 统一单壳层：56px Rail + 304px 双模次级侧栏 + 1200px 宽屏业务页）：
  * 1. 登录即用与断网续用：已确认账号（含断网只读快照 `lastKnownUser`）立即进入双轨工作台，未登录/连接异常展示内联登录引导卡；
@@ -28,8 +33,12 @@ import type {
   WorkbenchDeepLinkTarget,
   ZoomAction,
 } from "../shared/index.js"
-import { ACCENT_OPTIONS, AppRail, DEFAULT_ACCENT, IdentityPanel, ProjectNavigation, WorkbenchLayout, useCollaborationIdentity } from "../ui/index.js"
-import type { AccentId, NavigationInboxView, NavigationSpaceKind, NavigationWorkspaceItem, WorkbenchNavId } from "../ui/index.js"
+import { ACCENT_OPTIONS, BrandMark, DEFAULT_ACCENT } from "@workbench/workbench-ui/common"
+import { IdentityPanel, useCollaborationIdentity } from "./features/identity/index.js"
+import { ProjectNavigation } from "./features/project-navigation/project-navigation.js"
+import { WorkbenchLayout } from "@workbench/workbench-ui/layout"
+import type { AccentId } from "@workbench/workbench-ui/common"
+import type { NavigationInboxView, NavigationSpaceKind, NavigationWorkspaceItem } from "./features/project-navigation/project-navigation.js"
 import {
   resolveFallbackTeamPageForTopNav,
   resolveReturnToInboxOnNav,
@@ -40,7 +49,6 @@ import type { DualTrackNavigationProps, ProjectPageProviders } from "./features/
 import { LocalSessionPage, createSessionPageProvider, useProjectSessions } from "./features/session/index.js"
 import type { LocalSessionExecutionPort, ProjectConversationSummary } from "./features/session/index.js"
 import {
-  PersonalNewSessionPage,
   PublishConversationDialog,
   SessionMetaHeader,
   StopSharingDialog,
@@ -53,7 +61,7 @@ import {
   useLocalAttention,
   type LocalAttentionItem,
 } from "./features/inbox/index.js"
-import { directoryBasename, formatShortTime } from "./features/session/session-model.js"
+import { directoryBasename, formatShortTime } from "@workbench/workbench-ui/common"
 import { createCollaborationPageProviders } from "./features/collaboration/collaboration-pages.js"
 import { SharedAttachments } from "./features/collaboration/attachments/shared-attachments.js"
 import { useCollaborationMetadata } from "./features/collaboration/metadata.js"
@@ -73,9 +81,6 @@ import type { ReferenceActions } from "./features/collaboration/references/conve
 import { PersonalPersistence } from "./personal-persistence.js"
 import { resolveUserPhoto } from "./demo-avatars.js"
 import { ADMIN_SECTION_META, AdminPage, AdminSidebar, type AdminSectionId } from "./features/admin/index.js"
-import "../ui/layout/layout.css"
-import "../ui/navigation/navigation.css"
-import "../ui/conversation/conversation.css"
 import "./features/personal-sessions/personal-sessions.css"
 import "./desktop-workbench.css"
 
@@ -334,7 +339,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const [personalSearch, setPersonalSearch] = useState("")
   const [personalIncludeArchived, setPersonalIncludeArchived] = useState(false)
   const [pendingReveal, setPendingReveal] = useState<PendingReveal | null>(null)
-  const [topNav, setTopNav] = useState<WorkbenchNavId>("chat")
+  const [topNav, setTopNav] = useState<DesktopNavId>("chat")
   const [adminSection, setAdminSection] = useState<AdminSectionId>("appearance")
   const [assetReveal, setAssetReveal] = useState<{ workspaceId: string; proposalId: string; token: number } | null>(null)
   const [landingConversationId, setLandingConversationId] = useState<string | null>(null)
@@ -354,7 +359,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
   const [leftWidthPx, setLeftWidthPx] = useState(304)
   const [rightOpen, setRightOpen] = useState(true)
   const [rightWidthPx, setRightWidthPx] = useState(340)
-  const syncTeamPageOnNavRef = useRef<(next: WorkbenchNavId, targetSpace?: NavigationSpaceKind) => void>(() => {})
+  const syncTeamPageOnNavRef = useRef<(next: DesktopNavId, targetSpace?: NavigationSpaceKind) => void>(() => {})
 
   useEffect(() => () => {
     if (landingTimerRef.current) clearTimeout(landingTimerRef.current)
@@ -370,7 +375,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
   }, [])
 
   const selectTopNav = useCallback((
-    next: WorkbenchNavId,
+    next: DesktopNavId,
     targetSpace?: NavigationSpaceKind,
     options?: { readonly preserveTeamPage?: boolean; readonly preserveReturnToInbox?: boolean },
   ) => {
@@ -583,13 +588,13 @@ function ConfirmedUserWorkbench(props: Hosts & {
     remove: id => {
       const record = personalSessions.selectedRecord
       if (!record) return
-      personalSessions.onPersonalChange({ namespace: "desktop-personal", accountId: user.id, workspaceId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
+      personalSessions.onViewChange({ namespace: "desktop-personal", ownerId: user.id, contextId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
         { kind: "draft-references", referenceIds: personalSessions.selectedPersonalState.draft.referenceIds.filter(value => value !== id) })
     },
     replace: (id, replacementId) => {
       const record = personalSessions.selectedRecord
       if (!record) return
-      personalSessions.onPersonalChange({ namespace: "desktop-personal", accountId: user.id, workspaceId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
+      personalSessions.onViewChange({ namespace: "desktop-personal", ownerId: user.id, contextId: record.workspaceId ?? "__solo__", conversationId: record.conversationId },
         { kind: "draft-references", referenceIds: personalSessions.selectedPersonalState.draft.referenceIds.map(value => value === id ? replacementId : value) })
     },
   })
@@ -637,8 +642,12 @@ function ConfirmedUserWorkbench(props: Hosts & {
         title: rec.title || "新会话",
         timeLabel: formatShortTime(rec.updatedAtMs),
         status: rec.status,
-        shareStatus: rec.shareStatus,
-        hasDirectory: Boolean(rec.directoryPath?.trim()),
+        publishable: rec.shareStatus === "local_only",
+        ...(rec.shareStatus === "stopped" ? {
+          badge: { text: "已停止同步", tone: "warn" as const },
+          deleteDisabledReason: "该会话在团队侧仍有记录，暂不能删除",
+        } : { statusLabel: "本机" }),
+                hasDirectory: Boolean(rec.directoryPath?.trim()),
       })),
     })),
     [personalPartition.groups],
@@ -654,8 +663,12 @@ function ConfirmedUserWorkbench(props: Hosts & {
       title: rec.title || "新会话",
       timeLabel: formatShortTime(rec.updatedAtMs),
       status: rec.status,
-      shareStatus: rec.shareStatus,
-      pinned: true,
+      publishable: rec.shareStatus === "local_only",
+      ...(rec.shareStatus === "stopped" ? {
+        badge: { text: "已停止同步", tone: "warn" as const },
+        deleteDisabledReason: "该会话在团队侧仍有记录，暂不能删除",
+      } : { statusLabel: "本机" }),
+            pinned: true,
       directoryLabel: personalDirectoryLabel(rec.directoryPath),
       hasDirectory: Boolean(rec.directoryPath?.trim()),
     })),
@@ -667,8 +680,12 @@ function ConfirmedUserWorkbench(props: Hosts & {
       title: rec.title || "新会话",
       timeLabel: formatShortTime(rec.archivedAtMs ?? rec.updatedAtMs),
       status: rec.status,
-      shareStatus: rec.shareStatus,
-      archived: true,
+      publishable: rec.shareStatus === "local_only",
+      ...(rec.shareStatus === "stopped" ? {
+        badge: { text: "已停止同步", tone: "warn" as const },
+        deleteDisabledReason: "该会话在团队侧仍有记录，暂不能删除",
+      } : { statusLabel: "本机" }),
+            archived: true,
       directoryLabel: personalDirectoryLabel(rec.directoryPath),
       hasDirectory: Boolean(rec.directoryPath?.trim()),
     })),
@@ -821,7 +838,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
     isBoardActive: Boolean(hasTeamOnline && topNav === "board"),
   })
 
-  syncTeamPageOnNavRef.current = (next: WorkbenchNavId, targetSpace?: NavigationSpaceKind) => {
+  syncTeamPageOnNavRef.current = (next: DesktopNavId, targetSpace?: NavigationSpaceKind) => {
     if (!hasTeamOnline) return
     const nextSpace = targetSpace ?? activeSpace
     const pageKind = team.slots.page.kind
@@ -1033,8 +1050,8 @@ function ConfirmedUserWorkbench(props: Hosts & {
     const activePort = personalSessions.localExecutionPort ?? props.execution ?? fallbackExecutionPort
     const uiScope = {
       namespace: "desktop-personal",
-      accountId: user.id,
-      workspaceId: selectedRecord.workspaceId ?? "__solo__",
+      ownerId: user.id,
+      contextId: selectedRecord.workspaceId ?? "__solo__",
       conversationId: selectedRecord.conversationId,
     }
     const headerBar = (
@@ -1053,7 +1070,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
     personalStageNode = (
       <LocalSessionPage
         scope={uiScope}
-        executionScope={personalSessions.selectedExecutionScope ?? undefined}
+        executionScope={personalSessions.selectedExecutionScope ?? { namespace: "desktop-personal", accountId: user.id, workspaceId: selectedRecord.workspaceId, projectId: selectedRecord.projectId }}
         headerBar={headerBar}
         attachmentsSlot={props.attachments && !isOffline && selectedRecord.workspaceId && selectedRecord.projectId
           ? <SharedAttachments key={JSON.stringify([user.id, selectedRecord.workspaceId, selectedRecord.projectId, selectedRecord.conversationId])}
@@ -1069,7 +1086,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
         revealTarget={personalSessions.searchRevealTarget}
         hooks={{ references: localSearchReferences.views, onReferenceAction: (_scope, id, action) => localSearchReferences.onAction(id, action) }}
         contentRevision={personalSessions.selectedContentRevision}
-        personal={personalSessions.selectedPersonalState}
+        viewState={personalSessions.selectedPersonalState}
         execution={activePort}
         rendering={personalSessions.rendering}
         centralFiles={personalSessions.getCentralFiles()}
@@ -1079,26 +1096,26 @@ function ConfirmedUserWorkbench(props: Hosts & {
         onChooseLocalDirectories={() => personalSessions.chooseLocalDirectories(selectedRecord.conversationId)}
         onOpenChangesPanel={() => personalSessions.openChangesPanel(selectedRecord.conversationId)}
         onRefreshGitStatus={() => personalSessions.refreshGitStatus(selectedRecord.conversationId)}
-        onPersonalChange={personalSessions.onPersonalChange}
+        onViewChange={personalSessions.onViewChange}
         onRequestFileCandidates={personalSessions.requestFileCandidates}
         onOpenFile={personalSessions.openFile}
       />
     )
   } else {
     personalStageNode = (
-      <PersonalNewSessionPage
-        accountId={user.id}
+      <NewSessionPage
+        scope={{ namespace: "desktop-personal", ownerId: user.id, contextId: "__solo__", conversationId: NEW_SESSION_DRAFT_ID }}
+        labels={{ region: "新建个人会话", start: "开始个人会话" }}
         visible={personalChatActive}
         draft={personalSessions.newDraft}
         busy={personalSessions.createBusy}
         errorMessage={personalSessions.createError}
         providers={personalSessions.preflightProviders?.providers}
-        checkingProviders={personalSessions.checkingProviders}
-        defaultProviderId={personalSessions.preflightProviders?.defaultProviderId}
+        selectedProviderId={personalSessions.newDraft.providerId ?? personalSessions.preflightProviders?.defaultProviderId ?? undefined}
+        preflight={{ providers: personalSessions.preflightProviders?.providers, checking: personalSessions.checkingProviders,
+          onRefresh: () => { void personalSessions.refreshProviders() }, onOpenSettings: () => { setAdminSection("agents"); selectTopNav("admin") } }}
         recentDirectories={personalSessions.recentDirectories}
         rendering={personalSessions.rendering}
-        onRefreshProviders={() => { void personalSessions.refreshProviders() }}
-        onOpenSettings={() => { setAdminSection("agents"); selectTopNav("admin") }}
         onChooseDirectory={personalSessions.chooseNewDirectory}
         onSelectDirectory={personalSessions.selectNewDirectory}
         onSelectProvider={personalSessions.selectNewProvider}
@@ -1173,7 +1190,7 @@ function ConfirmedUserWorkbench(props: Hosts & {
       : topNav === "admin"
         ? {
             title: ADMIN_SECTION_META[adminSection].title,
-            projectName: "管理与设置",
+            breadcrumb: "管理与设置",
             subtitle: isOffline ? "离线 · 本机设置" : workspace?.name ?? "个人设置",
           }
         : topNav === "board"
@@ -1342,22 +1359,36 @@ function ConfirmedUserWorkbench(props: Hosts & {
     )}
   </>
 
+  const railItems: readonly RailNavItem[] = [
+    { id: "chat", label: "工作台（个人 & 团队会话）", icon: <IconHome size={18} aria-hidden="true" />,
+      active: topNav === "chat", dot: hasTeamOnline && team.hasPeerUpdates && topNav !== "chat" ? "accent" : undefined,
+      onSelect: () => selectTopNav("chat") },
+    { id: "inbox", label: "Inbox · 全局待办收件箱", icon: <IconInbox size={18} aria-hidden="true" />,
+      active: topNav === "inbox", badge: cloudActionCount,
+      dot: localAttentionItems.length > 0 && topNav !== "inbox" ? "warn" : undefined,
+      onSelect: () => selectTopNav("inbox") },
+    { id: "board", label: "项目看板与任务", icon: <IconLayoutKanban size={18} aria-hidden="true" />,
+      active: topNav === "board", onSelect: () => selectTopNav("board") },
+    { id: "knowledge", label: "团队知识库", icon: <IconBook2 size={18} aria-hidden="true" />,
+      active: topNav === "knowledge", onSelect: () => selectTopNav("knowledge") },
+  ]
   const railNode = (
-    <AppRail
-      activeNav={topNav}
-      onSelectNav={nav => selectTopNav(nav)}
-      inboxCount={cloudActionCount}
-      localAttentionCount={localAttentionItems.length}
-      hasChatUpdates={Boolean(hasTeamOnline && team.hasPeerUpdates)}
-      accountName={user.userName}
-      accountPhoto={resolveUserPhoto(user)}
-      accountRole={hasTeamOnline ? team.slots.navigationView.accountRole ?? null : null}
-      online={!isOffline}
-      hasTeam={workspaces.length > 0}
-      themeMode={props.preferences.state.themeMode}
-      onSetThemeMode={mode => { void props.preferences.setThemeMode(mode) }}
-      onOpenCommandPalette={openCommandPalette}
-      onSignOut={() => { void props.identity.signOut() }}
+    <WorkbenchRail items={railItems}
+      brand={<div className="lf-brand-mark" title="Harness Code 协作工作台"><BrandMark /></div>}
+      utilityItems={[
+        { id: "search", label: "全局命令面板", title: "全局命令面板 (⌘K)", icon: <IconSearch size={17} aria-hidden="true" />, onSelect: openCommandPalette },
+        { id: "admin", label: "管理与设置", icon: <IconSettings size={18} aria-hidden="true" />,
+          active: topNav === "admin", onSelect: () => selectTopNav("admin") },
+      ]}
+      footer={<WorkbenchAccountMenu displayName={user.userName} avatarUrl={resolveUserPhoto(user)}
+        offline={isOffline || workspaces.length === 0}
+        statusText={isOffline ? "离线快照 · 个人会话可用"
+          : workspaces.length === 0 ? "未加入团队 · 仅本机"
+          : team.slots.navigationView.accountRole || "已连接协作服务"}
+        themeMode={props.preferences.state.themeMode}
+        onSetThemeMode={mode => { void props.preferences.setThemeMode(mode) }}
+        onSettings={() => selectTopNav("admin")}
+        onSignOut={() => { void props.identity.signOut() }} />}
     />
   )
 
@@ -1532,7 +1563,7 @@ function useTeamWorkspaceBridge(props: {
   cloudActionCount: number
   returnToInbox: boolean
   onSelectNav(
-    nav: WorkbenchNavId,
+    nav: DesktopNavId,
     targetSpace?: NavigationSpaceKind,
     options?: { readonly preserveTeamPage?: boolean; readonly preserveReturnToInbox?: boolean },
   ): void
@@ -2123,7 +2154,7 @@ function WindowPreferences({ state, accent, density, error, setThemeMode, setAcc
             className={`swatch${accent === opt.id ? " is-on" : ""}`}
             onClick={() => setAccent(opt.id)}
           >
-            <span className="swatch-chip" style={{ background: opt.swatch[state.colorScheme] }} aria-hidden="true" />
+            <span className="swatch-chip" style={{ background: `var(--accent-${opt.id})` }} aria-hidden="true" />
             <span>{opt.label}</span>
           </button>
         ))}

@@ -9,36 +9,26 @@
  */
 import type { ReactElement, ReactNode } from "react"
 import type { UserSummary } from "@workbench/collaboration-client/types"
-import type { LocalConversationTurn, PersonalDraftImage } from "../../../shared/index.js"
+import type { LocalConversationTurn, DraftImage } from "../../../shared/index.js"
 import { projectLocalConversationHistory } from "../personal-sessions/personal-sessions-model.js"
-import type {
-  CollaborationContextView,
-  ConversationActions,
-  ConversationPersonalChange,
-  ConversationPersonalState,
-  ConversationScope,
-  RenderingActions,
-  WorkbenchRightSlot,
-} from "../../../ui/index.js"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { WorkbenchHeaderContext, WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
+import type { ConversationActions, ConversationViewChange, ConversationViewState } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
 import { UserAvatar } from "../collaboration-views/index.js"
 import type { ProjectPage, ProjectPageProvider, ProjectNavigationScope } from "../project-navigation/contracts.js"
-import type { LocalSessionExecutionPort, NewSessionDraft, ProjectConversationSummary, SessionExternalHooks, SessionKind, SessionSyncState } from "./contracts.js"
+import type { LocalSessionExecutionPort, ProjectConversationSummary, SessionExternalHooks, SessionKind, SessionSyncState } from "./contracts.js"
+import type { NewSessionDraft } from "@workbench/workbench-ui/session"
 import { LocalSessionPage } from "./local-session-page.js"
-import type { SessionCentralFilesState } from "./session-center.js"
-import type { LocalDirectoryGitSummary } from "./use-local-directory.js"
-import { NewSessionPage } from "./new-session-page.js"
+import type { SessionCentralFilesState } from "@workbench/workbench-ui/session"
+import type { DirectoryGitSummary } from "@workbench/workbench-ui/session"
+import { NewSessionPage, NEW_SESSION_DRAFT_ID } from "@workbench/workbench-ui/session"
 import { RemoteSessionPage } from "./remote-session-page.js"
-import "./session.css"
-import {
-  EMPTY_PERSONAL_STATE,
-  applyConversationPersonalChange,
-  classifyConversation,
-  decodeHistoryToTimelineEntries,
-  deriveSyncStatus,
-  emptySyncState,
-} from "./session-model.js"
+import "./remote-session.css"
+import { classifyConversation, decodeHistoryToTimelineEntries, deriveSyncStatus, emptySyncState } from "./session-model.js"
+import { EMPTY_CONVERSATION_VIEW_STATE } from "@workbench/workbench-ui/session"
 
-export { EMPTY_PERSONAL_STATE, applyConversationPersonalChange }
+
 
 export type SessionPageController = {
   readonly projectName: string
@@ -49,8 +39,8 @@ export type SessionPageController = {
   onSyncSearchHit?(conversationId: string): Promise<import("./contracts.js").SearchRevealResult>
   onCloseSearchReveal?(conversationId: string): void
   readonly localTurnsByConversation?: Readonly<Record<string, readonly LocalConversationTurn[]>>
-  readonly personalStates: Readonly<Record<string, ConversationPersonalState>>
-  readonly sentImagesByConversation?: Readonly<Record<string, Readonly<Record<string, readonly PersonalDraftImage[]>>>>
+  readonly personalStates: Readonly<Record<string, ConversationViewState>>
+  readonly sentImagesByConversation?: Readonly<Record<string, Readonly<Record<string, readonly DraftImage[]>>>>
   readonly directories: Readonly<Record<string, string | null>>
   readonly recentDirectories?: readonly string[]
   readonly newDraft: NewSessionDraft
@@ -74,12 +64,12 @@ export type SessionPageController = {
   onSelectSessionDirectory?(conversationId: string, directoryPath: string): void
   onChooseLocalFiles?(conversationId: string): void
   onChooseLocalDirectories?(conversationId: string): void
-  getGitSummary?(conversationId: string): LocalDirectoryGitSummary | null
+  getGitSummary?(conversationId: string): DirectoryGitSummary | null
   onOpenChangesPanel?(conversationId: string): void
   onRefreshGitStatus?(conversationId: string): void
   onSyncConversation(conversationId: string): void
   onRefreshBrief(conversationId: string): void
-  onPersonalChange(scope: ConversationScope, change: ConversationPersonalChange): void
+  onViewChange(scope: ConversationScope, change: ConversationViewChange): void
   onCapabilitySelect?: ConversationActions["onCapabilitySelect"]
   onRequestFileCandidates?: ConversationActions["onRequestFileCandidates"]
   onOpenFile?: ConversationActions["onOpenFile"]
@@ -116,10 +106,13 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
               : "Agent 暂不可用 · 仅支持草稿"
         return (
           <NewSessionPage
-            scope={scope}
+            scope={{ namespace: scope.namespace, ownerId: scope.accountId, contextId: scope.workspaceId, conversationId: NEW_SESSION_DRAFT_ID }}
+            fileTarget={{ targetId: scope.projectId, rootId: scope.accountId }}
+            labels={{ placeholder: "输入你想推进的事项，输入 @ 引用项目会话或团队知识…",
+              emptyDraft: "请输入事项或加入引用材料", mentionUnavailable: "协作引用暂不可用" }}
             visible={visible}
-            hooks={controller.hooks}
-            projectName={controller.projectName}
+            extensions={{ ...controller.hooks, composerExtraSlot: controller.hooks?.composerExtra, mentionBadgeLabel: "项目协作" }}
+            contextLabel={controller.projectName}
             draft={controller.newDraft}
             busy={controller.newSessionBusy}
             canCreateConversation={controller.canCreateConversation}
@@ -191,16 +184,17 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
       )
       const convScope: ConversationScope = {
         namespace: scope.namespace,
-        accountId: scope.accountId,
-        workspaceId: scope.workspaceId,
+        ownerId: scope.accountId,
+        contextId: scope.workspaceId,
         conversationId: conversation.conversationId,
       }
-      const personal = controller.personalStates[conversation.conversationId] ?? EMPTY_PERSONAL_STATE
+      const personal = controller.personalStates[conversation.conversationId] ?? EMPTY_CONVERSATION_VIEW_STATE
 
       if (isLocal) {
         return (
           <LocalSessionPage
             scope={convScope}
+            executionScope={scope}
             headerBar={controller.renderSessionHeader?.(conversation)}
             attachmentsSlot={controller.renderAttachments?.(conversation)}
             visible={visible}
@@ -210,7 +204,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
             gitSummary={controller.getGitSummary?.(conversation.conversationId) ?? null}
             entries={entries}
             contentRevision={syncState.localSyncedSequence + (localTurns?.length ?? 0)}
-            personal={personal}
+            viewState={personal}
             execution={controller.execution}
             rendering={controller.rendering}
             hooks={controller.hooks}
@@ -231,7 +225,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
             onRefreshGitStatus={controller.onRefreshGitStatus
               ? () => controller.onRefreshGitStatus!(conversation.conversationId)
               : undefined}
-            onPersonalChange={controller.onPersonalChange}
+            onViewChange={controller.onViewChange}
             onCapabilitySelect={controller.onCapabilitySelect}
             onRequestFileCandidates={controller.onRequestFileCandidates}
             onOpenFile={controller.onOpenFile}
@@ -263,7 +257,7 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
           hooks={controller.hooks}
           onSyncConversation={() => controller.onSyncConversation(conversation.conversationId)}
           onRefreshBrief={() => controller.onRefreshBrief(conversation.conversationId)}
-          onPersonalChange={controller.onPersonalChange}
+          onViewChange={controller.onViewChange}
         />
       )
     },
@@ -372,12 +366,12 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
       )
     },
 
-    context({ page }): CollaborationContextView | null {
+    context({ page }): WorkbenchHeaderContext | null {
       if (page.kind === "new") {
         return {
           title: "新会话",
-          projectName: controller.projectName,
-          connection: "选择目录并准备讨论",
+          breadcrumb: controller.projectName,
+          metaItems: [controller.projectName, "选择目录并准备讨论"],
         }
       }
       if (page.kind !== "conversation") return null
@@ -387,9 +381,8 @@ export function createSessionPageProvider(controller: SessionPageController): Pr
       const isLocal = kind === "local"
       return {
         title: conversation.title || "未命名会话",
-        deviceName: isLocal ? "本机" : "只读共享",
-        projectName: controller.projectName,
-        connection: isLocal ? "本机会话" : "只读简报与主动同步",
+        breadcrumb: controller.projectName,
+        metaItems: [controller.projectName, isLocal ? "本机" : "只读共享", isLocal ? "本机会话" : "只读简报与主动同步"],
       }
     },
   }

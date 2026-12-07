@@ -2,9 +2,10 @@
 import { useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { ThemeMode, WindowState } from "../../shared/index.js"
-import { BrandMark, CodeBlock, HighlightedCode, Markdown, RoleAvatar, useSyntaxHighlight } from "../../ui/index.js"
-import type { RenderingActions } from "../../ui/index.js"
-import "../../ui/theme.css"
+import { BrandMark, RoleAvatar } from "@workbench/workbench-ui/common"
+import { CodeBlock, HighlightedCode, Markdown, useSyntaxHighlight } from "@workbench/workbench-ui/rendering"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import "@workbench/workbench-ui/theme.css"
 import "./preview.css"
 
 const markdownExample = `### 一份清晰的记录

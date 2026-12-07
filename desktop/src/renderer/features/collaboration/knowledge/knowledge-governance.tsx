@@ -5,8 +5,8 @@
 import { useEffect, useRef, useState } from "react";
 import type * as K from "@workbench/collaboration-client/types";
 import type { CollaborationAppsHost } from "../../../../shared/index.js";
-import { Markdown } from "../../../../ui/index.js";
-import { ProjectGitDiff } from "../../../../ui/project/git-diff.js";
+import { Markdown } from "@workbench/workbench-ui/rendering"
+import { GitDiffView } from "@workbench/workbench-ui/directory"
 import { readPages } from "../metadata.js";
 import { resolveKnowledgeTermKey } from "./knowledge-key.js";
 export const levelNames: Record<K.KnowledgeLevel, string> = { rule: "规约", experience: "经验", term: "术语" };
@@ -136,8 +136,8 @@ export function KnowledgeProposalEditor({ host, workspaceId, accountId, admin, i
   <fieldset className="project-task-fields" disabled={busy || !editable}><label>提议方式<select value={content.intent} onChange={e => setContent(c => ({ ...c, intent: e.target.value as K.KnowledgeProposalContent["intent"] }))}><option value="new">新增</option><option value="supplement">补充已有知识</option><option value="conflict">冲突修订</option><option value="archive">建议归档</option></select></label>{content.intent !== "new" && <label>目标知识<select value={content.targetKnowledgeId ?? ""} onChange={e => void selectTarget(e.target.value)}><option value="">请选择目标</option>{items.map(i => <option key={i.knowledgeId} value={i.knowledgeId}>{i.title} · v{i.version}</option>)}</select></label>}</fieldset>
   <KnowledgeCandidateFields workspaceId={workspaceId} candidate={content.candidate} disabled={busy || !canEdit} fixedKey={Boolean(content.targetKnowledgeId)} onChange={candidate => setContent(c => ({ ...c, candidate }))}/>
   <label className="knowledge-source-summary">共享来源摘要<textarea rows={3} maxLength={2000} value={content.sourceSummary} disabled={busy || !editable} onChange={e => setContent(c => ({ ...c, sourceSummary: e.target.value }))}/></label><p className="team-knowledge-field-hint">提交会将正文、适用范围和此摘要交给管理员；个人会话原文不会自动上传。</p>
-  {base && <details open><summary>相对固定基准 v{base.version.version} 的差异</summary><ProjectGitDiff text={diff(base.text, content.candidate.text)}/>{editable && <button className="wb-button wb-button-secondary" disabled={busy} onClick={() => void selectTarget(base.knowledgeId, true)}>重新读取当前版本并比较</button>}</details>}
-  {reviewable && JSON.stringify(content.candidate) !== JSON.stringify(p?.content.candidate) && <details open><summary>审核人的修改</summary><ProjectGitDiff text={diff(p!.content.candidate.text, content.candidate.text)}/></details>}
+  {base && <details open><summary>相对固定基准 v{base.version.version} 的差异</summary><GitDiffView text={diff(base.text, content.candidate.text)}/>{editable && <button className="wb-button wb-button-secondary" disabled={busy} onClick={() => void selectTarget(base.knowledgeId, true)}>重新读取当前版本并比较</button>}</details>}
+  {reviewable && JSON.stringify(content.candidate) !== JSON.stringify(p?.content.candidate) && <details open><summary>审核人的修改</summary><GitDiffView text={diff(p!.content.candidate.text, content.candidate.text)}/></details>}
   {!canEdit && <Markdown text={content.candidate.text}/>}
   {detail?.events.length ? <details><summary>提交与审核记录</summary>{detail.events.map(e => <div key={e.eventId}><strong>{stateNames[e.kind] ?? e.kind}</strong> · {new Date(e.occurredAtMs).toLocaleString()}<p>{e.note}</p><details><summary>当时提交的正文</summary><Markdown text={e.content.candidate.text}/></details></div>)}{detail.nextAfterId && <button className="wb-button wb-button-secondary" onClick={() => void run(async () => { const r = await value(host.readKnowledgeProposal(workspaceId, p!.proposalId, detail.nextAfterId)); if (active.current)
     setDetail({ ...r, events: [...detail.events, ...r.events] }); })}>更多记录</button>}</details> : null}

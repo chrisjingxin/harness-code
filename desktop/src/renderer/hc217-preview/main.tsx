@@ -5,19 +5,14 @@
 import { useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { ThemeMode, WindowState } from "../../shared/index.js"
-import { ProjectNavigation, WorkbenchLayout, buildMemberGroups } from "../../ui/index.js"
-import type {
-  NavigationMember,
-  NavigationPageKind,
-  NavigationPersonalEntry,
-  NavigationSessionEntry,
-  NavigationSpaceKind,
-  PersonalNavigationDirectoryGroup,
-  ProjectNavigationActions,
-} from "../../ui/index.js"
-import "../../ui/theme.css"
-import "../../ui/navigation/navigation.css"
-import "../../ui/layout/layout.css"
+import { ProjectNavigation, buildMemberGroups } from "../features/project-navigation/project-navigation.js"
+import { WorkbenchLayout } from "@workbench/workbench-ui/layout"
+import type { NavigationMember, NavigationPageKind, DesktopSessionSidebarEntry, NavigationSessionEntry, NavigationSpaceKind, ProjectNavigationActions } from "../features/project-navigation/project-navigation.js"
+import type { SessionDirectoryGroup } from "@workbench/workbench-ui/sidebar"
+import "@workbench/workbench-ui/theme.css"
+import "@workbench/workbench-ui/styles/sidebar.css"
+import "../features/project-navigation/project-navigation.css"
+import "@workbench/workbench-ui/styles/layout.css"
 import "./preview.css"
 
 type Page = { kind: Exclude<NavigationPageKind, "conversation"> } | { kind: "conversation"; conversationId: string }
@@ -66,25 +61,25 @@ const personalEntry = (
   conversationId: string,
   title: string,
   timeLabel: string,
-  overrides: Partial<NavigationPersonalEntry> = {},
-): NavigationPersonalEntry => ({ conversationId, title, timeLabel, status: "idle", shareStatus: "local_only", ...overrides })
+  overrides: Partial<DesktopSessionSidebarEntry> = {},
+): DesktopSessionSidebarEntry => ({ conversationId, title, timeLabel, status: "idle", publishable: true, statusLabel: "本机", ...overrides })
 
-const personalPinned: readonly NavigationPersonalEntry[] = [
+const personalPinned: readonly DesktopSessionSidebarEntry[] = [
   personalEntry("pc-pin-1", "对账脚本线上排查", "09:41", { pinned: true, directoryLabel: "retail-core", hasDirectory: true, status: "running" }),
   personalEntry("pc-pin-2", "每日构建失败跟踪", "昨天", { pinned: true, directoryLabel: "未设置目录" }),
 ]
-const personalArchived: readonly NavigationPersonalEntry[] = [
+const personalArchived: readonly DesktopSessionSidebarEntry[] = [
   personalEntry("pc-arc-1", "旧网关压测记录", "11-02", { archived: true, directoryLabel: "gateway-bench", hasDirectory: true }),
-  personalEntry("pc-arc-2", "移动端灰度方案草稿", "10-28", { archived: true, directoryLabel: "未设置目录", shareStatus: "stopped" }),
+  personalEntry("pc-arc-2", "移动端灰度方案草稿", "10-28", { archived: true, directoryLabel: "未设置目录", publishable: false, badge: { text: "已停止同步", tone: "warn" }, deleteDisabledReason: "当前记录不可删除" }),
 ]
-const personalGroupsFixture: readonly PersonalNavigationDirectoryGroup[] = [
+const personalGroupsFixture: readonly SessionDirectoryGroup<DesktopSessionSidebarEntry>[] = [
   {
     directoryKey: "/Users/dev/Projects/retail-core",
     directoryPath: "/Users/dev/Projects/retail-core",
     label: "retail-core",
     records: [
       personalEntry("pc-1", "支付链路超时复盘", "16:20", { hasDirectory: true }),
-      personalEntry("pc-2", "结算任务幂等改造", "15:05", { shareStatus: "stopped", hasDirectory: true }),
+      personalEntry("pc-2", "结算任务幂等改造", "15:05", { publishable: false, badge: { text: "已停止同步", tone: "warn" }, deleteDisabledReason: "当前记录不可删除", hasDirectory: true }),
       personalEntry("pc-3", "库存扣减回滚脚本", "11-19", { hasDirectory: true }),
     ],
   },
@@ -170,7 +165,7 @@ function Preview() {
   }
   return (
     <WorkbenchLayout
-      context={{ title: selected?.title ?? pageNames[page.kind], projectName: project.name }}
+      context={{ title: selected?.title ?? pageNames[page.kind], breadcrumb: project.name }}
       navigation={<ProjectNavigation view={{
         accountName: self.userName,
         workspaceName: "平台架构二组协作区",

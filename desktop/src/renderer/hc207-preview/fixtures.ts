@@ -1,19 +1,20 @@
 /** 受控文件与变更样例仅用于组件预览，不访问文件系统、Git 或协作服务。 */
-import type { ProjectChangesView, ProjectFileView, ProjectPersonalView, ProjectScope, ProjectTreeRow } from "../../ui/index.js"
+import type { DirectoryChangesView, DirectoryFileView, DirectoryViewState, DirectoryTreeRow } from "@workbench/workbench-ui/directory"
+import type { DirectoryScope } from "@workbench/workbench-ui/contracts"
 
 export type PreviewCondition = "online" | "offline" | "denied" | "readonly"
 export type PreviewTreeMode = "normal" | "loading" | "empty" | "error" | "limited"
 export type PreviewGitOutcome = "success" | "push-failed" | "push-unknown" | "commit-unknown" | "commit-failed"
 export type PreviewProject = {
-  personal: ProjectPersonalView
+  personal: DirectoryViewState
   expanded: readonly string[]
-  files: Readonly<Record<string, ProjectFileView>>
+  files: Readonly<Record<string, DirectoryFileView>>
   centralPaths: readonly string[]
   centralActive: string | null
   condition: PreviewCondition
   treeMode: PreviewTreeMode
   treeMessage?: string
-  changes: ProjectChangesView
+  changes: DirectoryChangesView
   gitRevision: number
   gitOutcome: PreviewGitOutcome
   gitAction: string
@@ -21,17 +22,17 @@ export type PreviewProject = {
   messageRevision: number
 }
 
-export const previewScopes: readonly { label: string; scope: ProjectScope }[] = [
-  { label: "身份域 A · 设备 1", scope: { namespace: "domain-a", accountId: "user-01", workspaceId: "workspace-01", deviceId: "device-01", projectId: "project-01" } },
-  { label: "身份域 B · 同名目标", scope: { namespace: "domain-b", accountId: "user-01", workspaceId: "workspace-01", deviceId: "device-01", projectId: "project-01" } },
-  { label: "身份域 A · 设备 2", scope: { namespace: "domain-a", accountId: "user-01", workspaceId: "workspace-01", deviceId: "device-02", projectId: "project-01" } },
+export const previewScopes: readonly { label: string; scope: DirectoryScope }[] = [
+  { label: "身份域 A · 设备 1", scope: { namespace: "domain-a", ownerId: "user-01", contextId: "workspace-01", directoryId: "device-01" } },
+  { label: "身份域 B · 同名目标", scope: { namespace: "domain-b", ownerId: "user-01", contextId: "workspace-01", directoryId: "device-01" } },
+  { label: "身份域 A · 设备 2", scope: { namespace: "domain-a", ownerId: "user-01", contextId: "workspace-01", directoryId: "device-02" } },
 ]
 
-export function previewScopeKey(scope: ProjectScope): string {
-  return JSON.stringify([scope.namespace, scope.accountId, scope.workspaceId, scope.deviceId, scope.projectId])
+export function previewScopeKey(scope: DirectoryScope): string {
+  return JSON.stringify([scope.namespace, scope.ownerId, scope.contextId, scope.directoryId])
 }
 
-export function initialPreviewProject(scope: ProjectScope): PreviewProject {
+export function initialPreviewProject(scope: DirectoryScope): PreviewProject {
   return {
     personal: { dockOpen: true, dockWidthPx: 340, panel: "files", selectedPath: null, fileTabs: [], activeFilePath: null, selectedChanges: [], commitMessage: "" },
     expanded: ["src", "tests", "samples"], files: {}, centralPaths: [], centralActive: null, condition: "online", treeMode: "normal",
@@ -41,11 +42,11 @@ export function initialPreviewProject(scope: ProjectScope): PreviewProject {
 }
 
 /** 标记和内容均为固定夹具，不对应真实仓库或真实提交。 */
-export function previewChanges(scope: ProjectScope): ProjectChangesView {
+export function previewChanges(scope: DirectoryScope): DirectoryChangesView {
   return {
     status: "ready", busy: false, freshness: "live",
     repository: {
-      snapshot: `preview-${scope.namespace}-${scope.deviceId}-1`, branch: "preview/main",
+      snapshot: `preview-${scope.namespace}-${scope.directoryId}-1`, branch: "preview/main",
       head: "1111111111111111111111111111111111111111",
       upstream: { remote: "origin", branch: "main", ahead: 1, behind: 0 },
       files: [
@@ -68,7 +69,7 @@ export function previewDiff(path: string): { text: string; truncated: boolean } 
   return { text: "--- a/docs/old-name.md\n+++ b/docs/new-name.md\n@@ -1 +1 @@\n-旧名称\n+新名称\n[diff 因行数或字节上限截断]", truncated: true }
 }
 
-const rows: readonly Omit<ProjectTreeRow, "expanded">[] = [
+const rows: readonly Omit<DirectoryTreeRow, "expanded">[] = [
   { path: "src", name: "src", kind: "directory", depth: 0, loading: false, hasChildren: true },
   { path: "src/index.ts", name: "index.ts", kind: "file", depth: 1, loading: false, hasChildren: false },
   { path: "tests", name: "tests", kind: "directory", depth: 0, loading: false, hasChildren: true },
@@ -81,17 +82,17 @@ const rows: readonly Omit<ProjectTreeRow, "expanded">[] = [
   { path: "project-link", name: "project-link", kind: "symlink", depth: 0, loading: false, hasChildren: false },
 ]
 
-export function previewRows(expanded: readonly string[]): readonly ProjectTreeRow[] {
+export function previewRows(expanded: readonly string[]): readonly DirectoryTreeRow[] {
   return rows.map(row => ({ ...row, expanded: row.kind === "directory" && expanded.includes(row.path) }))
 }
 
 /** 所有内容是静态字符串；相同路径在不同 scope 使用不同文本，便于观察隔离。 */
-export function previewFile(scope: ProjectScope, path: string): ProjectFileView {
+export function previewFile(scope: DirectoryScope, path: string): DirectoryFileView {
   if (path === "samples/large.log") return { status: "too-large", path, reason: "文件过大，无法预览（受控示例）", sizeBytes: 9_000_000 }
   if (path === "samples/image.png") return { status: "unsupported", path, reason: "二进制文件暂不支持预览", sizeBytes: 2048 }
   if (path === "project-link") return { status: "error", path, message: "链接目标不可读取（受控示例）" }
   const content = path === "src/index.ts"
-    ? `// ${scope.namespace} / ${scope.deviceId}\nexport const message = "你好，文件视图 👋"\nconsole.log(message)`
+    ? `// ${scope.namespace} / ${scope.directoryId}\nexport const message = "你好，文件视图 👋"\nconsole.log(message)`
     : path === "tests/index.ts"
       ? `// ${scope.namespace} / tests\nconst result = "另一个同名文件"\nconsole.log(result)`
       : path === "README.md"

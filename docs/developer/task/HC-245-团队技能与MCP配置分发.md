@@ -12,7 +12,7 @@ scope: 在 Workspace 层维护团队级 Skills 与受控 MCP Server 配置目录
 acceptance: 开发者提交 Skill 包或 MCP 配置后进入待审核，命中高危安全规则时被拦截并展示具体风险项，未审核条目不进入他人目录；管理员审核发布后，同团队成员在资产页一键启用，下一轮本机 ACP 会话实际加载该 Skill/MCP；管理员停用或下架后成员收到更新提示且不再自动透传。
 user_docs: docs/user/独立桌面工作台.md
 developer_docs: docs/developer/spec/HC-245-团队技能与MCP配置分发.md；docs/developer/plan/HC-245-团队技能与MCP配置分发.md；docs/developer/todo/HC-245-团队技能与MCP配置分发.md；docs/developer/architecture/团队资产分发.md；docs/developer/project/团队资产部署.md
-test_evidence: 2026-12-02统筹复核A/B/C源码接点、8项运行时与7项上下文发送检查及隔离正式桌面/ACP进程/HTTP MCP证据通过，本期待验收；真实模型自主效果与目标环境矩阵归HC-204
+test_evidence: 2026-12-03目录/提示维护5项定向状态检查、desktop类型/构建与边界通过，待统筹原生CUA复核；已部署服务Java101项及两账号真实MCP成功证据沿用，完整平台/目标环境矩阵归HC-204
 references: docs/developer/architecture/个人与团队协同用户旅程.md；docs/developer/task/HC-234-桌面通用能力上移与ACP收口.md；docs/developer/task/HC-240-Workspace角色管理.md；docs/developer/task/HC-241-知识分级与审核沉淀.md
 completed_at: -
 ---
@@ -21,7 +21,9 @@ completed_at: -
 
 ## 当前阶段
 
-**2026-12-02 当前：A/B/C 本期实现及必要隔离验证已由统筹复核通过，整卡标为待验收。已接通资产提议/审核/固定版本、本机订阅配置、正式发送中的技能读取与受控 HTTP MCP 调用，以及配置变化后的继续对话；真实模型自主效果、Windows、目标 TDSQL/完整中间件和完整组合矩阵留 HC-204。尚未提交、推送或线上部署。** 下列设计审查记录保留阶段历史，不能据其“尚未实施”表述覆盖当前状态。
+**2026-12-03 维护修复当前：资产目录自动校准与会话黄条收敛已完成前端实现及必要检查，等待统筹源码复核和一条原生CUA正常路径；整卡仍为待验收。本轮未操作用户桌面/服务器，也没有重跑已通过的真实MCP流程。**
+
+**2026-12-03 当前：A/B/C 本期实现及必要隔离验证已由统筹复核通过，整卡保持待验收。实现已提交并推送为 `fcb381d0`，本日经用户明确授权部署到既有演示服务器；健康检查、38表结构、原30表1007条记录内容保留，以及真实账号提交与待审查询均通过。已接通资产提议/审核/固定版本、本机订阅配置、正式发送中的技能读取与受控 HTTP MCP 调用，以及配置变化后的继续对话；真实模型自主效果、Windows、目标 TDSQL/完整中间件和完整组合矩阵仍留 HC-204。** 下列设计审查记录保留阶段历史，不能据其“尚未实施”或“尚未部署”表述覆盖当前状态。
 
 2026-11-23 结合企业级多团队协作演进需求拆解立项，当时待认领。
 
@@ -210,3 +212,58 @@ B 经统筹复核后明确派发 C，沿 runtime → main/context → 既有状�
 独立核对 `/private/tmp/hc245-c-live.7Kka4e/c-consumption-evidence.json` 与两份实际进程日志：ACP 中 3 次用户 prompt、2 次新建、6 次 Skill/资源读取记录及 2 次 MCP 成功记录，HTTP 端点恰有 2 次实际 ping；纯 Skill 换版保持原生会话和 token，移除 MCP 后下一轮不再调用该服务。运行时 8/8、上下文/共同发送 7/7 的已完成日志与必要类型/构建/边界结果复用，统筹未再次启动服务或桌面，也未重跑无影响检查。
 
 这些是隔离真实 Java/MySQL、正式 Electron 和受控 ACP 子进程的实现与主路径证据，不能替代真实模型自主发现/理解技能、真实团队 stdio 程序、Windows 或目标 TDSQL 的验证。原生 CUA 结果由实施对话提供，统筹本轮做源码与证据复核；完整验收仍按 HC-204。临时进程已由实施对话退出，数据和证据保留；没有操作正式 A/B、线上或用户现库，没有自动提交、推送、归档或升版。
+
+## 既有服务器部署（2026-12-03）
+
+用户明确授权部署到当前桌面使用的 `http://101.34.239.51:18084`。核对发现远端仍为30表版本，团队资产路由404；按实际差异迁移，而不是直接套用33表演练脚本。
+
+- **构建与测试修复**：正常 `npm run server:build` 首次发现 `FoundationTest` 仍使用33表/旧回执名，99项中两项失败。实施对话仅修正该测试夹具，补旧回执残留和缺失扫描报告列的定向断言，生产校验未改。重新完整构建101项测试全部通过。构建日志 `tmp/hc245-deploy-20261203/build-final.log`。
+- **备份与保数据升级**：停止原Java写入后备份程序、配置、SQL、systemd单元及数据库。显式重命名回执表，按唯一schema新增三张附件/交付表和五张资产表，给任务流转补 `submission_id` 默认空列。升级前后按原列、原主键顺序逐表核对摘要，原30表1007条记录一致；实际结构38表，旧回执名不存在。备份 `/opt/collaboration-server/backups/hc245-20261203T023505Z`，数据库压缩备份权限0600、目录0700。
+- **服务切换**：部署与当前契约/规则一致的Java制品，保留原cluster模式与现有数据库、Redis/Kafka/ES连接配置，仅显式增加持久附件路径 `/opt/collaboration-server/data/attachments`。systemd正常运行，`/health` 返回UP，既有 `server:deploy --check` 通过。Java SHA-256：`491385f954279a7c0d5ce61ea4411f724c4f6e027df4cc4ad0e6b5db153e03bd`。
+- **真实接口冒烟**：独立Cookie会话登录沈北辰、张景新，原团队资产目录、本人提议、管理员待审核接口均返回200。在既有「HC240隔离验收」团队提交合成Skill，确认本人列表和另一账号的管理员待审列表可见后由作者撤回；测试提议 `77ff962c-5493-4ae2-b882-22cff7e2514f`，未发布资产、未触发Agent。记录 `tmp/hc245-deploy-20261203/service-smoke.json` 和 `deployment-result.json`，不保存Cookie或登录密码。
+
+这次补齐服务器部署与提交/查询验证，不替代桌面真实模型使用技能/MCP或其他任务卡的完整验收。用户可在两个桌面重新登录后继续资产中心测试；卡片保持待验收。
+
+## 维护修复：目录刷新与会话提示（2026-12-03）
+
+统筹转达用户“发现的问题，进行修复”，授权沿原卡修两处前端问题：服务确认提交后目录未及时展示/需手刷，切视图出现旧列表；正常Skill/MCP交付消息常驻会话黄条。整卡保留待验收，不重开编号或重复设计审批。
+
+实际接点：TeamAssetsPage 的 mine/review 共用 proposals、列表/游标未绑定账号/团队/视图/筛选，200ms定时读取前 loading=false，刷新只有递增计数；effect依赖与load闭包分散，成功回执和目录刷新没有统一的读取边界。详情及操作回包还只按alive/被动effect代次检查。local-session-page 则将所有 teamAssets.message 无条件与 setupDiagnostics 拼在黄条里，成功状态因此也提示。
+
+方案与执行顺序见本次追加Spec/Plan/Todo；仅 renderer 与自己的定向测试、同名过程文档和必要用户说明。主进程/shared/runtime/服务不改，不轮询/新增SSE或接口，不用延时重试。已有两账号真实Harness/workbuddy/deepseek-v4.1-flash调用mcp_smoke_probe的两次成功证据直接沿用：`/Users/beichen/Documents/Codex/2026-11-09/new-chat/hc245-mcp-verification-20261203.json`、`/private/tmp/hc245-cua-mcp-y3sivmjj/evidence.json`及requests.ndjson；本轮不重跑、不操作桌面或服务器。真实CUA修复后正常路径由统筹负责，完整矩阵仍归HC-204。
+
+统筹中途复核补充两点同范围边界：目录先返回但localStatus未返回/失败不能显示未启用，已用null表示未知并暂不开放本机操作；AssetEditor原已在两次await后检查alive，仍需覆盖取消动作到卸载effect之间的间隙，父页编辑选择立即失效，子页/父页回执均复核当前编辑选择，不声称原有卸载检查缺失。
+
+### 维护实现与必要证据
+
+| 文件/接点 | 修复结果 |
+| --- | --- |
+| `desktop/src/renderer/features/team-assets/asset-directory.ts`（新增） | 原页面目录逻辑收敛到同一读取状态；账号/Workspace/视图/筛选/刷新键与最新请求序号共同约束，首屏重置游标、分页仅追加当前查询。旧成功/失败/本机状态回包不能覆盖新请求。没有轮询、定时重试或新API。 |
+| `team-assets-page.tsx` | `useSyncExternalStore`直接消费上述状态，查询变化首帧显示当前加载态，移除200ms定时器；保存/审核/撤回/下架和本机操作成功即时失效并由同一effect重读。新提议定位“我的提议”，所选详情按选择/刷新目标重新读取；分页cursor不是effect依赖，不会反复重读首屏。账号/团队key销毁旧页面。 |
+| `team-assets-page.tsx`、`asset-editor.tsx` | 本机状态未确认用null，成功空数组才代表无选择；未确认时标明未知并暂不开放本机操作。原编辑器两处await后的alive检查保留，父页取消/切标签时同步更换编辑选择，子页及父页回执再复核isCurrent，迟到回执不能盖掉新页面。详情/固定版/记录分页回包也复核当前选择目标。 |
+| `local-execution-view.ts`、`local-session-page.tsx` | 黄条只纳入明确unavailable资产及原setupDiagnostics；正常目录/正文/配置交付不再常驻黄条。恢复提示、审批、工具卡及工具详情未改。main/shared保守状态不变，不伪造连接或按工具名推断归属。 |
+| 同名Spec/Plan/Todo、用户说明 | 按Task→Spec→Plan→Todo追加维护范围，保留A/B/C和部署历史；说明自动校准、原工具步骤及仅异常提示。没有新全局边界或样式改造。 |
+
+已执行且退出0：
+
+- `node --no-warnings --experimental-loader ./scripts/typescript_loader.mjs --test desktop/tests/team-assets-directory.test.ts`：5/5，0失败/跳过。真实异步状态夹具覆盖成功写入后的重读与审核/下架状态更新；切视图与旧分页失败乱序；账号/团队/筛选与当前读取失败/角色边界；正常资产消息不进黄条且异常/原诊断保留；本机状态延后/失败与成功空数组的区别。日志 `/private/tmp/hc245-tools/renderer-fix-tests-20261203.log`。不将纯状态测试冒充原生窗口验证。
+- `npm --workspace @workbench/desktop run typecheck`：通过，`renderer-fix-type-20261203.log`。
+- `npm --workspace @workbench/desktop run build`：main/preload/renderer构建通过，最终renderer 7.60s；`renderer-fix-build-20261203.log`。构建后不再改生产源码。
+- `npm run check:boundaries -- --self-check`：4workspace与负例通过，`renderer-fix-boundaries-20261203.log`。
+
+本轮源码审查确认父页tab/取消确实可在子编辑器busy期间触发，因此只补编辑选择的同步失效，不以禁用整页导航或延时回调处理。未增加编辑器原生取消/窗口矩阵；最终源码和一条原生CUA路径由统筹负责。Java101与两账号真实Harness/模型调用两次MCP证据直接沿用；不重跑角色/迁移/服务器/Agent流程。
+
+本轮未改shared/main/runtime/client/contracts/server，未新增ACP、后端/SSE字段或连接认证，没有操作正式A/B和服务器，没有提交/推送/切分支/worktree/stash/reset/clean。保持待验收，完成回调后停止。
+
+维护收口：`npm run docs:check`、`npm run tasks:check`、`git diff --check` 均退出0，日志为 `/private/tmp/hc245-tools/renderer-fix-docs-20261203.log`、`renderer-fix-tasks-20261203.log`；Task与看板状态未改，仍待验收。最终改动仅5个renderer源码（含新增目录模型）、1个新增定向测试、同名四文档与必要用户说明；完成回调后冻结，等待统筹复核，不宣称原生CUA已通过。
+
+
+### 统筹维护复核与真实点击（2026-12-03）
+
+统筹复核目录读取的查询归属、请求序号、本机未知状态和编辑选择失效，以及会话异常提示的窄投影；直接沿用本轮5/5定向检查、desktop类型/最终构建、边界和文档结果，没有重跑未受影响的后端与真实MCP链路。
+
+通过原生CUA重启并加载本轮正式构建，在既有服务器的张景新窗口、平台架构二组协作区，登记无凭据测试提议 `mcp-ui-refresh-20261203`（“界面刷新回归验证 20261203”）。仅点击一次提交，自动转到“我的提议”，新行及所选待审核详情自动出现；随后在“已发布/我的提议”之间切换，两个目录显示各自数据。全程未点“刷新资产”。提交时间界面为14:50:33；仅撤回这条测试提议后，详情及列表自动更新为“已撤回”、第2次修订，界面时间14:51:09。没有发布、订阅、连接或执行该测试MCP，保留撤回审核记录。
+
+重开原MCP测试会话，原有成功回复及调用标识仍可读取。正常资产消息不再进入黄条的行为由源码和定向投影测试确认；本轮未新发Agent消息，未将重启后无活动状态的历史页面当作新一轮实际交付证明。原两账号真实模型/MCP成功证据沿用，未重新启动临时端点。原生AX/截图在统筹对话，结构化记录 `/Users/beichen/Documents/Codex/2026-11-09/new-chat/hc245-ui-maintenance-20261203.json`。
+
+本次维护未发现阻断，保留HC-245“待验收”；未提交、推送、部署或归档。完整多平台、角色/取消竞态组合仍归HC-204。

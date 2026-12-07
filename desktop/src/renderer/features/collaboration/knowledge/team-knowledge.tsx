@@ -4,8 +4,9 @@
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ReactNode } from "react"
-import { Markdown } from "../../../../ui/index.js"
-import type { ConversationAvailability, ConversationReferenceView, RenderingActions } from "../../../../ui/index.js"
+import { Markdown } from "@workbench/workbench-ui/rendering"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { ConversationAvailability, ConversationReferenceView } from "@workbench/workbench-ui/conversation"
 import "./team-knowledge.css"
 
 /** 团队与账号是显示和读取范围，由工作台提供。 */

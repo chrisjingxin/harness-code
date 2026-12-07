@@ -1,3 +1,5 @@
+import { IconBook, IconChecklist, IconMessages, IconUser } from "@tabler/icons-react"
+import type { ConversationMentionGroup } from "@workbench/workbench-ui/conversation"
 /**
  * 将项目简报、会话引用预览和本机草稿动作接到工作台。快照读取能力由装配方提供。
  * 仅在应用草稿后保留已确认的固定材料，个人记录只接收材料标识。
@@ -5,10 +7,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { KnowledgeSummary, TaskSummary } from "@workbench/collaboration-client/types"
 import { knowledgeReferenceId, parseFixedReference, type CollaborationAppsHost, type LocalConversationsHost } from "../../../../shared/index.js"
-import type { ConversationCollaborationCandidate, ConversationProjectTarget, ConversationReferenceView, ConversationScope, ConversationTimelineEntry } from "../../../../ui/index.js"
+import type { ConversationMentionCandidate, ConversationReferenceView, ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
+import type { ConversationFileTarget, ConversationScope } from "@workbench/workbench-ui/contracts"
 import type { ProjectNavigationScope } from "../../project-navigation/index.js"
 import { decodeHistoryToTimelineEntries } from "../../session/index.js"
-import { NEW_SESSION_DRAFT_ID } from "../../session/index.js"
+import { NEW_SESSION_DRAFT_ID } from "@workbench/workbench-ui/session"
 import type {
   ProjectConversationSummary,
   SessionExternalHooks,
@@ -139,13 +142,13 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
       && Boolean(conversationId && integration.listProjectConversations(origin).some(item => item.conversationId === conversationId))
   }
 
-  function matchesComposer(source: ConversationScope, target: ConversationProjectTarget): boolean {
+  function matchesComposer(source: ConversationScope, target: ConversationFileTarget): boolean {
     const origin = referenceScope
     return Boolean(origin && currentOrigin.current === origin
-      && origin.namespace === source.namespace && origin.accountId === source.accountId
-      && origin.workspaceId === source.workspaceId
+      && origin.namespace === source.namespace && origin.accountId === source.ownerId
+      && origin.workspaceId === source.contextId
       && (isNewSession ? source.conversationId === NEW_SESSION_DRAFT_ID : origin.conversationId === source.conversationId)
-      && origin.projectId === target.projectId && origin.deviceId === target.deviceId)
+      && origin.projectId === target.targetId && origin.deviceId === target.rootId)
   }
 
   const references = useConversationReferences(localDeviceId ? referenceScope : null, targets, {
@@ -295,8 +298,15 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
     }
   }
 
+  const mentionGroups: readonly ConversationMentionGroup[] = [
+    { kind: "knowledge", label: "知识库", heading: "团队知识库", icon: <IconBook size={14} /> },
+    { kind: "conversation", label: "会话", heading: "项目会话", icon: <IconMessages size={14} /> },
+    { kind: "task", label: "任务", heading: "项目任务", icon: <IconChecklist size={14} /> },
+    { kind: "member", label: "成员", heading: "项目成员", icon: <IconUser size={14} />, hideWhenEmpty: true },
+  ]
   const hooks: SessionExternalHooks | undefined = referenceScope ? {
-    async onRequestCollaborationCandidates(source, target, query) {
+    mentionGroups,
+    async onRequestMentionCandidates(source, target, query) {
       if (!matchesComposer(source, target)) return { status: "unavailable", items: [], message: "发起会话已变化。" }
       const prefix = /^(会话|成员|任务|知识库|知识)(?:[\s:：]*)/.exec(query)
       const group = prefix?.[1] === "知识库" ? "知识" : prefix?.[1]
@@ -304,7 +314,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
       if (group === "知识" && !host && knowledge === undefined) {
         return { status: "unavailable", items: [], message: "团队知识暂不可用。" }
       }
-      const items: ConversationCollaborationCandidate[] = []
+      const items: (ConversationMentionCandidate & { kind: "knowledge" | "conversation" | "task" | "member" })[] = []
       if (!group || group === "知识") {
         let knowledgeList = knowledge
         if (knowledgeList === undefined && host) {
@@ -337,7 +347,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
           kind: "task" as const, id: item.taskId, title: item.title, detail: resolveOwnerName(item.assigneeId),
         })))
       }
-      const categoryKeyword: Record<ConversationCollaborationCandidate["kind"], string> = {
+      const categoryKeyword: Record<(typeof items)[number]["kind"], string> = {
         knowledge: "知识库", conversation: "会话", task: "任务", member: "成员",
       }
       return { status: "ready", items: items.filter(item =>
@@ -346,7 +356,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
         || item.detail.toLocaleLowerCase().includes(search)
         || categoryKeyword[item.kind].includes(search)) }
     },
-    onSelectCollaborationCandidate(source, target, candidate, mention) {
+    onSelectMentionCandidate(source, target, candidate, mention) {
       if (matchesComposer(source, target) && mention.conversationId === (isNewSession ? NEW_SESSION_DRAFT_ID : referenceScope.conversationId)) {
         if (candidate.kind === "conversation") references.previewConversation(candidate.id, mention)
         if (candidate.kind === "knowledge") {
@@ -370,7 +380,7 @@ export function useWorkbenchReferences(options: WorkbenchReferenceOptions) {
       }
     } : undefined,
     onReferenceAction(source, id, action) {
-      if (action === "refresh" && !fixedMaterial(id) && matchesComposer(source, referenceScope)) {
+      if (action === "refresh" && !fixedMaterial(id) && matchesComposer(source, { targetId: referenceScope.projectId, rootId: referenceScope.deviceId })) {
         retryReads(revision => revision + 1)
       } else references.onReferenceAction(source, id, action)
     },

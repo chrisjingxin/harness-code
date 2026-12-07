@@ -3,15 +3,16 @@
  * 请求按 scope 和用途隔离；权限/设备状态改变或较新请求到来时丢弃过期结果。
  */
 import { useRef } from "react"
-import type { ProjectActions, ProjectChangesView, ProjectScope } from "../../ui/index.js"
+import type { DirectoryActions, DirectoryChangesView } from "@workbench/workbench-ui/directory"
+import type { DirectoryScope } from "@workbench/workbench-ui/contracts"
 import { previewChanges, previewDiff, previewScopeKey } from "./fixtures.js"
 import type { PreviewCondition, PreviewGitOutcome, PreviewProject } from "./fixtures.js"
 
-type PreviewUpdate = (scope: ProjectScope, update: (project: PreviewProject) => PreviewProject) => void
-type GitActions = Pick<ProjectActions, "refreshChanges" | "readDiff" | "setSelectedChanges" | "setCommitMessage" | "commit" | "push">
+type PreviewUpdate = (scope: DirectoryScope, update: (project: PreviewProject) => PreviewProject) => void
+type GitActions = Pick<DirectoryActions, "refreshChanges" | "readDiff" | "setSelectedChanges" | "setCommitMessage" | "commit" | "push">
 
 /** 状态改变时撤回无权展示的数据，并让未确认写入保持未知。 */
-export function restrictPreviewGit(project: PreviewProject, condition: PreviewCondition): ProjectChangesView {
+export function restrictPreviewGit(project: PreviewProject, condition: PreviewCondition): DirectoryChangesView {
   const changes = project.changes
   if (condition === "denied") return { status: "error", busy: false, message: "无权查看项目变更（受控示例）。" }
   let result = changes.result
@@ -25,13 +26,13 @@ export function restrictPreviewGit(project: PreviewProject, condition: PreviewCo
 
 export function usePreviewGit(projects: Readonly<Record<string, PreviewProject>>, updateProject: PreviewUpdate, slowResponse: boolean): {
   actions: GitActions
-  invalidate(scope: ProjectScope): void
-  changeVersion(scope: ProjectScope): void
-  setOutcome(scope: ProjectScope, outcome: PreviewGitOutcome): void
-  toggleUpstream(scope: ProjectScope): void
+  invalidate(scope: DirectoryScope): void
+  changeVersion(scope: DirectoryScope): void
+  setOutcome(scope: DirectoryScope, outcome: PreviewGitOutcome): void
+  toggleUpstream(scope: DirectoryScope): void
 } {
   const requests = useRef(new Map<string, number>())
-  const requestKey = (scope: ProjectScope, kind: string) => `${previewScopeKey(scope)}\0git-${kind}`
+  const requestKey = (scope: DirectoryScope, kind: string) => `${previewScopeKey(scope)}\0git-${kind}`
   const next = (key: string): number => {
     const value = (requests.current.get(key) ?? 0) + 1
     requests.current.set(key, value)

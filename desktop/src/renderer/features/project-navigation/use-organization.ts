@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { CollaborationHost, MemberSummary, ProjectDetailResponse, ProjectSummary, RepositorySummary } from "@workbench/collaboration-client/types"
 import type { OrganizationHost } from "../../../shared/index.js"
-import type { NavigationAvailability, NavigationMember } from "../../../ui/index.js"
+import type { NavigationAvailability, NavigationMember } from "./project-navigation.js"
 import { resolveUserPhoto } from "../../demo-avatars.js"
 
 type Loaded<T> = { value: T; availability: NavigationAvailability }

@@ -1,0 +1,86 @@
+{
+  "name": "@workbench/workbench-ui",
+  "version": "0.2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "import": "./dist/contracts/index.js"
+    },
+    "./common": {
+      "types": "./dist/common/index.d.ts",
+      "import": "./dist/common/index.js"
+    },
+    "./rendering": {
+      "types": "./dist/rendering/index.d.ts",
+      "import": "./dist/rendering/index.js"
+    },
+    "./layout": {
+      "types": "./dist/layout/index.d.ts",
+      "import": "./dist/layout/index.js"
+    },
+    "./sidebar": {
+      "types": "./dist/sidebar/index.d.ts",
+      "import": "./dist/sidebar/index.js"
+    },
+    "./conversation": {
+      "types": "./dist/conversation/index.d.ts",
+      "import": "./dist/conversation/index.js"
+    },
+    "./directory": {
+      "types": "./dist/directory/index.d.ts",
+      "import": "./dist/directory/index.js"
+    },
+    "./acp": {
+      "types": "./dist/acp/index.d.ts",
+      "import": "./dist/acp/index.js"
+    },
+    "./session": {
+      "types": "./dist/session/index.d.ts",
+      "import": "./dist/session/index.js"
+    },
+    "./styles.css": "./dist/styles.css",
+    "./theme.css": "./dist/theme.css",
+    "./styles/layout.css": "./dist/layout/layout.css",
+    "./styles/sidebar.css": "./dist/sidebar/sidebar.css",
+    "./styles/conversation.css": "./dist/conversation/conversation.css",
+    "./styles/directory.css": "./dist/directory/directory.css",
+    "./styles/session.css": "./dist/session/session.css"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.composition.json && node --no-warnings --experimental-loader ../../scripts/typescript_loader.mjs --test tests/*.test.ts",
+    "prepack": "npm run build",
+    "watch": "tsc -p tsconfig.json --watch",
+    "copy:assets": "node scripts/copy-assets.mjs"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "dependencies": {
+    "@tabler/icons-react": "3.46.0",
+    "@workbench/acp-runtime": "0.2.0",
+    "marked": "17.0.1",
+    "shiki": "3.23.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  }
+}

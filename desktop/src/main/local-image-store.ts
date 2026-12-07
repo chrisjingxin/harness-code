@@ -17,9 +17,9 @@ import {
   MAX_SINGLE_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
   type DraftImageMimeType,
-  type PersonalDraftImage,
-  type ReadLocalImageResult,
-  type StageLocalImageInput,
+  type DraftImage,
+  type ImagePreviewData,
+  type DraftImageInput,
 } from "../shared/index.js"
 
 const IMAGE_ID_PATTERN = /^(pending|sent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -113,7 +113,7 @@ export class LocalImageStore {
   }
 
   /** 将渲染层传来的图片校验魔数与体积后原子落盘为 pending 草稿图片。 */
-  async stage(accountId: string, input: StageLocalImageInput): Promise<PersonalDraftImage> {
+  async stage(accountId: string, input: DraftImageInput): Promise<DraftImage> {
     const raw = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes)
     if (raw.byteLength < 1 || raw.byteLength > MAX_SINGLE_IMAGE_BYTES) {
       throw new Error("图片大小无效或超出 4 MiB 单张上限。")
@@ -159,7 +159,7 @@ export class LocalImageStore {
   }
 
   /** 读取本账号名下的已暂存或已发送图片字节用于放大预览。 */
-  async read(accountId: string, imageId: string): Promise<ReadLocalImageResult | null> {
+  async read(accountId: string, imageId: string): Promise<ImagePreviewData | null> {
     const resolved = await this.#resolveExistingFile(accountId, imageId)
     if (!resolved) return null
     const buf = await readFile(resolved.filePath)
@@ -183,8 +183,8 @@ export class LocalImageStore {
    */
   async claimForSend(
     accountId: string,
-    images: readonly PersonalDraftImage[],
-  ): Promise<{ readonly claimed: readonly PersonalDraftImage[]; readonly blocks: readonly LocalAcpPromptBlock[] }> {
+    images: readonly DraftImage[],
+  ): Promise<{ readonly claimed: readonly DraftImage[]; readonly blocks: readonly LocalAcpPromptBlock[] }> {
     if (images.length === 0) return { claimed: [], blocks: [] }
     if (images.length > MAX_DRAFT_IMAGES) {
       throw new Error(`单次最多发送 ${MAX_DRAFT_IMAGES} 张图片。`)
@@ -201,7 +201,7 @@ export class LocalImageStore {
     await mkdir(dir, { recursive: true })
     const canonicalDir = await realpath(dir)
     const createdPaths: string[] = []
-    const claimed: PersonalDraftImage[] = []
+    const claimed: DraftImage[] = []
     const blocks: LocalAcpPromptBlock[] = []
     let totalBytes = 0
 
@@ -224,7 +224,7 @@ export class LocalImageStore {
           throw new Error("单次发送的图片总大小超出 5 MiB 上限，请减少图片后重试。")
         }
 
-        let finalItem: PersonalDraftImage
+        let finalItem: DraftImage
         if (item.id.startsWith("pending-")) {
           const sentId = `sent-${randomUUID()}`
           const sentPath = join(canonicalDir, `${sentId}${MIME_TO_EXT[detectedMime]}`)

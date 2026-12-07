@@ -1,9 +1,5 @@
 /** 个人优先会话特性出口：领域模型、状态协调器、预检卡片、新建页与发布/停止共享弹窗。 */
 export * from "./personal-sessions-model.js"
-export { AgentPreflightCard } from "./agent-preflight-card.js"
-export type { AgentPreflightCardProps } from "./agent-preflight-card.js"
-export { PersonalNewSessionPage } from "./personal-new-session-page.js"
-export type { PersonalNewSessionDraft, PersonalNewSessionPageProps } from "./personal-new-session-page.js"
 export { SessionMetaHeader } from "./session-meta-header.js"
 export type { SessionMetaHeaderProps } from "./session-meta-header.js"
 export { PublishConversationDialog } from "./publish-conversation-dialog.js"

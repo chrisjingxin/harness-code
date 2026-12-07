@@ -11,6 +11,10 @@ import {
   WORKBENCH_PROTOCOL,
   extractWorkbenchDeepLinkFromArgv,
 } from "./deep-link.js"
+import { installStdioPipeGuard } from "./main-safety.js"
+
+// 尽早安装 stdout/stderr 断管防护，避免父进程退出后主进程或 Electron 内置日志触发 EPIPE 弹窗。
+installStdioPipeGuard()
 
 if (__WORKBENCH_UI_PREVIEW__) {
   // 预览是独立进程，不能读写正式工作台的用户目录或账号凭据。
@@ -29,6 +33,7 @@ let tray: Tray | null = null
 let exiting = false
 let quitAllowed = false
 let quitRequested = false
+let signalQuit = false
 
 const deepLinkBroker = __WORKBENCH_UI_PREVIEW__ ? undefined : new DeepLinkBroker()
 const hasSingleInstanceLock = __WORKBENCH_UI_PREVIEW__ ? true : app.requestSingleInstanceLock()
@@ -41,9 +46,10 @@ function openWindow(): void {
     window.focus()
   } else if (!exiting) {
     createWindow(
-      () => { quitRequested = false; quitAllowed = false; exiting = false },
+      () => { quitRequested = false; quitAllowed = false; exiting = false; signalQuit = false },
       execution,
       deepLinkBroker,
+      { isQuitting: () => quitRequested, isSignalQuit: () => signalQuit },
     )
   }
 }
@@ -102,6 +108,18 @@ if (!hasSingleInstanceLock) {
     app.on("activate", openWindow)
   }).catch(error => { console.error("桌面启动失败", error); app.quit() })
 
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      if (signalQuit) {
+        app.exit(1)
+        return
+      }
+      signalQuit = true
+      quitRequested = true
+      app.quit()
+    })
+  }
+
   app.on("window-all-closed", () => {
     if (__WORKBENCH_UI_PREVIEW__) { app.quit(); return }
     if (quitRequested) app.quit()
@@ -112,8 +130,34 @@ if (!hasSingleInstanceLock) {
     event.preventDefault()
     if (exiting) return
     exiting = true
-    void disposeExecution().then(() => true, () => false).then(executionStopped => {
+    void disposeExecution().then(() => true, () => false).then(async executionStopped => {
       if (executionStopped) {
+        disposeExecution = undefined
+        quitAllowed = true
+        app.quit()
+        return
+      }
+      if (signalQuit) {
+        disposeExecution = undefined
+        quitAllowed = true
+        process.exitCode = 1
+        app.quit()
+        return
+      }
+      const parent = BrowserWindow.getAllWindows().find(item => !item.isDestroyed())
+      const options = {
+        type: "warning" as const,
+        message: "停止未确认",
+        detail: "本机执行句柄尚未确认退出。你可以稍后再试，或直接强制退出。",
+        buttons: ["稍后再试", "仍然退出"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }
+      const { response } = parent
+        ? await dialog.showMessageBox(parent, options)
+        : await dialog.showMessageBox(options)
+      if (response === 1) {
         disposeExecution = undefined
         quitAllowed = true
         app.quit()
@@ -121,7 +165,6 @@ if (!hasSingleInstanceLock) {
       }
       exiting = false
       quitRequested = false
-      dialog.showErrorBox("停止未确认", "本机执行句柄尚未确认退出。请稍后再试。")
     })
   })
   app.on("will-quit", () => { tray?.destroy() })

@@ -1,3 +1,4 @@
+import { MAX_DRAFT_ANNOTATIONS } from "@workbench/workbench-ui/contracts"
 /**
  * HC-206 独立预览：固定显示数据和个人状态，不连接服务、项目或 Agent。
  *
@@ -7,35 +8,12 @@
 import { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { ThemeMode, WindowState } from "../../shared/index.js"
-import {
-  ConversationView,
-  MAX_DRAFT_ANNOTATIONS,
-  applyLeadingSlashCommand,
-  inferImageMimeFromName,
-  mergeAttachmentPaths,
-  normalizeAnnotationSelectedText,
-  normalizeAnnotationSourceLabel,
-} from "../../ui/index.js"
-import type {
-  ConversationActions,
-  ConversationComposerView,
-  ConversationDraftAnnotation,
-  ConversationDraftImage,
-  ConversationFileCandidate,
-  ConversationFileCandidateRequest,
-  ConversationFileCandidateResult,
-  ConversationInteractionView,
-  ConversationPersonalChange,
-  ConversationPersonalState,
-  ConversationProjectTarget,
-  ConversationReferenceView,
-  ConversationScope,
-  ConversationTimelineEntry,
-  ConversationSendResult,
-  RenderingActions,
-} from "../../ui/index.js"
-import "../../ui/theme.css"
-import "../../ui/conversation/conversation.css"
+import { ConversationView, applyLeadingSlashCommand, inferImageMimeFromName, mergeAttachmentPaths, normalizeAnnotationSelectedText, normalizeAnnotationSourceLabel } from "@workbench/workbench-ui/conversation"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { ConversationActions, ConversationComposerView, ConversationDraftImage, ConversationFileCandidate, ConversationFileCandidateRequest, ConversationFileCandidateResult, ConversationInteractionView, ConversationViewChange, ConversationViewState, ConversationReferenceView, ConversationTimelineEntry, ConversationSendResult } from "@workbench/workbench-ui/conversation"
+import type { DraftAnnotation, ConversationFileTarget, ConversationScope } from "@workbench/workbench-ui/contracts"
+import "@workbench/workbench-ui/theme.css"
+import "@workbench/workbench-ui/styles/conversation.css"
 import "./preview.css"
 
 interface PreviewProfile {
@@ -56,9 +34,9 @@ type InteractionResult = "waiting" | "unknown"
 type Operation = { readonly status: "pending" | "accepted" | "rejected" | "unknown"; readonly message: string }
 
 const profiles: readonly PreviewProfile[] = [
-  { id: "alice-review", label: "用户甲 · 协作讨论", scope: { namespace: "preview", accountId: "alice", workspaceId: "demo", conversationId: "review" } },
-  { id: "bob-review", label: "用户乙 · 协作讨论", scope: { namespace: "preview", accountId: "bob", workspaceId: "demo", conversationId: "review" } },
-  { id: "alice-notes", label: "用户甲 · 另一会话", scope: { namespace: "preview", accountId: "alice", workspaceId: "demo", conversationId: "notes" } },
+  { id: "alice-review", label: "用户甲 · 协作讨论", scope: { namespace: "preview", ownerId: "alice", contextId: "demo", conversationId: "review" } },
+  { id: "bob-review", label: "用户乙 · 协作讨论", scope: { namespace: "preview", ownerId: "bob", contextId: "demo", conversationId: "review" } },
+  { id: "alice-notes", label: "用户甲 · 另一会话", scope: { namespace: "preview", ownerId: "alice", contextId: "demo", conversationId: "notes" } },
 ]
 
 const longOutput = Array.from({ length: 32 }, (_, index) => `第 ${String(index + 1).padStart(2, "0")} 行 · 这是用于检查展开和复制的固定示例。`).join("\n")
@@ -108,7 +86,7 @@ const noteEntries: ConversationTimelineEntry[] = [
   { kind: "tool", id: "tool-1", label: "查看示例", summary: "另一会话的文本", status: "completed", tone: "neutral", detail: { outputText: "另一会话的工具详情。", copyText: "另一会话的工具详情。" } },
 ]
 
-const emptyPersonal: ConversationPersonalState = {
+const emptyPersonal: ConversationViewState = {
   scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null },
   expandedTools: [],
   expandedOutputs: [],
@@ -141,17 +119,17 @@ const rendering: RenderingActions = {
 
 /** 完整身份域、账号、工作区与会话共同决定个人阅读状态。 */
 function scopeKey(scope: ConversationScope): string {
-  return JSON.stringify([scope.namespace, scope.accountId, scope.workspaceId, scope.conversationId])
+  return JSON.stringify([scope.namespace, scope.ownerId, scope.contextId, scope.conversationId])
 }
 
 function identityKey(scope: ConversationScope): string {
-  return JSON.stringify([scope.namespace, scope.accountId, scope.workspaceId])
+  return JSON.stringify([scope.namespace, scope.ownerId, scope.contextId])
 }
 
 /** 夹具按查询返回有序显示项，未访问本地目录或文件。 */
-function fixtureCandidates(target: ConversationProjectTarget, request: ConversationFileCandidateRequest): ConversationFileCandidate[] {
+function fixtureCandidates(target: ConversationFileTarget, request: ConversationFileCandidateRequest): ConversationFileCandidate[] {
   const query = request.query.toLocaleLowerCase()
-  const entries = target.deviceId === "device-b" ? [...candidatePaths, { path: "另一设备示例.md", kind: "file" as const }] : candidatePaths
+  const entries = target.rootId === "device-b" ? [...candidatePaths, { path: "另一设备示例.md", kind: "file" as const }] : candidatePaths
   return entries.flatMap(entry => {
     const slash = entry.path.lastIndexOf("/")
     const parent = slash < 0 ? "" : entry.path.slice(0, slash)
@@ -213,7 +191,7 @@ function TimelinePreview() {
   const [chatVisible, setChatVisible] = useState(true)
   const [mounted, setMounted] = useState(true)
   const [pasted, setPasted] = useState("")
-  const [personalStates, setPersonalStates] = useState<Record<string, ConversationPersonalState>>({})
+  const [personalStates, setPersonalStates] = useState<Record<string, ConversationViewState>>({})
   const [operationStates, setOperationStates] = useState<Record<string, Operation>>({})
   const [callRecords, setCallRecords] = useState<Record<string, readonly string[]>>({})
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>({})
@@ -266,7 +244,7 @@ function TimelinePreview() {
     catch { setWindowError("窗口外观未能更新，请重试。") }
   }
 
-  const updatePersonal = (scope: ConversationScope, change: ConversationPersonalChange) => {
+  const updatePersonal = (scope: ConversationScope, change: ConversationViewChange) => {
     const key = scopeKey(scope)
     setPersonalStates(previous => {
       const current = previous[key] ?? emptyPersonal
@@ -360,7 +338,7 @@ function TimelinePreview() {
       ],
     }],
     tabCycle: tabCycleEnabled ? { controlId: "display-choice", itemIds: ["choice-a", "missing", "choice-locked", "choice-b", "choice-a"] } : undefined,
-    projectTarget: { deviceId: targetId, projectId: "example-project" },
+    fileTarget: { rootId: targetId, targetId: "example-project" },
     references: [previewReference],
     attachments: [
       { id: "attachment-1", label: "固定示例附件", availability: { enabled: true } },
@@ -415,7 +393,7 @@ function TimelinePreview() {
   }
 
   const actions: ConversationActions = {
-    onPersonalChange: updatePersonal,
+    onViewChange: updatePersonal,
     onSend: async (sourceScope, revision, text, referenceIds, attachmentIds): Promise<ConversationSendResult> => {
       const sourceKey = scopeKey(sourceScope)
       const sourceIdentityRevision = currentIdentity.current.revision
@@ -461,14 +439,14 @@ function TimelinePreview() {
     },
     onRequestFileCandidates: async (sourceScope, target, request): Promise<ConversationFileCandidateResult> => {
       const mode = candidateMode
-      record(sourceScope, `文件候选：${target.deviceId}/${target.projectId} · ${request.directory || "/"} · 请求 ${request.requestId}`)
+      record(sourceScope, `文件候选：${target.rootId}/${target.targetId} · ${request.directory || "/"} · 请求 ${request.requestId}`)
       await delay(mode === "slow" && request.query.length <= 1 ? 1100 : 180)
       if (mode === "unavailable") return { status: "unavailable", items: [], truncated: false, message: "示例项目当前受限。" }
       if (mode === "error") return { status: "error", items: [], truncated: false, message: "示例项目读取失败。" }
       const items = fixtureCandidates(target, request)
       return { status: "ready", items, total: mode === "truncated" ? 1200 : items.length, truncated: mode === "truncated" }
     },
-    onOpenFile: (sourceScope, target, path, destination) => { record(sourceScope, `打开文件意图：${destination} · ${target.deviceId}/${target.projectId} · ${path}`) },
+    onOpenFile: (sourceScope, target, path, destination) => { record(sourceScope, `打开文件意图：${destination} · ${target.rootId}/${target.targetId} · ${path}`) },
     onReferenceAction: (sourceScope, id, action) => {
       record(sourceScope, `引用意图：${action} · ${id}`)
       if (action === "remove") updatePersonal(sourceScope, { kind: "draft-references", referenceIds: personal.draft.referenceIds.filter(item => item !== id) })
@@ -479,7 +457,7 @@ function TimelinePreview() {
       const current = personal.draft.annotations ?? []
       if (current.length >= MAX_DRAFT_ANNOTATIONS) return
       const sourceLabel = normalizeAnnotationSourceLabel(selection.sourceLabel)
-      const nextItem: ConversationDraftAnnotation = {
+      const nextItem: DraftAnnotation = {
         id: crypto.randomUUID(),
         selectedText: normalized.text,
         ...(sourceLabel ? { sourceLabel } : {}),
@@ -626,7 +604,7 @@ function TimelinePreview() {
             <button type="button" role="tab" aria-selected={!chatVisible} onClick={() => setChatVisible(false)}>其他页签</button>
           </div>
           <div className="hc206-preview-panel" hidden={!chatVisible} inert={!chatVisible}>
-            {mounted ? <ConversationView scope={profile.scope} visible={chatVisible} entries={history.entries} contentRevision={history.revision} activity={{ label: "受控示例状态", active, elapsedMs: 12_000 }} composer={composer} interaction={interaction} personal={personal} actions={actions} slots={showSlots ? { aboveTimeline: <div className="hc206-preview-extension">时间线上方扩展（固定示例）</div>, composer: <span className="hc206-preview-composer-extension">输入区增量扩展</span> } : undefined} /> : <p className="hc206-preview-placeholder">对话已卸载，个人状态仍保留在预览中。</p>}
+            {mounted ? <ConversationView scope={profile.scope} visible={chatVisible} entries={history.entries} contentRevision={history.revision} activity={{ label: "受控示例状态", active, elapsedMs: 12_000 }} composer={composer} interaction={interaction} viewState={personal} actions={actions} slots={showSlots ? { aboveTimeline: <div className="hc206-preview-extension">时间线上方扩展（固定示例）</div>, composer: <span className="hc206-preview-composer-extension">输入区增量扩展</span> } : undefined} /> : <p className="hc206-preview-placeholder">对话已卸载，个人状态仍保留在预览中。</p>}
           </div>
           <div className="hc206-preview-panel hc206-preview-placeholder" hidden={chatVisible} inert={chatVisible}>
             此页仅用于检查对话隐藏后的阅读状态，不是文件页签。

@@ -1,7 +1,7 @@
 /** 项目任务列表与详情消费桌面装配方提供的显示数据和定位动作。 */
 import { useId, useState } from "react"
 import type { ReactNode } from "react"
-import type { ConversationReferenceView } from "../../../../ui/index.js"
+import type { ConversationReferenceView } from "@workbench/workbench-ui/conversation"
 import "./tasks.css"
 
 /** 成员以稳定标识匹配，姓名用于展示。 */

@@ -298,7 +298,7 @@ public interface InboxActionabilityChecker {
 
 ### 6.1 左栏顶置「收件箱」入口（跨空间全局可见）
 
-- 对齐 [当前协作工作台交互原型](../previews/collaboration-workbench/README.md) 与 [方案 B 交互原型（已过期历史对照）](../previews/personal-team-workbench/src/app.js#L1189-L1196) 语义，结合双轨左栏 [ProjectNavigation](../../../desktop/src/ui/navigation/index.tsx#L700-L727)：
+- 对齐 [当前协作工作台交互原型](../previews/collaboration-workbench/README.md) 与 [方案 B 交互原型（已过期历史对照）](../previews/personal-team-workbench/src/app.js#L1189-L1196) 语义，结合双轨左栏 [ProjectNavigation](../../../desktop/src/renderer/features/project-navigation/project-navigation.tsx)：
   - 在「个人 | 团队」分段切换器正下方（不隶属于个人或某个 Project，在两个空间下都始终置顶可见）增加一行全局「收件箱（Inbox）」导航条目；
   - 右侧展示两类清晰且绝不混算的状态提示：
     1. **云端待拍板红点角标**：仅显示 `counts.actionRequired`（Task `todo + review`）；为 0 时隐藏数字；当角标数值上升时触发一次轻微跳动提示（不抢焦点）；

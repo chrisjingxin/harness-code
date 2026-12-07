@@ -16,7 +16,7 @@ export function desktopConfig(preview: PreviewTarget | null = null) {
     main: {
       define: { __WORKBENCH_UI_PREVIEW__: JSON.stringify(preview) },
       plugins: [externalizeDepsPlugin({
-        exclude: ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp"],
+        exclude: ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp", "@workbench/workbench-ui"],
         include: ["ajv-formats", "tough-cookie", "@agentclientprotocol/sdk"],
       })],
       build: {
@@ -44,6 +44,12 @@ export function desktopConfig(preview: PreviewTarget | null = null) {
           return html.replace("__WORKBENCH_CSP__", `default-src 'self'; script-src ${script}; style-src 'self' 'unsafe-inline'; connect-src ${connect}; img-src 'self' data: blob: https: http:; object-src 'none'; frame-src 'none'; base-uri 'none'`)
         },
       }],
+      // Worker 首次着色时才加载 Shiki。只预构建固定的渲染依赖，避免冷启动时重载当前对话。
+      optimizeDeps: {
+        exclude: ["@workbench/workbench-ui"],
+        noDiscovery: true,
+        include: ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client", "@tabler/icons-react", "marked"],
+      },
       resolve: { dedupe: ["react", "react-dom"] },
       server: { host: "127.0.0.1" },
       build: {

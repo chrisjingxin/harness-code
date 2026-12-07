@@ -8,6 +8,7 @@ import type { ThemeMode, WindowState } from "../shared/index.js"
 import { nativeTheme as workbenchNativeTheme } from "../shared/native-theme.js"
 import { createStrictIpcRegistrar, isNonEmptyString } from "./ipc-guard.js"
 import type { DeepLinkBroker } from "./deep-link.js"
+import { safeSendToWindow } from "./main-safety.js"
 
 export type DesktopSelectionCapture = {
   readonly captureDirectorySelection?: () => (path: string) => Promise<void>
@@ -32,7 +33,7 @@ export function bindDesktopIpc(
     const colors = workbenchNativeTheme[nativeTheme.shouldUseDarkColors ? "dark" : "light"]
     window.setBackgroundColor(colors.background)
     if (process.platform === "win32") window.setTitleBarOverlay({ color: colors.background, symbolColor: colors.text })
-    window.webContents.send("workbench:window-state", readState())
+    safeSendToWindow(window, "workbench:window-state", readState())
   }
   ipc.handle("workbench:get-window-state", 0, readState)
   ipc.handle("workbench:choose-directory", 0, async () => {
@@ -103,13 +104,8 @@ export function bindDesktopIpc(
   })
   ipc.handle("workbench:consume-deep-link", 0, () => deepLinkBroker?.consumePending() ?? null)
   deepLinkBroker?.attachDeliver(event => {
-    if (window.isDestroyed() || contents.isDestroyed() || contents.mainFrame.url !== trustedUrl) return false
-    try {
-      contents.send("workbench:deep-link", event)
-      return true
-    } catch {
-      return false
-    }
+    if (window.isDestroyed() || contents.isDestroyed() || contents.mainFrame?.url !== trustedUrl) return false
+    return safeSendToWindow(window, "workbench:deep-link", event)
   })
   const resetDeepLinkReady = (details: Electron.WebContentsDidStartNavigationEventParams) => {
     if (details.isMainFrame && !details.isSameDocument) deepLinkBroker?.markRendererNotReady()

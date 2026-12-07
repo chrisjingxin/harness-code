@@ -10,6 +10,7 @@ import {
   type ProjectUpdatesNetwork,
 } from "@workbench/collaboration-client"
 import { createCollaborationIpcRegistrar, formatIpcError, isUuid } from "./ipc-guard.js"
+import { safeSendToWindow } from "./main-safety.js"
 
 /** 与正式 Collaboration IPC 共用同一窗口身份和客户端；调用方在销毁身份前解绑。 */
 export function bindProjectUpdatesIpc(
@@ -82,7 +83,7 @@ export function bindProjectUpdatesIpc(
         const current = identity.personalIdentity()
         return current?.generation === authorized.value.generation && current.workspaces.includes(workspaceId)
           && !window.isDestroyed() && !contents.isDestroyed()
-          && contents.mainFrame.url === trustedUrl
+          && contents.mainFrame?.url === trustedUrl
       },
       publish: notice => {
         if (notice.kind === "event" && notice.event.type === "workspace.member_changed"
@@ -91,8 +92,9 @@ export function bindProjectUpdatesIpc(
           void identity.refreshIdentity()
         }
         if (notice.kind === "event" && notice.event.type === "knowledge.updated") onKnowledgeUpdated?.(workspaceId)
-        try { contents.send(projectUpdatesChannels.notice, notice) }
-        catch { updates.stop(subscriptionId) }
+        if (!safeSendToWindow(window, projectUpdatesChannels.notice, notice)) {
+          updates.stop(subscriptionId)
+        }
       },
     })
     return { ok: true, value: null }

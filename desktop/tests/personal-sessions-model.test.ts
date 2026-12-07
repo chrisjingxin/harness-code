@@ -1,3 +1,4 @@
+import { groupSessionsByDirectory } from "@workbench/workbench-ui/sidebar"
 /**
  * HC-239 个人优先会话纯模型单元测试：
  * 覆盖个人/已发布会话分区（不按团队隐藏）、工程目录分组排序、跨团队发布目标解析、
@@ -7,22 +8,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { ProjectSummary } from "@workbench/collaboration-client/types"
 import type { LocalConversationRecord, LocalConversationTurn } from "../src/shared/index.ts"
-import {
-  buildDefaultPublishBrief,
-  groupPersonalRecordsByDirectory,
-  inspectPublishHistory,
-  localRecordToConversationSummary,
-  localTurnsToTimelineEntries,
-  makePersonalScopeKey,
-  mergeLoadedPersonalRuntime,
-  projectLocalConversationHistory,
-  partitionPersonalRecords,
-  conversationToMarkdown,
-  resolvePublishTargets,
-  shouldPersistAgentTitle,
-  type PersonalRuntimeState,
-} from "../src/renderer/features/personal-sessions/personal-sessions-model.ts"
-import { EMPTY_PERSONAL_STATE, applyConversationPersonalChange } from "../src/renderer/features/session/session-model.ts"
+import { buildDefaultPublishBrief, inspectPublishHistory, localRecordToConversationSummary, localTurnsToTimelineEntries, makePersonalScopeKey, mergeLoadedPersonalRuntime, projectLocalConversationHistory, partitionPersonalRecords, resolvePublishTargets, shouldPersistAgentTitle, type PersonalRuntimeState } from "../src/renderer/features/personal-sessions/personal-sessions-model.ts"
+import { conversationToMarkdown } from "@workbench/workbench-ui/session"
+import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
 
 const makeRecord = (overrides: Partial<LocalConversationRecord> = {}): LocalConversationRecord => ({
   conversationId: "conv-1",
@@ -102,8 +90,8 @@ test("partitionPersonalRecords 置顶与归档分区各自排序且不参与个�
   assert.equal(result.publishedCount, 1)
 })
 
-test("groupPersonalRecordsByDirectory 按目录分组并处理未设置目录与更新倒序", () => {
-  const groups = groupPersonalRecordsByDirectory([
+test("groupSessionsByDirectory 按目录分组并处理未设置目录与更新倒序", () => {
+  const groups = groupSessionsByDirectory([
     makeRecord({ conversationId: "c-old", directoryPath: "/work/app-a", updatedAtMs: 100 }),
     makeRecord({ conversationId: "c-unset", directoryPath: null, updatedAtMs: 200 }),
     makeRecord({ conversationId: "c-new", directoryPath: "/work/app-a", updatedAtMs: 300 }),
@@ -267,7 +255,7 @@ test("mergeLoadedPersonalRuntime 在挂载期仅收到滚动事件时完整恢�
     loaded: false,
     loadedScopeKey: null,
     providerId: null,
-    personal: applyConversationPersonalChange(EMPTY_PERSONAL_STATE, {
+    personal: applyConversationViewChange(EMPTY_CONVERSATION_VIEW_STATE, {
       kind: "scroll",
       value: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: 0 },
     }),
@@ -277,7 +265,7 @@ test("mergeLoadedPersonalRuntime 在挂载期仅收到滚动事件时完整恢�
     loadedScopeKey: scopeKey,
     providerId: "custom",
     personal: {
-      ...EMPTY_PERSONAL_STATE,
+      ...EMPTY_CONVERSATION_VIEW_STATE,
       scroll: { anchorEntryId: "local-turn:t1:user", offsetPx: 20, following: false, seenContentRevision: 4 },
       draft: {
         text: "请看这个片段",
@@ -324,8 +312,8 @@ test("mergeLoadedPersonalRuntime 在加载完成前已有新编辑时保留并�
     loaded: false,
     loadedScopeKey: null,
     providerId: null,
-    personal: applyConversationPersonalChange(
-      applyConversationPersonalChange(EMPTY_PERSONAL_STATE, {
+    personal: applyConversationViewChange(
+      applyConversationViewChange(EMPTY_CONVERSATION_VIEW_STATE, {
         kind: "draft-text",
         text: "新补充的提问",
         selectionStart: 6,
@@ -342,7 +330,7 @@ test("mergeLoadedPersonalRuntime 在加载完成前已有新编辑时保留并�
     loadedScopeKey: scopeKey,
     providerId: "harness",
     personal: {
-      ...EMPTY_PERSONAL_STATE,
+      ...EMPTY_CONVERSATION_VIEW_STATE,
       draft: {
         text: "旧草稿文字",
         selectionStart: 0,
@@ -377,15 +365,15 @@ test("mergeLoadedPersonalRuntime 对同作用域已加载记录保持幂等并�
     loadedScopeKey: scopeA,
     providerId: "harness",
     personal: {
-      ...EMPTY_PERSONAL_STATE,
-      draft: { ...EMPTY_PERSONAL_STATE.draft, text: "内存中最新草稿", revision: 9 },
+      ...EMPTY_CONVERSATION_VIEW_STATE,
+      draft: { ...EMPTY_CONVERSATION_VIEW_STATE.draft, text: "内存中最新草稿", revision: 9 },
     },
   }
   const staleDiskForSameScope: PersonalRuntimeState = {
     loaded: true,
     loadedScopeKey: scopeA,
     providerId: "harness",
-    personal: EMPTY_PERSONAL_STATE,
+    personal: EMPTY_CONVERSATION_VIEW_STATE,
   }
   const sameScopeMerged = mergeLoadedPersonalRuntime(alreadyLoaded, staleDiskForSameScope)
   assert.equal(sameScopeMerged.needsPersist, false)
@@ -396,8 +384,8 @@ test("mergeLoadedPersonalRuntime 对同作用域已加载记录保持幂等并�
     loadedScopeKey: scopeB,
     providerId: "harness",
     personal: {
-      ...EMPTY_PERSONAL_STATE,
-      draft: { ...EMPTY_PERSONAL_STATE.draft, revision: 5 },
+      ...EMPTY_CONVERSATION_VIEW_STATE,
+      draft: { ...EMPTY_CONVERSATION_VIEW_STATE.draft, revision: 5 },
     },
   }
   const shiftedMerged = mergeLoadedPersonalRuntime(alreadyLoaded, shiftedScopeLoaded)

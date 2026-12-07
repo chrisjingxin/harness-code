@@ -9,9 +9,9 @@ import { test } from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { BoardResponse, ConversationSummary, KnowledgeSummary, TaskSummary } from "@workbench/collaboration-client/types"
-import type { NavigationMember, NavigationSessionEntry } from "../src/ui/index.ts"
+import type { NavigationMember, NavigationSessionEntry } from "../src/renderer/features/project-navigation/project-navigation.js"
 import { ADMIN_NAV_GROUPS, ADMIN_SECTION_META } from "../src/renderer/features/admin/admin-model.ts"
-import { AgentPreflightCard } from "../src/renderer/features/personal-sessions/agent-preflight-card.tsx"
+import { AgentPreflightCard } from "@workbench/workbench-ui/session"
 import {
   BOARD_PRIMARY_STATUSES,
   boardTaskStatusTone,
@@ -29,7 +29,7 @@ import {
   resolveProjectPageNavTarget,
   resolveReturnToInboxOnNav,
 } from "../src/renderer/features/project-navigation/contracts.ts"
-import { ProjectNavigation } from "../src/ui/navigation/index.tsx"
+import { ProjectNavigation } from "../src/renderer/features/project-navigation/project-navigation.js"
 import { buildSessionBadge } from "../src/renderer/features/session/session-model.ts"
 
 const ACCOUNT_SELF = "user-self"
@@ -259,7 +259,7 @@ test("buildCommandPaletteGroups 在个人离线与在线团队模式下均正确
   assert.equal(archivedHit.length, 0)
 })
 
-test("看板抽屉与 DeepLink 路由映射收敛至 board/.t-drawer，管理台仅保留 6 项已实现分组", () => {
+test("看板抽屉与 DeepLink 路由映射收敛至 board/.t-drawer，管理台列出当前已实现分组", () => {
   // 1. board / tasks / task 均归属看板主视图；仅 task 打开右侧 .t-drawer 抽屉及「返回收件箱」
   assert.equal(isBoardRoutePage({ kind: "board" }), true)
   assert.equal(isBoardRoutePage({ kind: "tasks" }), true)
@@ -296,8 +296,8 @@ test("看板抽屉与 DeepLink 路由映射收敛至 board/.t-drawer，管理台
 
   // 3. 管理台导航分组仅包含已实现真实分区（含本机 Agent 探测面板，无未开发空壳）
   const navIds = ADMIN_NAV_GROUPS.flatMap(group => group.items.map(item => item.id))
-  assert.deepEqual(navIds, ["appearance", "agents", "notifications", "memory", "account", "team"])
-  assert.deepEqual(Object.keys(ADMIN_SECTION_META), navIds)
+  assert.deepEqual(navIds, ["appearance", "agents", "notifications", "memory", "account", "team", "assets"])
+  assert.deepEqual(Object.keys(ADMIN_SECTION_META).sort(), [...navIds].sort())
 
   // 4. 首页 AgentPreflightCard 在就绪/探测中返回空，仅全部不可用时提示；管理台 panel 模式展示完整列表
   const readyBanner = renderToStaticMarkup(createElement(AgentPreflightCard, {
@@ -475,24 +475,14 @@ test("resolveReturnToInboxOnNav 在任务定位跳转看板时保留返回按钮
   assert.equal(resolveReturnToInboxOnNav(false, "board", { preserveReturnToInbox: true }), false)
 })
 
-/**
- * HC-257 个人栏整理（置顶/已归档/目录分组批量操作）：
- * 菜单项规划纯函数覆盖 Spec 6.3 的条件与置灰原因，静态渲染验证置顶/已归档区与「含已归档」开关。
- */
-import {
-  planGroupMenu,
-  planPersonalMenu,
-  type NavigationPersonalEntry,
-  type PersonalNavigationDirectoryGroup,
-  type ProjectNavigationActions,
-} from "../src/ui/navigation/index.tsx"
+import { personalSessionMenuItems, type DesktopSessionSidebarEntry, type ProjectNavigationActions } from "../src/renderer/features/project-navigation/project-navigation.js"
 
-const personalEntry = (overrides: Partial<NavigationPersonalEntry> = {}): NavigationPersonalEntry => ({
+const personalEntry = (overrides: Partial<DesktopSessionSidebarEntry> = {}): DesktopSessionSidebarEntry => ({
   conversationId: "conv-p1",
   title: "个人会话",
   timeLabel: "10:00",
   status: "idle",
-  shareStatus: "local_only",
+  publishable: true,
   directoryLabel: "retail-core",
   hasDirectory: true,
   ...overrides,
@@ -522,68 +512,6 @@ const allPersonalActions: ProjectNavigationActions = {
   newPersonalSessionInDirectory: () => {},
   setPersonalIncludeArchived: () => {},
 }
-
-test("planPersonalMenu 未归档会话按 Spec 6.3 输出全部菜单项", () => {
-  const items = planPersonalMenu(personalEntry(), allPersonalActions)
-  assert.deepEqual(
-    items.map(item => item.id),
-    ["rename", "pin", "copy-markdown", "copy-directory", "reveal-directory", "publish", "archive", "delete"],
-  )
-  assert.equal(items.find(item => item.id === "pin")?.label, "置顶")
-  assert.equal(items.find(item => item.id === "delete")?.danger, true)
-  assert.ok(items.every(item => !item.disabled))
-})
-
-test("planPersonalMenu 运行中会话置灰归档/删除，已停止共享置灰删除，已归档只出取消归档", () => {
-  const running = planPersonalMenu(personalEntry({ status: "running" }), allPersonalActions)
-  assert.equal(running.find(item => item.id === "archive")?.disabled, true)
-  assert.equal(running.find(item => item.id === "archive")?.disabledReason, "会话正在运行，请先停止")
-  assert.equal(running.find(item => item.id === "delete")?.disabledReason, "会话正在运行，请先停止")
-
-  const stopped = planPersonalMenu(personalEntry({ shareStatus: "stopped" }), allPersonalActions)
-  assert.equal(stopped.find(item => item.id === "delete")?.disabled, true)
-  assert.equal(stopped.find(item => item.id === "delete")?.disabledReason, "该会话在团队侧仍有记录，暂不能删除")
-  assert.equal(stopped.find(item => item.id === "publish"), undefined)
-
-  const archived = planPersonalMenu(personalEntry({ archived: true }), allPersonalActions)
-  assert.deepEqual(
-    archived.map(item => item.id),
-    ["rename", "copy-markdown", "copy-directory", "reveal-directory", "restore", "delete"],
-  )
-})
-
-test("planPersonalMenu 无目录会话隐藏目录项，离线时发布置灰，置顶项按状态切换文案", () => {
-  const noDir = planPersonalMenu(personalEntry({ directoryLabel: "未设置目录", hasDirectory: false }), allPersonalActions)
-  assert.equal(noDir.find(item => item.id === "copy-directory"), undefined)
-  assert.equal(noDir.find(item => item.id === "reveal-directory"), undefined)
-
-  const offline = planPersonalMenu(personalEntry(), allPersonalActions, { offline: true })
-  assert.equal(offline.find(item => item.id === "publish")?.disabled, true)
-  assert.equal(offline.find(item => item.id === "publish")?.disabledReason, "协作服务离线，暂不可发布")
-
-  const pinned = planPersonalMenu(personalEntry({ pinned: true }), allPersonalActions)
-  assert.equal(pinned.find(item => item.id === "pin")?.label, "取消置顶")
-})
-
-test("planGroupMenu 按目录与组内会话产出分组「更多」菜单项", () => {
-  const withDir: PersonalNavigationDirectoryGroup = {
-    directoryKey: "/repo/retail-core",
-    directoryPath: "/repo/retail-core",
-    label: "retail-core",
-    records: [personalEntry()],
-  }
-  assert.deepEqual(
-    planGroupMenu(withDir, allPersonalActions).map(item => item.id),
-    ["new-in-directory", "copy-directory", "reveal-directory", "archive-group", "delete-group"],
-  )
-  assert.equal(planGroupMenu(withDir, allPersonalActions).find(item => item.id === "delete-group")?.danger, true)
-
-  const noDir: PersonalNavigationDirectoryGroup = { ...withDir, directoryPath: null, label: "未设置目录" }
-  assert.deepEqual(
-    planGroupMenu(noDir, allPersonalActions).map(item => item.id),
-    ["archive-group", "delete-group"],
-  )
-})
 
 test("个人空间静态渲染：置顶/已归档区与「含已归档」开关可见，已归档默认折叠", () => {
   const html = renderToStaticMarkup(createElement(ProjectNavigation, {
@@ -630,23 +558,11 @@ test("个人空间静态渲染：置顶/已归档区与「含已归档」开关�
   assert.match(html, /另有 2 个会话已发布到项目/)
 })
 
-test("planPersonalMenu 依据 hasDirectory 字段而非目录文案判断有无目录", () => {
-  // 目录恰好叫「未设置目录」时，显式字段仍应判为有目录
-  const realDir = planPersonalMenu(
-    personalEntry({ directoryLabel: "未设置目录", hasDirectory: true }),
-    allPersonalActions,
-  )
-  assert.ok(realDir.find(item => item.id === "copy-directory"))
-  assert.ok(realDir.find(item => item.id === "reveal-directory"))
-
-  const unsetDir = planPersonalMenu(
-    personalEntry({ directoryLabel: "未设置目录", hasDirectory: false }),
-    allPersonalActions,
-  )
-  assert.equal(unsetDir.find(item => item.id === "copy-directory"), undefined)
-  assert.equal(unsetDir.find(item => item.id === "reveal-directory"), undefined)
-
-  const missingField = planPersonalMenu(personalEntry({ hasDirectory: undefined }), allPersonalActions)
-  assert.equal(missingField.find(item => item.id === "copy-directory"), undefined)
-  assert.equal(missingField.find(item => item.id === "reveal-directory"), undefined)
+test("桌面只为符合条件的本机会话注入发布菜单", () => {
+  const publish = () => {}
+  assert.equal(personalSessionMenuItems(personalEntry(), {}, publish)[0]?.label, "发布到项目…")
+  assert.equal(personalSessionMenuItems(personalEntry(), { offline: true }, publish)[0]?.disabledReason, "协作服务离线，暂不可发布")
+  assert.equal(personalSessionMenuItems(personalEntry(), { canPublishPersonal: false }, publish)[0]?.disabled, true)
+  assert.deepEqual(personalSessionMenuItems(personalEntry({ archived: true }), {}, publish), [])
+  assert.deepEqual(personalSessionMenuItems(personalEntry({ publishable: false }), {}, publish), [])
 })

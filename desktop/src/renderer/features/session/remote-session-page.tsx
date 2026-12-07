@@ -8,15 +8,10 @@
 import { useState } from "react"
 import type { ReactElement } from "react"
 import type { UserSummary } from "@workbench/collaboration-client/types"
-import { ConversationView } from "../../../ui/index.js"
-import type {
-  ConversationComposerView,
-  ConversationPersonalChange,
-  ConversationPersonalState,
-  ConversationScope,
-  ConversationTimelineEntry,
-  RenderingActions,
-} from "../../../ui/index.js"
+import { ConversationView } from "@workbench/workbench-ui/conversation"
+import type { RenderingActions } from "@workbench/workbench-ui/rendering"
+import type { ConversationComposerView, ConversationViewChange, ConversationViewState, ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
+import type { ConversationScope } from "@workbench/workbench-ui/contracts"
 import { UserAvatar } from "../collaboration-views/index.js"
 import type {
   ProjectConversationSummary,
@@ -39,7 +34,7 @@ import {
   IconRefresh,
   IconShieldCheck,
 } from "@tabler/icons-react"
-import { formatShortTime } from "./session-model.js"
+import { formatShortTime } from "@workbench/workbench-ui/common"
 
 const readonlyComposer: ConversationComposerView = {
   send: { enabled: false, reason: "跨机器会话仅供阅读" },
@@ -47,7 +42,7 @@ const readonlyComposer: ConversationComposerView = {
   primaryActions: "none",
   commands: [],
   controls: [],
-  projectTarget: null,
+  fileTarget: null,
   references: [],
   attachments: [],
 }
@@ -57,7 +52,7 @@ export type RemoteSessionPageProps = {
   readonly searchReveal?: import("./contracts.js").SessionSearchReveal
   readonly onSyncSearchHit?: () => Promise<import("./contracts.js").SearchRevealResult>
   readonly onCloseSearchReveal?: () => void
-  readonly revealTarget?: import("../../../ui/conversation/types.js").ConversationRevealTarget | null
+  readonly revealTarget?: import("@workbench/workbench-ui/conversation").ConversationRevealTarget | null
   readonly attachmentsSlot?: import("react").ReactNode
   readonly scope: ConversationScope
   readonly visible: boolean
@@ -70,12 +65,12 @@ export type RemoteSessionPageProps = {
   readonly syncState: SessionSyncState
   readonly entries: readonly ConversationTimelineEntry[]
   readonly contentRevision: number
-  readonly personal: ConversationPersonalState
+  readonly personal: ConversationViewState
   readonly rendering: RenderingActions
   readonly hooks?: SessionExternalHooks
   readonly onSyncConversation: () => void
   readonly onRefreshBrief: () => void
-  readonly onPersonalChange: (scope: ConversationScope, change: ConversationPersonalChange) => void
+  readonly onViewChange: (scope: ConversationScope, change: ConversationViewChange) => void
 }
 
 export function RemoteSessionPage({
@@ -101,7 +96,7 @@ export function RemoteSessionPage({
   hooks,
   onSyncConversation,
   onRefreshBrief,
-  onPersonalChange,
+  onViewChange,
 }: RemoteSessionPageProps): ReactElement {
   const [notice, setNotice] = useState("")
   const isSummaryOnly = conversation.shareMode === "summary_only"
@@ -184,8 +179,8 @@ export function RemoteSessionPage({
               contentRevision={contentRevision}
               composer={readonlyComposer}
               interaction={null}
-              personal={personal}
-              actions={{ onPersonalChange, rendering }}
+              viewState={personal}
+              actions={{ onViewChange, rendering }}
             />
           </div>
         </>

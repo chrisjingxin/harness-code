@@ -16,11 +16,11 @@
 
 ## 2. 分层结构
 
-> 注：HC-231 已完成五层架构与多语言目录重构——`desktop/src/{ui,shared,main/project-service}` 收口桌面 UI 与装配，`packages/collaboration-client` 消费 `contracts/`，`packages/acp-runtime` 承载通用 ACP 运行时与命令描述符，`packages/harness-acp` 为可选 Harness ACP 适配层，`agent/` 存放可选 Harness Python ACP 内核，`packages/providers/{pi,qwen}` 已退役，外部 ACP Agent 直接通过 `createCommandAgentDescriptor` 或 `WORKBENCH_ACP_EXECUTABLE` 接入。
+在 HC-231 建立的五层架构上，HC-258 抽离 `packages/workbench-ui`，`desktop/src/{renderer,shared,main/project-service}` 负责桌面协作与宿主装配。`packages/collaboration-client` 消费 `contracts/`，`packages/acp-runtime` 承载通用 ACP 运行时与命令描述符，`packages/harness-acp` 为可选 Harness ACP 适配层，`agent/` 存放可选 Harness Python ACP 内核，`packages/providers/{pi,qwen}` 已退役，外部 ACP Agent 直接通过 `createCommandAgentDescriptor` 或 `WORKBENCH_ACP_EXECUTABLE` 接入。
 
 ```text
-① 桌面 UI 与装配层      desktop/（src/renderer、src/ui、src/preload、src/main、src/shared）
-   │  只按「标准 ACP 事件 + 能力」渲染；不认识任何具体 Agent
+① 工作台 UI 与应用装配  packages/workbench-ui + desktop/
+   │  公共组件根据标准 ACP 事件和能力渲染。桌面提供具体执行与协作端口。
    ▼
 ② 通用 ACP 运行时层     packages/acp-runtime/
    │  标准 ACP 客户端全集 + 协议兼容垫片 + 通用命令描述符/发现/注册表（按协议版本，不按 Agent）
@@ -48,7 +48,8 @@
 
 ```text
 contracts/                        语言无关线上契约（OpenAPI + JSON Schema Draft 2020-12 + fixtures）
-desktop/                          第 1 层：Electron 桌面（main / preload / renderer / ui / shared / project-service）
+desktop/                          第 1 层：Electron 桌面（main / preload / renderer / shared / project-service）
+packages/workbench-ui/            第 1 层：公共 React 工作台、ACP 显示投影与纯数据契约
 packages/collaboration-client/    第 2 层：纯 TS 协作客户端与语言无关契约衍生类型
 packages/acp-runtime/             第 3 层：通用 ACP 运行时（客户端、垫片、descriptor / discovery / registry）
 packages/harness-acp/             第 4 层（TS 侧）：可选 Harness ACP 适配器与 _meta.harnessCode 解读
@@ -58,8 +59,10 @@ server/                           第 5 层（Java 侧）：Spring Boot 协作�
 
 | 目录 | 能依赖 | 不能依赖 |
 |---|---|---|
-| `desktop/src/{ui,renderer,shared}` | React、纯共享类型、`@workbench/collaboration-client/types`、`@workbench/acp-runtime/types` | `electron`、Node 内置模块、`packages/harness-acp`、`agent/` |
-| `desktop/src/main` | `desktop/src/shared`、`@workbench/collaboration-client`、`@workbench/acp-runtime`、按需动态探测 `packages/harness-acp` | `agent/` 的源码（只能把它当子进程启动） |
+| `packages/workbench-ui` | React 19 与现有渲染依赖。`/acp` 和 `/session` 可使用 `@workbench/acp-runtime/types` | Electron、Node 内置模块、桌面宿主与协作客户端、ACP 运行入口 |
+| `desktop/src/renderer` | React、公共 UI 入口、桌面共享类型、`@workbench/collaboration-client/types`、`@workbench/acp-runtime/types` | `electron`、Node 内置模块、`packages/harness-acp`、`agent/` |
+| `desktop/src/{shared,preload}` | UI 包仅 `/contracts`。preload 使用 Electron IPC 和 context bridge。 | 公共 React 视图、ACP 运行入口、桌面 main 源码 |
+| `desktop/src/main` | `desktop/src/shared`、`@workbench/workbench-ui/contracts`、`@workbench/collaboration-client`、`@workbench/acp-runtime`、按需动态探测 `packages/harness-acp` | `agent/` 的源码（只能把它当子进程启动） |
 | `packages/acp-runtime` | 官方 ACP SDK（零 Electron、零具体 Agent 硬编码） | `desktop/`、`packages/harness-acp`、`agent/`、`packages/collaboration-client` |
 | `packages/harness-acp` | `@workbench/acp-runtime` | `desktop/`、`agent/` 源码、其他 Agent 适配器 |
 | `agent/` | 自己的 `uv` 依赖 | 任何 TS 平台包；与平台只在 ACP 进程边界通信 |
@@ -76,7 +79,9 @@ Harness 的适配器即 `packages/harness-acp/`，承载可选探测及 `_meta.h
 
 **④ 的物理位置**：Harness Python Agent 内核现已独立置于顶层 `agent/`（包含原 `examples/plugins/` 迁入的 `agent/examples/plugins/`），与 TS/Java 构建链彻底解耦。
 
-**边界门禁**：依赖边界由 `npm run check:boundaries -- --self-check` 检查，强制校验 4-workspace 依赖矩阵、`packages/acp-runtime` 零 Agent 硬编码、`desktop/src/{ui,renderer,shared}/` 静态隔离以及已退役路径防回流清单。
+`AgentSessionPage` 根据 `AgentSessionPort` 消费本地执行投影。`LocalSessionPage` 装配桌面实际执行范围与扩展槽，由桌面独立合并云端回补、团队知识引用与诊断。`SessionDirectorySidebar` 可同一会话页和文件/Git 面板直接组合。见 [HC-258 规格](../spec/HC-258-拆分独立工作台UI组件包.md)。
+
+`npm run check:boundaries -- --self-check` 校验五个 workspace 的依赖矩阵、纯契约、类型化 ACP 投影、桌面主进程和渲染层隔离，以及退役路径防回流。
 
 ## 3. 一个功能该放在哪里：决策顺序
 
