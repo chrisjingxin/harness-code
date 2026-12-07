@@ -14,6 +14,8 @@ export type AcpAgentHostHints = Pick<
 export type AcpAgentDiscoveryOptions = {
   readonly searchFrom?: readonly string[]
   readonly extraPathDirs?: readonly string[]
+  readonly bundledAgentDirs?: readonly string[]
+  readonly includeBundled?: boolean
   readonly homeDir?: string
   readonly userHomeDir?: string
   readonly includeDefaultGuiPath?: boolean

@@ -15,7 +15,8 @@ import {
   type PersonalAccountProfile,
   type ProjectReadResponse,
 } from "@workbench/local-core/contracts"
-import { startWebServer } from "../src/server/http-server.ts"
+import { defaultClientDistDir, startWebServer } from "../src/server/http-server.ts"
+import { openBrowser, resolveInstalledServiceOrigin } from "../src/server/cli.ts"
 
 const PNG_1X1 = new Uint8Array(
   Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"),
@@ -229,4 +230,48 @@ test("startWebServer 完整覆盖令牌鉴权、企业登录、目录浏览与�
   const reopened = await startWebServer({ port: 0, dataDir })
   await reopened.close()
   await rm(tempRoot, { recursive: true, force: true })
+})
+
+test("defaultClientDistDir 与 resolveInstalledServiceOrigin 支持单文件与已安装目录布局", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wb-web-layout-test-"))
+  try {
+    // 1) 单文件打包布局：server.mjs + client/index.html
+    const bundleWebDir = join(root, "install", "web")
+    await mkdir(join(bundleWebDir, "client"), { recursive: true })
+    await writeFile(join(bundleWebDir, "client", "index.html"), "<!doctype html>\n", "utf8")
+    assert.equal(defaultClientDistDir(bundleWebDir), join(bundleWebDir, "client"))
+
+    // 2) tsc 构建布局：dist/server/*.js + dist/client/index.html
+    const tscServerDir = join(root, "tsc", "dist", "server")
+    const tscClientDir = join(root, "tsc", "dist", "client")
+    await Promise.all([
+      mkdir(tscServerDir, { recursive: true }),
+      mkdir(tscClientDir, { recursive: true }),
+    ])
+    await writeFile(join(tscClientDir, "index.html"), "<!doctype html>\n", "utf8")
+    assert.equal(defaultClientDistDir(tscServerDir), tscClientDir)
+
+    // 3) config.json 解析优先级：WORKBENCH_WEB_CONFIG_PATH -> ../config.json -> ~/.harness-workbench/config.json
+    const installRoot = join(root, "install")
+    await writeFile(
+      join(installRoot, "config.json"),
+      JSON.stringify({ serviceOrigin: "https://intranet.example.com/" }),
+      "utf8",
+    )
+    assert.equal(resolveInstalledServiceOrigin({ HOME: join(root, "empty-home") }, bundleWebDir), "https://intranet.example.com")
+
+    const customCfg = join(root, "custom-config.json")
+    await writeFile(customCfg, JSON.stringify({ serviceOrigin: "http://127.0.0.1:18084/" }), "utf8")
+    assert.equal(
+      resolveInstalledServiceOrigin({ HOME: join(root, "empty-home"), WORKBENCH_WEB_CONFIG_PATH: customCfg }, bundleWebDir),
+      "http://127.0.0.1:18084",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("openBrowser 在命令不存在时不触发未捕获 ChildProcess error 崩溃", async () => {
+  openBrowser("http://127.0.0.1:4319", "__wb_nonexistent_browser_cmd__")
+  await new Promise(resolveWait => setTimeout(resolveWait, 150))
 })

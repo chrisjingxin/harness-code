@@ -75,11 +75,16 @@ export interface WebServerHandle {
   close(): Promise<void>
 }
 
-function defaultClientDistDir(): string {
-  const here = resolve(fileURLToPath(import.meta.url), "..")
-  const compiled = resolve(here, "../client")
-  if (existsSync(join(compiled, "index.html"))) return compiled
-  return resolve(here, "../../dist/client")
+export function defaultClientDistDir(moduleDir = resolve(fileURLToPath(import.meta.url), "..")): string {
+  const candidates = [
+    resolve(moduleDir, "client"),
+    resolve(moduleDir, "../client"),
+    resolve(moduleDir, "../../dist/client"),
+  ]
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.html"))) return dir
+  }
+  return resolve(moduleDir, "../../dist/client")
 }
 
 function writeJson(res: ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {

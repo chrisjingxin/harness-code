@@ -194,3 +194,62 @@ test("resolveHarnessCommand 在 Git worktree 目录下自动回溯发现主仓�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("resolveHarnessCommand 优先探测随包分发的 Harness Agent 运行目录，并支持禁用内嵌探测", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hc-harness-acp-bundled-"))
+  try {
+    const isWin = process.platform === "win32"
+    const bundledDir = join(root, "bundled-agent")
+    const bundledPython = isWin
+      ? join(bundledDir, "python", "python.exe")
+      : join(bundledDir, "python", "bin", "python3")
+    const repoAgentDir = join(root, "repo", "agent")
+    const venvBin = join(repoAgentDir, ".venv", isWin ? "Scripts" : "bin")
+    const venvCli = join(venvBin, isWin ? "harness-agent.exe" : "harness-agent")
+    await Promise.all([
+      mkdir(join(bundledDir, "python", ...(isWin ? [] : ["bin"])), { recursive: true }),
+      mkdir(venvBin, { recursive: true }),
+    ])
+    await writeFile(join(bundledDir, "bundle-manifest.json"), JSON.stringify({ version: "0.2.0" }), "utf8")
+    await makeExecutable(bundledPython)
+    await makeExecutable(venvCli)
+
+    // 1) HARNESS_BUNDLED_AGENT_DIR 优先于仓库 agent/.venv
+    const fromEnv = resolveHarnessCommand(
+      { PATH: "", HARNESS_BUNDLED_AGENT_DIR: bundledDir },
+      { searchFrom: [join(root, "repo")], includeDefaultGuiPath: false },
+    )
+    assert.equal(fromEnv.available, true)
+    if (fromEnv.available) {
+      assert.equal(fromEnv.source, "bundled")
+      assert.equal(fromEnv.command.executable, bundledPython)
+      assert.deepEqual(fromEnv.command.args, ["-I", "-m", "harness_agent", "acp"])
+      assert.equal(fromEnv.command.env?.PYTHONNOUSERSITE, "1")
+      assert.equal(fromEnv.command.env?.PYTHONUTF8, "1")
+    }
+
+    // 2) options.bundledAgentDirs 可注入自定义打包目录
+    const fromOption = resolveHarnessCommand(
+      { PATH: "" },
+      { searchFrom: [join(root, "repo")], bundledAgentDirs: [bundledDir], includeDefaultGuiPath: false },
+    )
+    assert.equal(fromOption.available, true)
+    if (fromOption.available) {
+      assert.equal(fromOption.source, "bundled")
+      assert.equal(fromOption.command.executable, bundledPython)
+    }
+
+    // 3) includeBundled: false 时跳过打包目录，回落到仓库 agent/.venv
+    const skipped = resolveHarnessCommand(
+      { PATH: "", HARNESS_BUNDLED_AGENT_DIR: bundledDir },
+      { searchFrom: [join(root, "repo")], bundledAgentDirs: [bundledDir], includeBundled: false, includeDefaultGuiPath: false },
+    )
+    assert.equal(skipped.available, true)
+    if (skipped.available) {
+      assert.equal(skipped.source, "venv-cli")
+      assert.equal(skipped.command.executable, venvCli)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

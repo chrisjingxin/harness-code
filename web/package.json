@@ -7,7 +7,7 @@
     "node": ">=22.12.0"
   },
   "bin": {
-    "workbench-web": "./dist/server/cli.js"
+    "harness-code": "./dist/server/cli.js"
   },
   "scripts": {
     "build": "npm run build:server && npm run build:client",

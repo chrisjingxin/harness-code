@@ -1,0 +1,36 @@
+appId: com.harness.workbench
+productName: Harness Workbench
+copyright: Copyright © Harness Workbench
+asar: true
+asarUnpack:
+  - dist/main/**
+protocols:
+  - name: Harness Workbench
+    schemes:
+      - workbench
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  category: public.app-category.developer-tools
+  identity: null
+  target:
+    - target: dmg
+    - target: zip
+linux:
+  category: Development
+  target:
+    - target: AppImage
+    - target: deb
+    - target: tar.gz

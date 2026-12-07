@@ -15,6 +15,7 @@ import { app, safeStorage, dialog, shell } from "electron"
 import type { BrowserWindow } from "electron"
 import { createHash, randomUUID } from "node:crypto"
 import { isRendererReachable, safeSendToWindow } from "./main-safety.js"
+import { resolveDesktopServiceOrigin, resolvePackagedWorkerUrl } from "./runtime-config.js"
 import { createWindowCloseCoordinator } from "./window-close.js"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -282,7 +283,7 @@ export function bindCollaborationIpc(
   deepLinkBroker?: DeepLinkBroker,
   closeOptions?: { readonly isQuitting?: () => boolean; readonly isSignalQuit?: () => boolean },
 ) {
-  const origin = process.env.WORKBENCH_SERVICE_ORIGIN
+  const origin = resolveDesktopServiceOrigin()
   const userData = app.getPath("userData")
   const initialIdentity = origin ? readPersistedIdentity(userData, origin) : undefined
   // 支持离线走查环境变量：保持相同服务 origin 以便命中本地会话存储，同时将所有网络请求拦截为断网故障。
@@ -384,7 +385,7 @@ export function bindCollaborationIpc(
     },
   })
   const search = new DesktopSearchRuntime({ identity, client, origin: origin ?? "http://unconfigured.invalid", userData,
-    localConversations, personal, memory: context.store, workerUrl: new URL("./search-index-worker.js", import.meta.url) })
+    localConversations, personal, memory: context.store, workerUrl: resolvePackagedWorkerUrl("./search-index-worker.js", import.meta.url) })
   localConversations.prepareReferenceStore(() => search.prepareReferences())
   const unwatchSearch = search.onChanged(status => {
     safeSendToWindow(window, "workbench:search:changed", status)
