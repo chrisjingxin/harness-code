@@ -52,8 +52,9 @@ import {
   PublishConversationDialog,
   SessionMetaHeader,
   StopSharingDialog,
-  usePersonalSessions,
 } from "./features/personal-sessions/index.js"
+import { PersonalPersistence, usePersonalSessions } from "@workbench/workbench-ui/personal"
+import { applyCloudUploadNotice, teamAssetDiagnostics } from "./features/session/cloud-sync-merge.js"
 import {
   InboxPage,
   resolveDeepLinkNavigation,
@@ -78,7 +79,6 @@ import type { DesktopSearchHit, LocalMessageLocator } from "../shared/search-hos
 import { CommandPaletteModal } from "./features/collaboration-views/index.js"
 import { useWorkbenchReferences } from "./features/collaboration/references/workbench-references.js"
 import type { ReferenceActions } from "./features/collaboration/references/conversation-references.js"
-import { PersonalPersistence } from "./personal-persistence.js"
 import { resolveUserPhoto } from "./demo-avatars.js"
 import { ADMIN_SECTION_META, AdminPage, AdminSidebar, type AdminSectionId } from "./features/admin/index.js"
 import "./features/personal-sessions/personal-sessions.css"
@@ -425,6 +425,10 @@ function ConfirmedUserWorkbench(props: Hosts & {
     user,
     activeSpace,
     offline: isOffline,
+    executionHooks: {
+      applyUploadNotice: applyCloudUploadNotice,
+      formatExtraDiagnostics: teamAssetDiagnostics,
+    },
     onPublished: result => {
       setReturnToInbox(false)
       props.onSelectWorkspace(result.workspaceId)

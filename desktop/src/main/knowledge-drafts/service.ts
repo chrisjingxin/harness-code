@@ -11,12 +11,14 @@ import type { KnowledgeDraftInput, KnowledgeDraftSource, KnowledgeDraftState } f
 import type { ConversationPersonal } from "../../shared/personal.js";
 import type { LocalConversationToolSummary } from "../../shared/local-conversations-host.js";
 import type { HistoryMessage } from "@workbench/collaboration-client/types";
-import type { PersonalStore } from "../personal-store.js";
-import type { LocalExecutionScope, LocalExecutionPreparation } from "../../shared/local-execution-host.js";
-import type { LocalExecutionRuntime } from "../local-execution-coordinator.js";
-import type { LocalConversationStore } from "../local-conversation-store.js";
-import type { WorkbenchContextService } from "../workbench-context/service.js";
-import { inspectDirectory, sameDirectory } from "../local-directory-grants.js";
+import type { LocalExecutionScope, LocalExecutionPreparation } from "../../shared/local-execution-host.js"
+import type {
+  LocalConversationStore,
+  LocalExecutionRuntime,
+  PersonalStore,
+} from "@workbench/local-core"
+import { inspectDirectory, sameDirectory } from "@workbench/local-core"
+import type { WorkbenchContextService } from "../workbench-context/service.js"
 type Context = Awaited<ReturnType<WorkbenchContextService["prepareKnowledgeDraft"]>>;
 type Run = {
   state: KnowledgeDraftState;

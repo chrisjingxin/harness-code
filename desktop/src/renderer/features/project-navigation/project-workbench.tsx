@@ -24,7 +24,7 @@ import { WorkbenchLayout } from "@workbench/workbench-ui/layout"
 import type { WorkbenchHeaderContext, WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
 import type { NavigationInboxView, NavigationPageKind, DesktopSessionSidebarEntry, NavigationSpaceKind, NavigationWorkspaceItem, ProjectNavigationActions, ProjectNavigationView } from "./project-navigation.js"
 import type { SessionDirectoryGroup } from "@workbench/workbench-ui/sidebar"
-import type { PersonalPersistence } from "../../personal-persistence.js"
+import type { PersonalPersistence } from "@workbench/workbench-ui/personal"
 import {
   CollabMembersPopover,
   CommandPaletteModal,

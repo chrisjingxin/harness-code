@@ -7,7 +7,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { CollaborationClient, CollaborationState } from "@workbench/collaboration-client"
-import { PersonalStore } from "../src/main/personal-store.ts"
+import { PersonalStore as CorePersonalStore, type LocalConversationStore, type LocalIdentityProvider } from "@workbench/local-core"
+import { createDesktopWorkspaceVerifier } from "../src/main/local-core-adapters.ts"
+
+class PersonalStore extends CorePersonalStore {
+  constructor(identity: CollaborationState, origin: string, userData: string, localConversations?: LocalConversationStore) {
+    super(identity as unknown as LocalIdentityProvider, origin, userData, localConversations, createDesktopWorkspaceVerifier(identity))
+  }
+}
 
 const ORIGIN = "http://127.0.0.1:9999"
 const USER_ID = "11111111111111111111111111111111"

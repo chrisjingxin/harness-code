@@ -11,12 +11,21 @@ import { test } from "node:test"
 import type { ConversationSyncRequest } from "@workbench/collaboration-client/types"
 import type { CollaborationState as CollaborationStateType, ConversationUploads as ConversationUploadsType } from "@workbench/collaboration-client"
 import type { LocalExecutionNotice, DraftImage } from "../src/shared/index.ts"
-import type { LocalExecutionCoordinator, LocalExecutionRuntime, createLocalExecutionCoordinator as createCoordinatorFn } from "../src/main/local-execution-coordinator.ts"
+import { harnessMetaAdapter } from "@workbench/harness-acp"
+import type {
+  LocalConversationStore as LocalConversationStoreType,
+  LocalExecutionCoordinator,
+  LocalExecutionCoordinatorOptions,
+  LocalExecutionRuntime,
+  LocalImageStore as LocalImageStoreType,
+} from "@workbench/local-core"
+import {
+  createDesktopCollaborationHooks,
+  createDesktopWorkspaceVerifier,
+  createWindowExecutionSink,
+} from "../src/main/local-core-adapters.ts"
 import type { bindLocalExecutionIpc as bindLocalExecutionIpcFn } from "../src/main/local-execution-ipc.ts"
 import type { bindLocalConversationsIpc as bindLocalConversationsIpcFn } from "../src/main/local-conversations-ipc.ts"
-import type { LocalConversationStore as LocalConversationStoreType } from "../src/main/local-conversation-store.ts"
-import type { LocalImageStore as LocalImageStoreType } from "../src/main/local-image-store.ts"
-import type { PersonalStore as PersonalStoreType } from "../src/main/personal-store.ts"
 
 if (!("bun" in process.versions)) {
   const resolveTsHook = `
@@ -42,23 +51,36 @@ const { CollaborationState, ConversationUploads, syncPayloadLimit } = await impo
   ConversationUploads: typeof ConversationUploadsType
   syncPayloadLimit: number
 }
-const { createLocalExecutionCoordinator } = await import("../src/main/local-execution-coordinator.ts") as {
-  createLocalExecutionCoordinator: typeof createCoordinatorFn
+const {
+  createLocalExecutionCoordinator: createCoreCoordinator,
+  LocalConversationStore,
+  LocalImageStore,
+  PersonalStore: CorePersonalStore,
+} = await import("@workbench/local-core")
+type CoreWin = Parameters<typeof createWindowExecutionSink>[0]
+type CoreIdentity = Parameters<typeof createDesktopCollaborationHooks>[0]
+type CoreUploads = Parameters<typeof createCoreCoordinator>[2]
+const PersonalStore = class extends CorePersonalStore {
+  constructor(identity: CoreIdentity, origin: string, userData: string, localConversations?: LocalConversationStoreType) {
+    super(identity, origin, userData, localConversations, createDesktopWorkspaceVerifier(identity))
+  }
 }
+const createLocalExecutionCoordinator = (
+  window: CoreWin,
+  identity: CoreIdentity,
+  uploads: CoreUploads,
+  runtime: LocalExecutionRuntime,
+  options?: LocalExecutionCoordinatorOptions,
+) => createCoreCoordinator(createWindowExecutionSink(window), identity, uploads, runtime, {
+  metaAdapter: harnessMetaAdapter,
+  collaborationHooks: createDesktopCollaborationHooks(identity),
+  ...options,
+})
 const { bindLocalExecutionIpc } = await import("../src/main/local-execution-ipc.ts") as {
   bindLocalExecutionIpc: typeof bindLocalExecutionIpcFn
 }
 const { bindLocalConversationsIpc } = await import("../src/main/local-conversations-ipc.ts") as {
   bindLocalConversationsIpc: typeof bindLocalConversationsIpcFn
-}
-const { LocalConversationStore } = await import("../src/main/local-conversation-store.ts") as {
-  LocalConversationStore: typeof LocalConversationStoreType
-}
-const { LocalImageStore } = await import("../src/main/local-image-store.ts") as {
-  LocalImageStore: typeof LocalImageStoreType
-}
-const { PersonalStore } = await import("../src/main/personal-store.ts") as {
-  PersonalStore: typeof PersonalStoreType
 }
 
 const ORIGIN = "http://127.0.0.1:9999"
@@ -69,8 +91,8 @@ const PROJECT_ID = "22222222-2222-4222-8222-222222222222"
 const CONV_ID = "33333333-3333-4333-8333-333333333333"
 const REQ_ID = "44444444-4444-4444-8444-444444444444"
 
-type IpcWindow = Parameters<typeof createLocalExecutionCoordinator>[0]
-type IpcRuntime = Extract<Parameters<typeof createLocalExecutionCoordinator>[3], { host: unknown }>
+type IpcWindow = CoreWin
+type IpcRuntime = Extract<LocalExecutionRuntime, { host: unknown }>
 type BoundSession = Awaited<ReturnType<IpcRuntime["host"]["bind"]>>
 type AcpListener = Parameters<BoundSession["subscribe"]>[0]
 type AcpEvent = Parameters<AcpListener>[0]

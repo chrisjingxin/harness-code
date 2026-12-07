@@ -1,0 +1,274 @@
+/* 个人工作台容器、登录面板与 Web 目录选择弹窗样式。 */
+
+.wb-personal-auth-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.wb-personal-auth-shell {
+  width: min(100%, 460px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-personal-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+}
+
+.wb-personal-auth-brand h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.wb-personal-auth-panel {
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elev-ring);
+  font-size: var(--text-sm);
+}
+
+.wb-personal-auth-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.wb-personal-auth-head h2 {
+  margin: 0;
+  font-size: var(--text-base, 14px);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wb-personal-auth-head span {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.wb-personal-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.wb-personal-auth-actions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+}
+
+.wb-personal-auth-actions select,
+.wb-personal-auth-actions input {
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.wb-personal-auth-error {
+  margin: 10px 0 0;
+  color: var(--danger-fg);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.wb-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+.wb-picker-dialog {
+  width: min(94vw, 600px);
+  max-height: min(84vh, 620px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--elev-float, 0 16px 40px rgba(0, 0, 0, 0.24));
+  color: var(--text);
+}
+
+.wb-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.wb-picker-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wb-picker-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-picker-path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: var(--surface-alt, var(--bg));
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.wb-picker-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-picker-root-chip {
+  padding: 3px 8px;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-alt, var(--bg));
+  color: var(--text-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.wb-picker-root-chip.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+}
+
+.wb-picker-list {
+  flex: 1 1 auto;
+  min-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 4px;
+}
+
+.wb-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+
+.wb-picker-row:hover {
+  background: var(--surface-hover, rgba(128, 128, 128, 0.08));
+}
+
+.wb-picker-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.wb-picker-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-picker-enter-btn {
+  padding: 2px 6px;
+  font-size: var(--text-xs);
+}
+
+.wb-picker-check {
+  color: var(--accent-fg);
+}
+
+.wb-picker-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.wb-picker-error {
+  margin: 0;
+  color: var(--danger-fg);
+  font-size: var(--text-xs);
+}
+
+.wb-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wb-picker-foot-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.wb-picker-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-personal-sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-personal-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 6px;
+}
+
+.wb-personal-sidebar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wb-personal-banner {
+  padding: 8px 16px;
+  font-size: var(--text-xs);
+  color: var(--warn-fg);
+  background: color-mix(in srgb, var(--warn-tint) 45%, var(--surface));
+}

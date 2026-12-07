@@ -13,8 +13,13 @@ import { test } from "node:test"
 import type { LocalAcpEvent, LocalAcpPromptBlock, LocalAcpSessionState, LocalAcpSessionUpdateEvent } from "@workbench/acp-runtime/types"
 import type { CollaborationState as CollaborationStateType } from "@workbench/collaboration-client"
 import type { KnowledgeLevel } from "@workbench/collaboration-client/types"
-import type { createLocalExecutionCoordinator as createCoordinatorFn } from "../src/main/local-execution-coordinator.ts"
-import type { LocalConversationStore as LocalConversationStoreType } from "../src/main/local-conversation-store.ts"
+import { harnessMetaAdapter } from "@workbench/harness-acp"
+import type {
+  LocalConversationStore as LocalConversationStoreType,
+  LocalExecutionCoordinatorOptions,
+  LocalExecutionRuntime,
+} from "@workbench/local-core"
+import { createDesktopCollaborationHooks, createWindowExecutionSink } from "../src/main/local-core-adapters.ts"
 import type { ProjectMemoryStore as ProjectMemoryStoreType } from "../src/main/workbench-context/memory-store.ts"
 import type { WorkbenchContextService as WorkbenchContextServiceType } from "../src/main/workbench-context/service.ts"
 
@@ -40,12 +45,18 @@ if (!("bun" in process.versions)) {
 const { CollaborationState } = await import("@workbench/collaboration-client") as {
   CollaborationState: typeof CollaborationStateType
 }
-const { createLocalExecutionCoordinator } = await import("../src/main/local-execution-coordinator.ts") as {
-  createLocalExecutionCoordinator: typeof createCoordinatorFn
-}
-const { LocalConversationStore } = await import("../src/main/local-conversation-store.ts") as {
-  LocalConversationStore: typeof LocalConversationStoreType
-}
+const { createLocalExecutionCoordinator: createCoreCoordinator, LocalConversationStore } = await import("@workbench/local-core")
+const createLocalExecutionCoordinator = (
+  window: Parameters<typeof createWindowExecutionSink>[0],
+  identity: Parameters<typeof createDesktopCollaborationHooks>[0],
+  uploads: Parameters<typeof createCoreCoordinator>[2],
+  runtime: LocalExecutionRuntime,
+  options?: LocalExecutionCoordinatorOptions,
+) => createCoreCoordinator(createWindowExecutionSink(window), identity, uploads, runtime, {
+  metaAdapter: harnessMetaAdapter,
+  collaborationHooks: createDesktopCollaborationHooks(identity),
+  ...options,
+})
 const { ProjectMemoryStore } = await import("../src/main/workbench-context/memory-store.ts") as {
   ProjectMemoryStore: typeof ProjectMemoryStoreType
 }

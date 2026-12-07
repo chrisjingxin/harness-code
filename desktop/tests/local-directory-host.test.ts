@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
-import { LocalDirectoryService } from "../src/main/local-directory-host.ts"
+import { LocalDirectoryService } from "@workbench/local-core"
 
 let tempRoot = ""
 let plainDir = ""

@@ -1,10 +1,10 @@
 /** 个人优先会话特性出口：领域模型、状态协调器、预检卡片、新建页与发布/停止共享弹窗。 */
-export * from "./personal-sessions-model.js"
+export * from "./team-publish-model.js"
 export { SessionMetaHeader } from "./session-meta-header.js"
 export type { SessionMetaHeaderProps } from "./session-meta-header.js"
 export { PublishConversationDialog } from "./publish-conversation-dialog.js"
 export type { PublishConversationDialogProps, PublishConversationSubmitInput } from "./publish-conversation-dialog.js"
 export { StopSharingDialog } from "./stop-sharing-dialog.js"
 export type { StopSharingDialogProps } from "./stop-sharing-dialog.js"
-export { usePersonalSessions } from "./use-personal-sessions.js"
-export type { PrePublishGuardHook, UsePersonalSessionsOptions } from "./use-personal-sessions.js"
+export { usePersonalSessions } from "@workbench/workbench-ui/personal"
+export type { PrePublishGuardHook, UsePersonalSessionsOptions } from "@workbench/workbench-ui/personal"

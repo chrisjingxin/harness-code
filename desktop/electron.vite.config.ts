@@ -16,7 +16,7 @@ export function desktopConfig(preview: PreviewTarget | null = null) {
     main: {
       define: { __WORKBENCH_UI_PREVIEW__: JSON.stringify(preview) },
       plugins: [externalizeDepsPlugin({
-        exclude: ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp", "@workbench/workbench-ui"],
+        exclude: ["@workbench/collaboration-client", "@workbench/acp-runtime", "@workbench/harness-acp", "@workbench/local-core", "@workbench/workbench-ui"],
         include: ["ajv-formats", "tough-cookie", "@agentclientprotocol/sdk"],
       })],
       build: {

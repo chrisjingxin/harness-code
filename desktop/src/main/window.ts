@@ -5,7 +5,7 @@ import { nativeTheme as workbenchNativeTheme } from "../shared/native-theme.js"
 import { fileURLToPath } from "node:url"
 import { bindDesktopIpc } from "./desktop-ipc.js"
 import { bindCollaborationIpc } from "./collaboration-ipc.js"
-import type { LocalExecutionRuntime } from "./local-execution-coordinator.js"
+import type { LocalExecutionRuntime } from "@workbench/local-core"
 import type { DeepLinkBroker } from "./deep-link.js"
 import { trackRendererLifecycle } from "./main-safety.js"
 

@@ -51,13 +51,18 @@
       "types": "./dist/session/index.d.ts",
       "import": "./dist/session/index.js"
     },
+    "./personal": {
+      "types": "./dist/personal/index.d.ts",
+      "import": "./dist/personal/index.js"
+    },
     "./styles.css": "./dist/styles.css",
     "./theme.css": "./dist/theme.css",
     "./styles/layout.css": "./dist/layout/layout.css",
     "./styles/sidebar.css": "./dist/sidebar/sidebar.css",
     "./styles/conversation.css": "./dist/conversation/conversation.css",
     "./styles/directory.css": "./dist/directory/directory.css",
-    "./styles/session.css": "./dist/session/session.css"
+    "./styles/session.css": "./dist/session/session.css",
+    "./styles/personal.css": "./dist/personal/personal.css"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
@@ -74,6 +79,7 @@
   "dependencies": {
     "@tabler/icons-react": "3.46.0",
     "@workbench/acp-runtime": "0.2.0",
+    "@workbench/local-core": "0.2.0",
     "marked": "17.0.1",
     "shiki": "3.23.0"
   },

@@ -12,7 +12,7 @@ import {
   LocalConversationStore,
   MAX_CONVERSATION_DETAIL_BYTES,
   MAX_LOCAL_CONVERSATIONS_PER_ACCOUNT,
-} from "../src/main/local-conversation-store.ts"
+} from "@workbench/local-core"
 
 const ORIGIN = "http://127.0.0.1:9999"
 const USER_A = "11111111111111111111111111111111"

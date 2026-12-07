@@ -10,7 +10,7 @@
 import type { ReactElement, ReactNode } from "react"
 import type { UserSummary } from "@workbench/collaboration-client/types"
 import type { LocalConversationTurn, DraftImage } from "../../../shared/index.js"
-import { projectLocalConversationHistory } from "../personal-sessions/personal-sessions-model.js"
+import { projectLocalConversationHistory } from "../personal-sessions/team-publish-model.js"
 import type { RenderingActions } from "@workbench/workbench-ui/rendering"
 import type { WorkbenchHeaderContext, WorkbenchRightSlot } from "@workbench/workbench-ui/layout"
 import type { ConversationActions, ConversationViewChange, ConversationViewState } from "@workbench/workbench-ui/conversation"

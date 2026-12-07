@@ -16,6 +16,7 @@ const WORKSPACE_DEPS = [
   "@workbench/collaboration-client",
   "@workbench/acp-runtime",
   "@workbench/harness-acp",
+  "@workbench/local-core",
   "@workbench/workbench-ui",
 ]
 

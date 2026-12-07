@@ -19,7 +19,7 @@ import {
   inspectPublishHistory,
   resolvePublishTargets,
   type PublishTargetOption,
-} from "./personal-sessions-model.js"
+} from "./team-publish-model.js"
 
 export type PublishConversationSubmitInput = {
   readonly workspaceId: string

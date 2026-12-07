@@ -19,7 +19,7 @@ import type {
   ProjectMemoryResult,
 } from "../../shared/workbench-context-host.js"
 import type { LocalExecutionScope } from "../../shared/local-execution-host.js"
-import type { LocalExecutionContextAssembler } from "../local-execution-coordinator.js"
+import type { LocalExecutionContextAssembler } from "@workbench/local-core"
 import { TeamKnowledge, type DeliveredRuleRecord } from "./knowledge.js"
 import {
   CONTEXT_MCP_INSTRUCTIONS,

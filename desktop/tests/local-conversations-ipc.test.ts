@@ -15,15 +15,15 @@ import type {
   bindLocalConversationsIpc as bindLocalConversationsIpcFn,
   LocalConversationsCleanup,
 } from "../src/main/local-conversations-ipc.ts"
-import type { LocalConversationStore as LocalConversationStoreType } from "../src/main/local-conversation-store.ts"
-import type { PersonalStore as PersonalStoreType } from "../src/main/personal-store.ts"
+import { harnessMetaAdapter } from "@workbench/harness-acp"
 import type {
-  createLocalExecutionCoordinator as createCoordinatorFn,
+  LocalConversationStore as LocalConversationStoreType,
   LocalExecutionCoordinator,
+  LocalExecutionCoordinatorOptions,
   LocalExecutionRuntime,
-} from "../src/main/local-execution-coordinator.ts"
+} from "@workbench/local-core"
+import { createDesktopCollaborationHooks, createDesktopWorkspaceVerifier, createWindowExecutionSink } from "../src/main/local-core-adapters.ts"
 import type { LocalConversationRecord } from "../src/shared/index.ts"
-import type { digest as digestFn } from "../src/main/project-service/git-command.ts"
 
 if (!("bun" in process.versions)) {
   const resolveTsHook = `
@@ -50,18 +50,31 @@ const { CollaborationState } = await import("@workbench/collaboration-client") a
 const { bindLocalConversationsIpc } = await import("../src/main/local-conversations-ipc.ts") as {
   bindLocalConversationsIpc: typeof bindLocalConversationsIpcFn
 }
-const { LocalConversationStore } = await import("../src/main/local-conversation-store.ts") as {
-  LocalConversationStore: typeof LocalConversationStoreType
+const {
+  LocalConversationStore,
+  PersonalStore: CorePersonalStore,
+  createLocalExecutionCoordinator: createCoreCoordinator,
+  digest,
+} = await import("@workbench/local-core")
+type CoreWin = Parameters<typeof createWindowExecutionSink>[0]
+type CoreIdentity = Parameters<typeof createDesktopCollaborationHooks>[0]
+type CoreUploads = Parameters<typeof createCoreCoordinator>[2]
+const PersonalStore = class extends CorePersonalStore {
+  constructor(identity: CoreIdentity, origin: string, userData: string, localConversations?: LocalConversationStoreType) {
+    super(identity, origin, userData, localConversations, createDesktopWorkspaceVerifier(identity))
+  }
 }
-const { PersonalStore } = await import("../src/main/personal-store.ts") as {
-  PersonalStore: typeof PersonalStoreType
-}
-const { createLocalExecutionCoordinator } = await import("../src/main/local-execution-coordinator.ts") as {
-  createLocalExecutionCoordinator: typeof createCoordinatorFn
-}
-const { digest } = await import("../src/main/project-service/git-command.ts") as {
-  digest: typeof digestFn
-}
+const createLocalExecutionCoordinator = (
+  window: CoreWin,
+  identity: CoreIdentity,
+  uploads: CoreUploads,
+  runtime: LocalExecutionRuntime,
+  options?: LocalExecutionCoordinatorOptions,
+) => createCoreCoordinator(createWindowExecutionSink(window), identity, uploads, runtime, {
+  metaAdapter: harnessMetaAdapter,
+  collaborationHooks: createDesktopCollaborationHooks(identity),
+  ...options,
+})
 const { ConversationUploads } = await import("@workbench/collaboration-client")
 
 const ORIGIN = "http://127.0.0.1:9999"
@@ -70,7 +83,7 @@ const CONV_ID = "33333333-3333-4333-8333-333333333333"
 const REQ_ID = "44444444-4444-4444-8444-444444444444"
 const MISSING_ID = "55555555-5555-4555-8555-555555555555"
 
-type IpcWindow = Parameters<typeof createCoordinatorFn>[0]
+type IpcWindow = CoreWin
 type IpcRuntime = Extract<LocalExecutionRuntime, { host: unknown }>
 type BoundSession = Awaited<ReturnType<IpcRuntime["host"]["bind"]>>
 type AcpListener = Parameters<BoundSession["subscribe"]>[0]

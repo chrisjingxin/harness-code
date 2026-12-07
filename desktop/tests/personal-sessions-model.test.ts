@@ -8,7 +8,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { ProjectSummary } from "@workbench/collaboration-client/types"
 import type { LocalConversationRecord, LocalConversationTurn } from "../src/shared/index.ts"
-import { buildDefaultPublishBrief, inspectPublishHistory, localRecordToConversationSummary, localTurnsToTimelineEntries, makePersonalScopeKey, mergeLoadedPersonalRuntime, projectLocalConversationHistory, partitionPersonalRecords, resolvePublishTargets, shouldPersistAgentTitle, type PersonalRuntimeState } from "../src/renderer/features/personal-sessions/personal-sessions-model.ts"
+import { buildDefaultPublishBrief, inspectPublishHistory, localRecordToConversationSummary, localTurnsToTimelineEntries, makePersonalScopeKey, mergeLoadedPersonalRuntime, projectLocalConversationHistory, partitionPersonalRecords, resolvePublishTargets, shouldPersistAgentTitle, type PersonalRuntimeState } from "../src/renderer/features/personal-sessions/team-publish-model.ts"
 import { conversationToMarkdown } from "@workbench/workbench-ui/session"
 import { EMPTY_CONVERSATION_VIEW_STATE, applyConversationViewChange } from "@workbench/workbench-ui/session"
 

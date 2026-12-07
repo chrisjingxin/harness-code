@@ -27,7 +27,7 @@ import {
   isUuid,
   type IpcMainLike,
 } from "./ipc-guard.js"
-import type { LocalConversationStore } from "./local-conversation-store.js"
+import type { LocalConversationStore } from "@workbench/local-core"
 
 function isListFilter(value: unknown): value is LocalConversationsListFilter | undefined {
   if (value === undefined) return true

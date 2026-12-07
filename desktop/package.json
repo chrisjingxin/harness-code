@@ -30,6 +30,7 @@
     "@workbench/acp-runtime": "0.2.0",
     "@workbench/collaboration-client": "0.2.0",
     "@workbench/harness-acp": "0.2.0",
+    "@workbench/local-core": "0.2.0",
     "ajv": "8.20.0",
     "marked": "17.0.1",
     "react": "19.3.0",

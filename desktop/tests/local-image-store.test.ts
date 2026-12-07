@@ -7,7 +7,7 @@ import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { LocalImageStore, detectImageMimeType, isValidLocalImageId } from "../src/main/local-image-store.ts"
+import { LocalImageStore, detectImageMimeType, isValidLocalImageId } from "@workbench/local-core"
 import { MAX_SINGLE_IMAGE_BYTES } from "../src/shared/personal.ts"
 
 const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])

@@ -1,6 +1,6 @@
 /**
  * 【功能定义】桌面端项目会话读取与本机只读目录宿主窄端口契约（不构成线上服务端接口）。
- * 【协作边界】仅依赖 `@workbench/collaboration-client/types` 与 `./project-read.js`，零 Node/Electron 依赖。
+ * 【协作边界】仅依赖 `@workbench/collaboration-client/types` 与 `@workbench/local-core/contracts`，零 Node/Electron 依赖。
  */
 import type {
   CollaborationResult,
@@ -10,7 +10,6 @@ import type {
   ConversationRegisterRequest,
   ConversationStatus,
 } from "@workbench/collaboration-client/types"
-import type { ProjectReadAction, ProjectReadResponse } from "./project-read.js"
 
 /** 项目级会话读取与登记端口：身份与凭据由主进程窗口隔离维护，不暴露设备写同步接口。 */
 export interface ProjectConversationHost {
@@ -43,20 +42,4 @@ export interface ProjectConversationHost {
   ): Promise<CollaborationResult<ConversationDetailResponse>>
 }
 
-export type LocalDirectoryBinding = { conversationKey: string; directoryPath: string }
-
-/** 本机授权目录只读端口：由渲染进程提交原生选择路径，主进程校验防逃逸后绑定读取。 */
-export interface LocalDirectoryHost {
-  bindDirectory(
-    workspaceId: string | null,
-    projectId: string | null,
-    conversationKey: string,
-    directoryPath: string,
-  ): Promise<CollaborationResult<{ directoryPath: string; isGitRepository: boolean }>>
-  readDirectory(
-    workspaceId: string | null,
-    projectId: string | null,
-    conversationKey: string,
-    action: ProjectReadAction,
-  ): Promise<CollaborationResult<ProjectReadResponse>>
-}
+export type { LocalDirectoryBinding, LocalDirectoryHost } from "@workbench/local-core/contracts"

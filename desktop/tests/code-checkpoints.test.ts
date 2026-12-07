@@ -7,9 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { inspectDirectory } from "../src/main/local-directory-grants.ts"
-import { CodeCheckpoints } from "../src/main/project-service/checkpoints.ts"
-import { digest } from "../src/main/project-service/git-command.ts"
+import { CodeCheckpoints, digest, inspectDirectory } from "@workbench/local-core"
 
 const scope = { accountId: "user", workspaceId: "team", projectId: "project", conversationId: "mine" }
 const current = () => true

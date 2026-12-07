@@ -1,0 +1,9 @@
+/* Web 个人工作台视口根布局约束：与 desktop 保持一致，确保三栏外壳撑满 100% 视口高度。 */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}

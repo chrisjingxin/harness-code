@@ -31,8 +31,7 @@ import {
   isUuid,
   type IpcMainLike,
 } from "./ipc-guard.js"
-import { MAX_ATTACHMENTS } from "./local-directory-grants.js"
-import type { LocalExecutionCoordinator } from "./local-execution-coordinator.js"
+import { MAX_ATTACHMENTS, type LocalExecutionCoordinator } from "@workbench/local-core"
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9_-]{1,64}$/i
 const IMAGE_ID_PATTERN = /^(?:pending|sent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

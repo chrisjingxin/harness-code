@@ -6,7 +6,7 @@
 import { identityError, type CollaborationClient, type CollaborationState, type ConversationUploads } from "@workbench/collaboration-client"
 import type { CollaborationResult, TaskConversationReceipt, TaskTransitionRequest } from "@workbench/collaboration-client/types"
 import type { TaskDeliveryPreparation, TaskDeliverySelection } from "../../shared/desktop-hosts.js"
-import type { LocalExecutionCoordinator } from "../local-execution-coordinator.js"
+import type { LocalExecutionCoordinator } from "@workbench/local-core"
 
 type Prepared = { generation: number; accountId: string; selection: string; value: TaskDeliveryPreparation }
 const sameIds = (a: readonly string[], b: readonly string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())

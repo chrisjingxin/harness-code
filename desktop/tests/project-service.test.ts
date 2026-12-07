@@ -10,7 +10,7 @@ import { register } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
-import type { createProjectService as createProjectServiceFn, ProjectServiceError as ProjectServiceErrorClass } from "../src/main/project-service/index.js"
+import { createProjectService, ProjectServiceError } from "@workbench/local-core"
 
 if (!("bun" in process.versions)) {
   const resolveTsHook = `
@@ -31,10 +31,7 @@ if (!("bun" in process.versions)) {
   register(`data:text/javascript,${encodeURIComponent(resolveTsHook)}`)
 }
 
-const { createProjectService, ProjectServiceError } = await import("../src/main/project-service/index.ts") as {
-  createProjectService: typeof createProjectServiceFn
-  ProjectServiceError: typeof ProjectServiceErrorClass
-}
+// 使用 @workbench/local-core 统一入口
 
 let tempRoot = ""
 let plainDir = ""

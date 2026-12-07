@@ -1,7 +1,7 @@
 /** 桌面云同步投影：云端历史到达后按已确认的序号范围折叠重复的本机轮次。 */
 import { extractTimelineTurnId } from "@workbench/workbench-ui/acp"
 import type { ConversationTimelineEntry } from "@workbench/workbench-ui/conversation"
-import type { LocalExecutionUploadNotice, LocalExecutionSessionState } from "../../../shared/index.js"
+import type { LocalExecutionUploadNotice, LocalExecutionSessionState, TeamAssetUseState } from "../../../shared/index.js"
 
 export type SyncedTurnRange = { readonly firstSequence: number; readonly syncedSequence: number }
 export type CloudSyncView = {
@@ -99,5 +99,7 @@ export function mergeCloudSyncedTurns(
 
 /** 团队资产仅在明确不可用时补充说明，正常交付由原有工具卡展示。 */
 export function teamAssetDiagnostics(state?: Pick<LocalExecutionSessionState, "teamAssets"> | null): readonly string[] {
-  return state?.teamAssets?.filter(asset => asset.stage === "unavailable").map(asset => `${asset.title}：${asset.message}`) ?? []
+  return (state?.teamAssets as readonly TeamAssetUseState[] | undefined)
+    ?.filter(asset => asset?.stage === "unavailable")
+    .map(asset => `${asset.title}：${asset.message}`) ?? []
 }

@@ -49,14 +49,23 @@ import {
   isUserId,
   isUuid,
 } from "./ipc-guard.js"
-import { LocalDirectoryService } from "./local-directory-host.js"
-import { LocalConversationStore } from "./local-conversation-store.js"
+import { harnessMetaAdapter } from "@workbench/harness-acp"
+import {
+  createLocalExecutionCoordinator,
+  LocalConversationStore,
+  LocalDirectoryService,
+  LocalImageStore,
+  PersonalStore,
+  type LocalExecutionRuntime,
+} from "@workbench/local-core"
+import {
+  createDesktopCollaborationHooks,
+  createDesktopWorkspaceVerifier,
+  createWindowExecutionSink,
+} from "./local-core-adapters.js"
 import { bindLocalConversationsIpc } from "./local-conversations-ipc.js"
-import { createLocalExecutionCoordinator, type LocalExecutionRuntime } from "./local-execution-coordinator.js"
-import { LocalImageStore } from "./local-image-store.js"
 import { bindLocalExecutionIpc } from "./local-execution-ipc.js"
 import { bindOrganizationIpc } from "./organization-ipc.js"
-import { PersonalStore } from "./personal-store.js"
 import { bindProjectUpdatesIpc } from "./project-updates-ipc.js"
 import { bindInboxIpc } from "./inbox-ipc.js"
 import { bindWorkbenchContextIpc } from "./workbench-context/context-ipc.js"
@@ -287,7 +296,13 @@ export function bindCollaborationIpc(
   )
   const client = identity.network()
   const localConversations = new LocalConversationStore(app.getPath("userData"), origin ?? "")
-  const personal = new PersonalStore(identity, client ? origin! : "", app.getPath("userData"), localConversations)
+  const personal = new PersonalStore(
+    identity,
+    client ? origin! : "",
+    app.getPath("userData"),
+    localConversations,
+    createDesktopWorkspaceVerifier(identity),
+  )
   const localDirectory = new LocalDirectoryService(() => identity.personalIdentity()?.accountId ?? null)
   const uploads = client
     ? new ConversationUploads(
@@ -376,10 +391,17 @@ export function bindCollaborationIpc(
   })
   const unbindContext = bindWorkbenchContextIpc(window, trustedUrl, identity, context)
   const localImages = new LocalImageStore(join(app.getPath("userData"), "local-images"))
-  const execution = createLocalExecutionCoordinator(window, identity, uploads, runtime, {
+  const execution = createLocalExecutionCoordinator(
+    createWindowExecutionSink(window),
+    identity,
+    uploads,
+    runtime,
+    {
     grantsDir: join(app.getPath("userData"), "local-execution-grants"),
     checkpointsDir: join(app.getPath("userData"), "local-checkpoints"),
     images: localImages,
+    metaAdapter: harnessMetaAdapter,
+    collaborationHooks: createDesktopCollaborationHooks(identity),
     confirmCheckpointRestore: async path => {
       const result = await dialog.showMessageBox(window, {
         type: "warning",

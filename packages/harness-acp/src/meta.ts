@@ -221,3 +221,24 @@ export function extractHarnessWorkflowOption(configOptions: readonly LocalAcpCon
 export function extractHarnessThinkingOption(configOptions: readonly LocalAcpConfigOption[]): LocalAcpConfigOption | undefined {
   return configOptions.find(opt => opt.id === "thought_level" || opt.id === "thinking" || opt.category === "thought_level")
 }
+
+/** 供通用本机执行协调器注入的 Harness 扩展元数据适配器。 */
+export const harnessMetaAdapter = {
+  providerId: "harness" as const,
+  displayName: "Harness Code" as const,
+  steerRpcMethod: "_harnessCode/steer" as const,
+  parseAgentCapabilities: parseHarnessAgentCapabilitiesMeta,
+  supportsSteering: (
+    clientMeta: unknown,
+    agentCapabilities: unknown,
+    configOptions: readonly LocalAcpConfigOption[],
+  ): boolean => Boolean(
+    parseHarnessAgentCapabilitiesMeta(clientMeta)?.capabilities.includes("steering")
+    && parseHarnessAgentCapabilitiesMeta(agentCapabilities)?.capabilities.includes("steering")
+    && extractHarnessWorkflowOption(configOptions)?.currentValue !== "compose",
+  ),
+  parseCommand: parseHarnessCommandMeta,
+  parseApproval: parseHarnessApprovalMeta,
+  parseParent: parseHarnessParentMeta,
+  parseRun: parseHarnessRunMeta,
+} as const

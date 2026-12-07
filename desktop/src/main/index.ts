@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, resolve } from "node:path"
 import { createDesktopLocalExecutionRuntime } from "./local-acp-host.js"
-import type { LocalExecutionRuntime } from "./local-execution-coordinator.js"
+import type { LocalExecutionRuntime } from "@workbench/local-core"
 import {
   DeepLinkBroker,
   WORKBENCH_PROTOCOL,
