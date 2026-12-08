@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from harness_agent.host.acp.stdio import MAX_FRAME_BYTES, FrameGuard
+from harness_agent.host.acp.stdio import FrameGuard
+from harness_agent.protocol.generated import MAX_FRAME_BYTES
 
 
 class _GuardHarness:
@@ -71,7 +72,7 @@ async def _make_harness() -> _GuardHarness:
     raw, writer = await asyncio.open_connection(sock=server)
     client_reader, client_writer = await asyncio.open_connection(sock=client)
     sdk_reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES + 1)
-    guard = FrameGuard(raw, sdk_reader, writer)
+    guard = FrameGuard(raw, sdk_reader, writer, max_frame_bytes=MAX_FRAME_BYTES)
     task = asyncio.create_task(guard.run())
     return _GuardHarness(guard, sdk_reader, client_reader, client_writer, task)
 

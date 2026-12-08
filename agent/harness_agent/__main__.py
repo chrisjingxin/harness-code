@@ -22,16 +22,6 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from harness_agent.config.config import ConfigError, DiagnosticsSettings, load_config
-from harness_agent.diagnostic_log.runtime import (
-    DiagnosticSettings,
-    create_diagnostic_log,
-    default_process_fields,
-)
-from harness_agent.diagnostic_log.stdlib import install_harness_stdlib_handler
-from harness_agent.host.agent_host import AgentHost
-from harness_agent.threads.thread_persistence import workspace_fingerprint
-
 if TYPE_CHECKING:
     from harness_agent.host.acp.stdio import ProtocolFds
 
@@ -86,6 +76,17 @@ async def _run(mode: str = "v3", fds: "ProtocolFds | None" = None) -> int:
 
     输出：进程退出码；v3 路径恒为 0（异常照旧向上抛）。
     """
+    # ACP 模式已经接管标准流，下面加载的依赖即使输出诊断也不会碰到协议 stdout。
+    from harness_agent.config.config import ConfigError, DiagnosticsSettings, load_config
+    from harness_agent.diagnostic_log.runtime import (
+        DiagnosticSettings,
+        create_diagnostic_log,
+        default_process_fields,
+    )
+    from harness_agent.diagnostic_log.stdlib import install_harness_stdlib_handler
+    from harness_agent.host.agent_host import AgentHost
+    from harness_agent.threads.thread_persistence import workspace_fingerprint
+
     workspace = Path.cwd().resolve()
     config_path = os.environ.get("HARNESS_AGENT_CONFIG_PATH")
     try:

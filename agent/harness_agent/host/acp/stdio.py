@@ -20,7 +20,7 @@
                   │
                   └─坏帧：直接回 -32700 / -32600（绕过 SDK 发送队列）
 
-    停止条件：stdin EOF / SIGTERM|SIGINT|SIGHUP / 对端关掉 stdout / SDK 自己退出
+    停止条件：stdin EOF / 平台信号 / stdout 断开 / SDK 自己退出
     收尾顺序：begin_shutdown → wait_idle(grace) → feed_eof → 等 SDK → aclose → 关 writer
     顺序不能反：先 feed_eof 会让 SDK 取消在途 handler，prompt 响应就再也发不出去。
 """
@@ -35,12 +35,9 @@ import os
 import signal
 import stat
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
-
-from acp.core import run_agent
-
-from harness_agent.protocol.generated import MAX_FRAME_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +64,14 @@ class ProtocolFds:
 class AcpStreams:
     """协议通道的 asyncio 视图。
 
-    `lost` 在对端关闭写端时置位：SDK 的发送循环退出后，任何 `send()` 都会永久挂住，
-    上层必须据此提前收尾。测试注入的流可以不接这个事件。
+    `lost` 在 stdout 断开时置位。SDK 的发送循环失败后，后续 `send()` 需要由
+    有序关闭流程取消。`finish` 供 Windows 回收持有阻塞 I/O 的线程。
     """
 
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     lost: asyncio.Event
+    finish: Callable[[float], Awaitable[None]] | None = None
 
 
 class ShutdownAware(Protocol):
@@ -93,68 +91,93 @@ class ShutdownAware(Protocol):
 
 
 def claim_protocol_fds() -> ProtocolFds:
-    """把 fd 1 让给 ACP 写帧，并把 fd 0 换成 /dev/null。
+    """复制协议通道，再把进程的 fd 1 转到 stderr、fd 0 转到空设备。
 
-    输入：进程启动时的标准 fd。
-    输出：`ProtocolFds`；之后 fd 1 与 2 都指向 stderr，fd 0 指向 /dev/null。
-    异常：`StdioStartupError`（stdout/stdin 不是管道、套接字或 tty；Windows 不支持）。
-
-    顺序是先复制再重定向：任一步失败时标准 fd 保持原样，不会把启动失败变成
-    「stdout 被吞掉」。`os.dup` 得到的是不可继承 fd，工具、MCP、孙进程都拿不到协议通道。
+    stdout/stdin 只接受管道、套接字或终端。启动失败抛 `StdioStartupError`，
+    调用方以退出码 2 结束。工具子进程只会继承重定向后的标准流。
     """
-    if sys.platform == "win32":
-        raise StdioStartupError("ACP stdio mode is not supported on Windows yet")
+    try:
+        _ensure_stderr()
+    except OSError as exc:
+        raise StdioStartupError("cannot prepare stderr for ACP stdio") from exc
+    # 先确认原始 fd 有效，避免另一个流的 dup 恰好填上缺失的标准 fd。
+    _check_stream(1, "stdout")
+    _check_stream(0, "stdin")
     writer_fd = _dup_stream(1, "stdout")
     try:
         reader_fd = _dup_stream(0, "stdin")
-    except StdioStartupError:
+    except BaseException:
         with contextlib.suppress(OSError):
             os.close(writer_fd)
         raise
-    sys.stdout.flush()
-    sys.stderr.flush()
-    _point_fd1_at_stderr()
-    null_in = os.open(os.devnull, os.O_RDONLY)
     try:
-        os.dup2(null_in, 0)
-    finally:
-        os.close(null_in)
+        if sys.stdout is not None:
+            sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(2, 1)
+        _redirect_from_null(0, os.O_RDONLY)
+        if sys.platform == "win32":
+            from ._windows_stdio import sync_standard_handles
+
+            sync_standard_handles()
+    except OSError as exc:
+        os.close(reader_fd)
+        os.close(writer_fd)
+        raise StdioStartupError("cannot redirect standard streams for ACP stdio") from exc
     sys.stdout = sys.stderr
     return ProtocolFds(reader=reader_fd, writer=writer_fd)
 
 
+def _check_stream(fd: int, name: str) -> None:
+    """Windows 的 fstat 同样把管道标为 FIFO、终端标为字符设备。"""
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError as exc:
+        raise StdioStartupError(f"{name} is not available") from exc
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
+        raise StdioStartupError(f"{name} must be a pipe, socket or tty")
+
+
 def _dup_stream(fd: int, name: str) -> int:
-    """复制 fd 并确认它是管道、套接字或 tty；普通文件不支持（写入不可靠）。"""
+    """复制协议 fd，Windows 标准 fd 的副本需要显式禁止继承并保留原始字节。"""
     try:
         duplicated = os.dup(fd)
     except OSError as exc:
         raise StdioStartupError(f"{name} is not available") from exc
     try:
-        mode = os.fstat(duplicated).st_mode
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.set_inheritable(duplicated, False)
+            msvcrt.setmode(duplicated, os.O_BINARY)
     except OSError as exc:
         with contextlib.suppress(OSError):
             os.close(duplicated)
-        raise StdioStartupError(f"{name} is not available") from exc
-    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
-        with contextlib.suppress(OSError):
-            os.close(duplicated)
-        raise StdioStartupError(f"{name} must be a pipe, socket or tty")
+        raise StdioStartupError(f"cannot configure protocol {name}") from exc
     return duplicated
 
 
-def _point_fd1_at_stderr() -> None:
-    """把 fd 1 指向 stderr；stderr 不可用时先补 /dev/null，避免 fd 1 变成野指针。"""
+def _ensure_stderr() -> None:
+    """先填好缺失的 fd 2，避免协议副本占用 stderr 的编号。"""
     try:
         os.fstat(2)
     except OSError:
-        null_out = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null_out, 1)
-            os.dup2(null_out, 2)
-        finally:
-            os.close(null_out)
+        _redirect_from_null(2, os.O_WRONLY)
+    if sys.stderr is None or getattr(sys.stderr, "closed", False):
+        sys.stderr = os.fdopen(
+            2, "w", buffering=1, encoding="utf-8", errors="backslashreplace", closefd=False
+        )
+
+
+def _redirect_from_null(fd: int, flags: int) -> None:
+    null_fd = os.open(os.devnull, flags)
+    if null_fd == fd:
+        os.set_inheritable(fd, True)
         return
-    os.dup2(2, 1)
+    try:
+        os.dup2(null_fd, fd)
+    finally:
+        os.close(null_fd)
 
 
 class _WriteProtocol(asyncio.BaseProtocol):
@@ -203,9 +226,12 @@ class _WriteProtocol(asyncio.BaseProtocol):
 async def open_streams(fds: ProtocolFds) -> AcpStreams:
     """把复制出来的 fd 包装成 asyncio 流；不接管进程标准 fd 的所有权。
 
-    Windows 不支持（Proactor 对继承来的非 overlapped 管道会抛 WinError 6），
-    启动阶段已由 `claim_protocol_fds` 拦下。
+    Windows 的 Proactor 无法注册继承的同步管道，交给专用线程读取和写出。
     """
+    if sys.platform == "win32":
+        from ._windows_stdio import open_pipe_streams
+
+        return open_pipe_streams(fds, _READ_BUFFER_LIMIT)
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=_READ_BUFFER_LIMIT)
     read_protocol = asyncio.StreamReaderProtocol(reader)
@@ -228,9 +254,14 @@ class FrameGuard:
         sdk_reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         *,
-        max_frame_bytes: int = MAX_FRAME_BYTES,
+        max_frame_bytes: int | None = None,
     ) -> None:
         """绑定原始读端、SDK 读端与用于直写错误响应的协议写端。"""
+        if max_frame_bytes is None:
+            # 启动先接管标准流，再加载协议模块及其依赖。
+            from harness_agent.protocol.generated import MAX_FRAME_BYTES
+
+            max_frame_bytes = MAX_FRAME_BYTES
         self._raw = raw
         self._sdk_reader = sdk_reader
         self._writer = writer
@@ -349,8 +380,12 @@ async def serve_acp_streams(
 
     `install_signals=False` 用于进程内测试：测试进程不能被夺走 SIGINT。
     """
+    from acp.core import run_agent
+
+    from harness_agent.protocol.generated import MAX_FRAME_BYTES
+
     sdk_reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES + 1)
-    guard = FrameGuard(streams.reader, sdk_reader, streams.writer)
+    guard = FrameGuard(streams.reader, sdk_reader, streams.writer, max_frame_bytes=MAX_FRAME_BYTES)
     guard_task = asyncio.create_task(guard.run(), name="harness-acp-frames")
     sdk_task = asyncio.create_task(
         run_agent(
@@ -364,22 +399,40 @@ async def serve_acp_streams(
         name="harness-acp-sdk",
     )
     stop = asyncio.Event()
-    installed = _install_signal_handlers(stop) if install_signals else []
+    signals = contextlib.ExitStack()
     exit_code = 0
     try:
-        exit_code = await _wait_for_stop(streams, guard_task, sdk_task, stop)
+        if install_signals:
+            _install_signal_handlers(stop, signals)
+        await _wait_for_stop(streams, guard_task, sdk_task, stop)
         await _shutdown(agent, sdk_reader, sdk_task, streams, guard_task, grace_seconds)
+        if not guard_task.cancelled():
+            guard_task.result()
+        if not sdk_task.cancelled():
+            try:
+                sdk_task.result()
+            except OSError:
+                # SDK 会重新抛出发送循环的断管错误；对端主动关闭属于正常收尾。
+                if not streams.lost.is_set() and not streams.writer.is_closing():
+                    raise
     except Exception:
         logger.exception("ACP stdio serving failed")
         exit_code = 1
     finally:
-        _remove_signal_handlers(installed)
-        await _cancel(guard_task)
-        # `close()` 会先把写缓冲刷出去再关管道。不再 `wait_closed()`：自定义的
-        # `_WriteProtocol` 没有 `_get_close_waiter`，那一步永远抛 AttributeError 被吞掉，
-        # 等于白写。
-        with contextlib.suppress(Exception):
-            streams.writer.close()
+        try:
+            await _cancel(guard_task)
+            await _cancel(sdk_task)
+            # POSIX transport 自己刷写缓冲，Windows 还负责取消阻塞的管道读写。
+            if streams.finish is not None:
+                await streams.finish(grace_seconds)
+            else:
+                with contextlib.suppress(Exception):
+                    streams.writer.close()
+        except Exception:
+            logger.exception("ACP stdio cleanup failed")
+            exit_code = 1
+        finally:
+            signals.close()
     return exit_code
 
 
@@ -388,8 +441,8 @@ async def _wait_for_stop(
     guard_task: asyncio.Task[None],
     sdk_task: asyncio.Task[None],
     stop: asyncio.Event,
-) -> int:
-    """等第一个停止条件；返回退出码（SDK 自身异常算 1）。"""
+) -> None:
+    """等第一个停止条件；保留 Guard 和 SDK 的结果供收尾后检查。"""
     stop_task = asyncio.create_task(stop.wait(), name="harness-acp-signal")
     lost_task = asyncio.create_task(streams.lost.wait(), name="harness-acp-lost")
     try:
@@ -402,14 +455,6 @@ async def _wait_for_stop(
         for task in blockers:
             task.cancel()
         await asyncio.gather(*blockers, return_exceptions=True)
-    if sdk_task.done() and not sdk_task.cancelled() and sdk_task.exception() is not None:
-        logger.warning("ACP SDK connection exited with an error", exc_info=sdk_task.exception())
-        return 1
-    if guard_task.done() and not guard_task.cancelled() and guard_task.exception() is not None:
-        # 守卫任务带异常退出不是 EOF：不能让客户端看到「静默退出码 0」。
-        logger.error("ACP frame guard crashed", exc_info=guard_task.exception())
-        return 1
-    return 0
 
 
 async def _shutdown(
@@ -439,8 +484,6 @@ async def _shutdown(
             logger.warning("ACP SDK connection did not close within %.1fs; cancelling", grace_seconds)
             sdk_task.cancel()
             await asyncio.gather(sdk_task, return_exceptions=True)
-    with contextlib.suppress(Exception):
-        sdk_task.result()
     await _cancel(guard_task)
     await agent.aclose()
 
@@ -455,32 +498,29 @@ async def _cancel(task: asyncio.Task[Any]) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-def _install_signal_handlers(stop: asyncio.Event) -> list[signal.Signals]:
-    """安装 POSIX 信号处理器；重复信号只置位同一个事件（不升级为强杀）。
-
-    强杀交给宽限期和调用方的 SIGKILL，避免 TS 父进程与终端 Ctrl-C 重复投递时
-    互相踩踏。
-    """
+def _install_signal_handlers(stop: asyncio.Event, cleanup: contextlib.ExitStack) -> None:
+    """Windows 宿主通常通过 EOF 停止，控制台信号也可请求相同的有序收尾。"""
     loop = asyncio.get_running_loop()
-    installed: list[signal.Signals] = []
-    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+
+    def request_stop(_signum: int, _frame: Any) -> None:
+        loop.call_soon_threadsafe(stop.set)
+
+    windows = sys.platform == "win32"
+    for name in ("SIGTERM", "SIGINT", "SIGBREAK" if windows else "SIGHUP"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
         try:
-            loop.add_signal_handler(sig, stop.set)
+            if windows:
+                previous = signal.getsignal(sig)
+                if previous is not None:
+                    signal.signal(sig, request_stop)
+                    cleanup.callback(signal.signal, sig, previous)
+            else:
+                loop.add_signal_handler(sig, stop.set)
+                cleanup.callback(loop.remove_signal_handler, sig)
         except (NotImplementedError, RuntimeError, ValueError):
             continue
-        installed.append(sig)
-    return installed
-
-
-def _remove_signal_handlers(installed: list[signal.Signals]) -> None:
-    """还原默认处理器；`remove_signal_handler` 对 SIGINT 会恢复 KeyboardInterrupt。"""
-    loop = asyncio.get_running_loop()
-    for sig in installed:
-        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
-            loop.remove_signal_handler(sig)
 
 
 async def run_acp_stdio(
@@ -520,13 +560,15 @@ async def run_acp_stdio(
     finally:
         if not getattr(streams.writer, "is_closing", lambda: True)():
             with contextlib.suppress(Exception):
-                streams.writer.close()
+                if streams.finish is not None:
+                    await streams.finish(grace_seconds)
+                else:
+                    streams.writer.close()
         with contextlib.suppress(Exception):
             await host.close()
 
 
 __all__ = [
-    "MAX_FRAME_BYTES",
     "SHUTDOWN_GRACE_SECONDS",
     "AcpStreams",
     "FrameGuard",

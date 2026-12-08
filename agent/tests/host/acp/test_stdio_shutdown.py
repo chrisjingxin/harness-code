@@ -20,15 +20,13 @@ import pytest
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = PACKAGE_ROOT / "tests" / "support" / "acp_scripted_main.py"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="ACP stdio 在 Windows 上不支持")
-
-
 def _spawn(scenario: str, home: Path, *, extra_env: dict[str, str] | None = None) -> Any:
     """启动测试专用 ACP 子进程。"""
     home.mkdir(parents=True, exist_ok=True)
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "PYTHONPATH": str(PACKAGE_ROOT),
         "ACP_SCENARIO": scenario,
         **(extra_env or {}),
@@ -129,6 +127,7 @@ async def test_stdin_eof_when_idle_exits_zero(tmp_path: Path) -> None:
     assert await _wait_exit(process) == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 的子进程 SIGTERM 是强制终止")
 async def test_sigterm_cancels_inflight_prompt_then_exits_zero(tmp_path: Path) -> None:
     """SIGTERM 时先取消在途 Run，等到 cancelled 响应写出，再以 0 退出。"""
     workspace = tmp_path / "ws"
@@ -144,6 +143,7 @@ async def test_sigterm_cancels_inflight_prompt_then_exits_zero(tmp_path: Path) -
     assert await _wait_exit(process) == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 的管道子进程不能定向投递 POSIX SIGINT")
 async def test_sigint_cancels_inflight_prompt_then_exits_zero(tmp_path: Path) -> None:
     """SIGINT 与 SIGTERM 走同一条收尾路径。"""
     workspace = tmp_path / "ws"
@@ -178,10 +178,16 @@ async def test_client_closing_stdout_pipe_does_not_hang(tmp_path: Path) -> None:
     """客户端关掉 stdout 管道后，进程不能因为发送挂住而永不退出。"""
     process = await _spawn("stub", tmp_path / "home")
     await _initialize(process)
-    # 关闭客户端读端：后续写入会 EPIPE，写循环退出。
+    # 保持 stdin 打开，让下一条错误响应实际碰到断开的 stdout。
     process.stdout._transport.close()
-    process.stdin.close()
-    assert await _wait_exit(process, timeout=30.0) == 0
+    try:
+        process.stdin.write(b"invalid-json\n")
+        assert await _wait_exit(process, timeout=10.0) == 0
+    finally:
+        process.stdin.close()
+        if process.returncode is None:
+            process.kill()
+            await _wait_exit(process)
 
 
 async def test_grace_expiry_still_exits(tmp_path: Path) -> None:

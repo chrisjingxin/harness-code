@@ -441,3 +441,16 @@ CA调整后 `tests/extensions/test_provider_client_pool.py tests/extensions/test
 - 对应 run `6a6207eb-648b-4024-863e-762fc0914949` 的两个 `tool.completed` 为 completed（508ms、271ms），三个模型回合均 attempt 1，最终 `runtime.released → run.completed`；界面恢复可输入状态。界面总耗时约 124 秒包含人工审批等待，不作为模型或工具延迟结论。
 
 本次普通对话、工具发现、单次授权、真实本机记忆读取、既有服务知识读取及最终回复链路已通过。没有扩展为双账号协作或 Windows 全面验收；应用保持打开供用户继续测试。仍待用户验收，未提交或推送。
+
+## 2026-12-08 补充：Windows ACP 入口
+
+用户确认将 Windows 上的 `harness-agent acp` 和 `python -m harness_agent acp` 纳入本卡。标准 ACP 客户端通过管道启动时，应能完成握手、收发帧，并在关闭 stdin 后收到在途请求的取消终态及进程退出码 0。输出隔离覆盖 Python、标准 fd 和工具子进程。以本机回归及真实 Windows 子进程结果分别记录验证。[规格](../spec/HC-200-Harness独立ACP接入.md#2026-12-08-windows-stdio-补充规格) · [计划](../plan/HC-200-Harness独立ACP接入.md#2026-12-08-windows-acp-可演示停点) · [待办](../todo/HC-200-Harness独立ACP接入.md#2026-12-08-windows-acp-停点)
+
+路径校验继续使用操作系统的文件身份判断工作区。本地文件 URI 转成盘符路径后经过现有 Host 授权。UNC URI 保留主机与共享名，现有工作区策略仍拒绝访问 UNC 文件。
+
+### Windows ACP 停点验证
+
+- macOS x64 使用 Python 3.12 执行 `agent/.venv/bin/python -m pytest agent/tests/host/acp -q`，503 通过、1 跳过、1 失败。跳过项需要 Windows 原生同步管道取消。失败项 `test_real_tree_has_no_layering_violations` 在基线 `8bdbc12b` 已复现，由 `6f1f1154` 引入的 HC-236 `RunSteering` 导入触发。[HC-236](./HC-236-Agent运行中追发.md)
+- Node 用 `spawn` 和管道分别启动 `python -I -m harness_agent acp`、`harness-agent acp`。两条入口均通过握手、建会话、回显模型一轮及 stdin EOF 后以 0 退出。ACP 用例覆盖退出顺序、对端断开、stdout 隔离、二进制模式和 Windows URI 转译。
+- `npm run tasks:check` 与 `git diff --check` 通过。`npm run docs:check` 报告 HC-239 Plan 中已有的失效链接 `desktop/src/main/project-service/checkpoints.ts`。本机缺少 `openwiki` 命令，生成页未刷新。
+- 尚未在真实 Windows 上执行端到端验证，停点保留待验收。整机安装和双平台联调归 [HC-204](./HC-204-双平台交付与内网演示.md)。

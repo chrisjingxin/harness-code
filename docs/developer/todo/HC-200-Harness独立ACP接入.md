@@ -172,3 +172,12 @@
 - [x] M2.5 共用轻量回环判断，为 HTTP/SSE MCP 补直连，保留 TLS/timeout/auth/headers 与 Plugin 重定向保护。
 - [x] M2.6 隔离四工具发现/调用与外部代理/重定向必要回归，更新证据，回调统筹。
 - [x] M2.7 统筹在原 A 账号、既有服务和原会话中完成正式只读复验：模型正常回复，项目记忆与团队知识实际调用、逐项授权和最终回复成功，记录 run.completed 证据，保留待验收状态。
+
+## 2026-12-08 Windows ACP 停点
+
+查看方式：`agent/.venv/bin/python -m pytest agent/tests/host/acp -q`。Windows 下使用 `agent\.venv\Scripts\python.exe`。
+
+- [x] 补 Windows 线程流、启动隔离、关闭与本地／UNC 文件 URI 测试。
+- [x] 实现 Windows 管道接管，复用现有帧校验、SDK 接入与关闭流程。
+- [x] 运行本机完整 ACP 测试子集并记录证据。基线分层失败见 Task。
+- [ ] 在真实 Windows 上执行 ACP 子进程端到端验证。

@@ -45,11 +45,12 @@ Zed 等 ACP 客户端：  ACP Client ──stdio──> harness acp（不经桥�
 
 ## 模块地图
 
-### Python（packages/agent/harness_agent/host/acp/）
+### Python（agent/harness_agent/host/acp/）
 
 | 文件 | 职责 |
 |------|------|
 | `stdio.py` | 把真实 stdin/stdout 变成 ACP 专用帧通道；EOF/信号 → 取消 Run → 排空 → 收尾的顺序闸门 |
+| `_windows_stdio.py` | 用两个线程读写 Windows 的同步管道。写端保序并等待字节写入，对端关闭时通知公共收尾流程 |
 | `server.py` | ACP 官方十个方法的实现入口，分发到 Host。方法见下文「方法表」 |
 | `translate.py` | v3 事件 → ACP `session/update` 的翻译器（文本增量、思考、工具生命周期、计划、用量、终态） |
 | `permissions.py` | 审批 ⇄ `session/request_permission` 双向翻译（标准 diff、目录信任、拒绝/取消收敛） |
@@ -61,6 +62,8 @@ Zed 等 ACP 客户端：  ACP Client ──stdio──> harness acp（不经桥�
 | `inline.py` | `resource_link` / `resource` 读入模型输入；记录里只留原文和 `@路径` |
 | `ext.py` | `_meta.harnessCode` 扩展协商（版本、能力位） |
 | `tool_display.py` | 工具名/参数 → ACP toolCall 的展示字段（kind/title/content/locations） |
+
+Windows 宿主通过关闭子进程 stdin 开始有序退出。在途请求可在宽限期内写出终态。协议 fd 以二进制打开并禁止继承，工具子进程继承的是指向 stderr 的标准输出。文件 URI 识别本机盘符和 UNC，文件读取仍由 Host 的工作区策略决定。[HC-200 Windows 补充规格](../spec/HC-200-Harness独立ACP接入.md#2026-12-08-windows-stdio-补充规格)
 
 ### CLI（packages/cli/src/）
 

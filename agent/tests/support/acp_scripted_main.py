@@ -159,11 +159,18 @@ class _StubAgent:
         os.write(1, b"pollute-fd1\n")
         # 故意用 os.system：验证 libc 层的 system() 也写不到协议通道。
         os.system("echo pollute-system")
-        subprocess.run(["sh", "-c", "echo pollute-subprocess"], check=False)
-        # 后台孙进程延迟输出：父进程返回后仍在写，仍不能进协议通道。
-        subprocess.Popen(["sh", "-c", "sleep 0.2; echo pollute-grandchild"])
-        # 继承 stdin 的子进程必须立刻读到 EOF（fd 0 已被重定向到 /dev/null）。
-        cat = subprocess.run(["cat"], capture_output=True, timeout=10, check=False)
+        child = (
+            "import subprocess, sys\n"
+            "print('pollute-subprocess', flush=True)\n"
+            "subprocess.Popen([sys.executable, '-c', "
+            "\"import time; time.sleep(0.2); print('pollute-grandchild')\"])\n"
+        )
+        subprocess.run([sys.executable, "-c", child], check=True, timeout=10)
+        # Windows 上用继承的 Win32 标准句柄，POSIX 上用继承的标准 fd。
+        cat = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+            capture_output=True, timeout=10, check=True,
+        )
         sys.stderr.write(f"pollute-cat-bytes:{len(cat.stdout)}\n")
         probe = subprocess.run(
             [sys.executable, "-c", _FD_PROBE], capture_output=True, text=True, timeout=20, check=False
@@ -189,6 +196,9 @@ def main() -> int:
         sys.stderr.write(f"harness-agent acp: {exc}\n")
         sys.stderr.flush()
         return 2
+    if scenario == "pollute":
+        assert not os.get_inheritable(fds.reader)
+        assert not os.get_inheritable(fds.writer)
     return asyncio.run(_run(scenario, fds, grace))
 
 

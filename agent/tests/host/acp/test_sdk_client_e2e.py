@@ -124,6 +124,7 @@ def _child_env(home: Path) -> dict[str, str]:
     return {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "PYTHONPATH": str(AGENT_ROOT),
         "HARNESS_ECHO_MODE": "1",
     }
@@ -240,20 +241,22 @@ def test_sdk_version_is_pinned_release() -> None:
     assert importlib.metadata.version("agent-client-protocol") == "0.12.1"
 
 
-async def test_real_entrypoint_completes_one_round_through_sdk_client(tmp_path: Path) -> None:
+@pytest.mark.parametrize("use_console_script", [False, True], ids=["module", "console-script"])
+async def test_real_entrypoint_completes_one_round_through_sdk_client(
+    tmp_path: Path, use_console_script: bool
+) -> None:
     """真实入口：initialize → session/new → session/prompt → update + end_turn。"""
     home = tmp_path / "home"
     workspace = tmp_path / "ws"
     home.mkdir()
     workspace.mkdir()
     client = _RecordingClient()
+    script = Path(sys.executable).with_name("harness-agent.exe" if os.name == "nt" else "harness-agent")
+    command = [str(script), "acp"] if use_console_script else [sys.executable, "-m", "harness_agent", "acp"]
     async with spawn_agent_process(
         # 测试客户端只实现本用例会走到的方法；`cast` 明确表示不满足完整 Client 协议。
         cast(Any, client),
-        sys.executable,
-        "-m",
-        "harness_agent",
-        "acp",
+        *command,
         env=_child_env(home),
         cwd=str(workspace),
     ) as (connection, process):
@@ -386,7 +389,6 @@ async def test_real_entrypoint_stub_block_scenario_cancels_and_exits_cleanly(tmp
     assert process.returncode == 0
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX 专用入口")
 async def test_real_entrypoint_exits_two_for_bad_arguments(tmp_path: Path) -> None:
     """`acp` 后跟多余参数：spawn 成功但进程以 2 退出，不进入协议循环。"""
     home = tmp_path / "home"

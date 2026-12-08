@@ -837,3 +837,9 @@ npm run project:check && npm run check:boundaries                     # 项目�
 系统或网关错误只呈现固定原因与有效 HTTP 状态，不回显 provider body、凭据或原始请求；不关闭工具、不降级 schema、不增加配置开关。正式实例仍由统筹重开并验证回复。
 
 M2 补充（HTTP/SSE MCP）：会话、用户或 Plugin 配置在展开环境变量后的 URL 为明确回环时，也不读取系统代理。轻量 URL 判定供模型与 MCP 共用，MCP 不导入模型依赖；外部 HTTP/SSE 保留代理，模型和 MCP 的回环底层 transport 都继续读取 SSL_CERT_FILE/SSL_CERT_DIR 并验证证书，SDK 原有 timeout/auth/headers/TLS 及 Plugin 不跟随重定向的保护保持。回环只决定路由，不授予工具权限或扩大来源范围。
+
+## 2026-12-08 Windows stdio 补充规格
+
+启动时复制不可继承的协议 fd。Windows 副本使用二进制模式，CRT fd 及 Win32 标准句柄均重定向普通输入输出。普通文件仍以启动失败退出。Windows 的继承管道由后台线程做阻塞读写，读端有缓冲上限，写端按帧入队，`drain()` 等当前写入落管，断开则置位 `lost` 并唤醒写入方。沿用 `FrameGuard`、SDK 及 `begin_shutdown → wait_idle → feed_eof → 等 SDK → aclose → 关闭写端`。对端断开及信号触发收尾时取消阻塞 I/O，由线程关闭其 fd。路径转译覆盖盘符和 UNC，继续沿用 Host 授权边界。
+
+Python 在 Windows 上复制标准 fd 时会保留其继承权限，需要显式清除。关闭 Windows 同步管道时，向持有阻塞 I/O 的线程发出取消请求。[Python `os.dup` 文档](https://docs.python.org/3.12/library/os.html#os.dup) · [Windows 同步 I/O 取消文档](https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations)

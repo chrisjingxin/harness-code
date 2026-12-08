@@ -36,13 +36,14 @@ import base64
 import contextlib
 import os
 import re
+import sys
 import time
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
-from urllib.parse import unquote, urlparse
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, cast
+from urllib.parse import unquote, urlparse
 
 from acp.exceptions import RequestError
 from acp.helpers import SessionUpdate, text_block
@@ -2097,7 +2098,7 @@ def _elapsed_ms(started: float) -> int:
 
 
 def _same_workspace(cwd: str, workspace: Path) -> bool:
-    """判断 cwd 是否解析到同一个工作区；`samefile` 顺带处理符号链接。"""
+    """以文件系统身份判断工作区，兼容符号链接和 Windows 目录名大小写。"""
     candidate = Path(cwd)
     if not candidate.is_absolute():
         return False
@@ -2148,11 +2149,27 @@ def _prompt_usage(summary: Mapping[str, object] | None) -> Usage | None:
 
 
 def _file_uri_path(uri: str) -> str | None:
-    """`file://` 取出路径；`file://localhost/tmp/a` 得到 `/tmp/a`。其它 scheme 返回 None。"""
+    """把文件 URI 译成本机路径。Windows 保留盘符或 UNC 主机及共享名。"""
     parsed = urlparse(uri)
     if parsed.scheme != "file" or not parsed.path:
         return None
-    return unquote(parsed.path)
+    path = unquote(parsed.path)
+    if sys.platform != "win32":
+        return path
+
+    authority = unquote(parsed.netloc)
+    if authority and authority.lower() != "localhost":
+        if any(char in authority for char in "/\\:@?#\x00") or not re.match(r"^/[^/\\]", path):
+            return None
+        path = f"//{authority}{path}"
+    elif re.match(r"^/[A-Za-z]:/", path):
+        path = path[1:]
+
+    candidate = PureWindowsPath(path)
+    # 仅接受完整本机路径；保留后续由 Host 判断路径能否读取的步骤。
+    if not candidate.is_absolute() or candidate.drive.startswith(("\\\\?\\", "\\\\.\\")) or "\x00" in path:
+        return None
+    return str(candidate)
 
 
 def _piece_from_file(path: str, budget: InlineBudget) -> InlinePiece:

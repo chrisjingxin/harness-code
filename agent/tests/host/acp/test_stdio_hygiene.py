@@ -15,8 +15,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = PACKAGE_ROOT / "tests" / "support" / "acp_scripted_main.py"
 
@@ -33,6 +31,7 @@ def _spawn(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "PYTHONPATH": str(PACKAGE_ROOT),
         "ACP_SCENARIO": scenario,
         **(extra_env or {}),
@@ -186,8 +185,51 @@ async def test_redirected_regular_file_stdout_fails_fast(tmp_path: Path) -> None
     assert target.read_bytes() == b""
 
 
-@pytest.fixture(autouse=True)
-def _require_posix() -> None:
-    """fd 重定向与子进程继承语义在 Windows 上完全不同，S1 不支持。"""
-    if sys.platform == "win32":
-        pytest.skip("ACP stdio 在 Windows 上不支持")
+async def test_closed_stderr_falls_back_without_polluting_stdout(tmp_path: Path) -> None:
+    program = (
+        "import os, runpy, sys; os.close(2); sys.stderr = None; "
+        "runpy.run_path(sys.argv[1], run_name='__main__')"
+    )
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", program, str(SCRIPT),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, "PYTHONPATH": str(PACKAGE_ROOT), "ACP_SCENARIO": "pollute"},
+        cwd=tmp_path,
+    )
+    try:
+        await _send(
+            process,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+        )
+        assert (await _read_until_response(process, 1))[-1]["result"]["protocolVersion"] == 1
+        session_id, _ = await _session_new(process)
+        await _send(
+            process,
+            {
+                "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+                "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "hello"}]},
+            },
+        )
+        assert (await _read_until_response(process, 3))[-1]["result"]["stopReason"] == "end_turn"
+    finally:
+        assert await _close_and_wait(process) == 0
+
+
+async def test_protocol_preserves_binary_input_and_lf_output(tmp_path: Path) -> None:
+    """CRT 文本模式会把 0x1A 当 EOF，也会把写出的 LF 改成 CRLF。"""
+    process = await _spawn("stub", tmp_path / "home")
+    try:
+        process.stdin.write(b"\x1a\n")
+        await _send(
+            process,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+        )
+        malformed = await asyncio.wait_for(process.stdout.readline(), 20)
+        initialize = await asyncio.wait_for(process.stdout.readline(), 20)
+        assert json.loads(malformed)["error"]["code"] == -32700
+        assert json.loads(initialize)["result"]["protocolVersion"] == 1
+        assert malformed.endswith(b"}\n")
+        assert initialize.endswith(b"}\n")
+    finally:
+        assert await _close_and_wait(process) == 0
