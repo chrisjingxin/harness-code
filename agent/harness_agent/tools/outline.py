@@ -157,20 +157,41 @@ def _brace_balance_for_line(
     in_block_comment: bool,
 ) -> tuple[int, int, int, bool]:
     """统计单行在非字符串/非注释区域内的 ``{`` 与 ``}`` 数量及净变化。"""
+    n = len(line)
+    start_pos = 0
+    if in_block_comment:
+        end_pos = line.find("*/")
+        if end_pos < 0:
+            return 0, 0, 0, True
+        in_block_comment = False
+        start_pos = end_pos + 2
+
+    # 快路径：行尾余段无引号与注释标记时，直接 C 层 count('{') / count('}')。
+    tail = line if start_pos == 0 else line[start_pos:]
+    if (
+        "'" not in tail
+        and '"' not in tail
+        and "`" not in tail
+        and "//" not in tail
+        and "/*" not in tail
+    ):
+        opens = tail.count("{")
+        closes = tail.count("}")
+        return opens, closes, opens - closes, False
+
     opens = 0
     closes = 0
-    i = 0
-    n = len(line)
+    i = start_pos
     quote: str | None = None
     while i < n:
         ch = line[i]
         nxt = line[i + 1] if i + 1 < n else ""
         if in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 2
-                continue
-            i += 1
+            end_pos = line.find("*/", i)
+            if end_pos < 0:
+                return opens, closes, opens - closes, True
+            in_block_comment = False
+            i = end_pos + 2
             continue
         if quote is not None:
             if ch == "\\":
@@ -183,8 +204,11 @@ def _brace_balance_for_line(
         if ch == "/" and nxt == "/":
             break
         if ch == "/" and nxt == "*":
-            in_block_comment = True
-            i += 2
+            end_pos = line.find("*/", i + 2)
+            if end_pos < 0:
+                in_block_comment = True
+                break
+            i = end_pos + 2
             continue
         if ch in {"'", '"', "`"}:
             quote = ch
@@ -196,6 +220,131 @@ def _brace_balance_for_line(
             closes += 1
         i += 1
     return opens, closes, opens - closes, in_block_comment
+
+
+class _BraceIndex:
+    """单遍预计算大括号块索引起止与 O(log N) 配对终点，消除嵌套扫描。"""
+
+    __slots__ = (
+        "n",
+        "opens",
+        "deltas",
+        "in_comment_before",
+        "prefix_depth",
+        "_next_open",
+        "_next_semi",
+        "_size",
+        "_tree",
+    )
+
+    def __init__(self, lines: Sequence[str], *, track_comments: bool = True) -> None:
+        n = len(lines)
+        self.n = n
+        opens = [0] * n
+        deltas = [0] * n
+        in_comment_before = [False] * n
+        prefix_depth = [0] * (n + 1)
+        has_semi = [False] * n
+        in_comment = False
+        depth = 0
+        for idx, line in enumerate(lines):
+            if track_comments:
+                in_comment_before[idx] = in_comment
+                op, _cl, delta, in_comment = _brace_balance_for_line(
+                    line, in_block_comment=in_comment
+                )
+            else:
+                op, _cl, delta, _ = _brace_balance_for_line(line, in_block_comment=False)
+            opens[idx] = op
+            deltas[idx] = delta
+            depth += delta
+            prefix_depth[idx + 1] = depth
+            has_semi[idx] = ";" in line
+
+        next_open = [n] * (n + 1)
+        next_semi = [n] * (n + 1)
+        for idx in range(n - 1, -1, -1):
+            next_open[idx] = idx if opens[idx] > 0 else next_open[idx + 1]
+            next_semi[idx] = idx if has_semi[idx] else next_semi[idx + 1]
+
+        # 迭代式最小值线段树：支持在 O(log N) 内找最小的 idx >= l 使 prefix_depth[idx+1] <= target。
+        inf = 1 << 60
+        size = 1
+        while size < max(1, n):
+            size <<= 1
+        tree = [inf] * (2 * size)
+        for idx in range(n):
+            tree[size + idx] = prefix_depth[idx + 1]
+        for v in range(size - 1, 0, -1):
+            left_v = tree[v << 1]
+            right_v = tree[(v << 1) | 1]
+            tree[v] = left_v if left_v <= right_v else right_v
+
+        self.opens = opens
+        self.deltas = deltas
+        self.in_comment_before = in_comment_before
+        self.prefix_depth = prefix_depth
+        self._next_open = next_open
+        self._next_semi = next_semi
+        self._size = size
+        self._tree = tree
+
+    def _first_le(self, left: int, target: int) -> int:
+        n = self.n
+        if left >= n:
+            return -1
+        size = self._size
+        tree = self._tree
+        l_idx = left + size
+        r_idx = n + size
+        left_nodes: list[int] = []
+        right_nodes: list[int] = []
+        while l_idx < r_idx:
+            if l_idx & 1:
+                left_nodes.append(l_idx)
+                l_idx += 1
+            if r_idx & 1:
+                r_idx -= 1
+                right_nodes.append(r_idx)
+            l_idx >>= 1
+            r_idx >>= 1
+        chosen = -1
+        for node in left_nodes:
+            if tree[node] <= target:
+                chosen = node
+                break
+        if chosen < 0:
+            for node in reversed(right_nodes):
+                if tree[node] <= target:
+                    chosen = node
+                    break
+        if chosen < 0:
+            return -1
+        while chosen < size:
+            left_child = chosen << 1
+            chosen = left_child if tree[left_child] <= target else (left_child | 1)
+        pos = chosen - size
+        return pos if pos < n else -1
+
+    def find_block_end(self, lines: Sequence[str], start_idx: int) -> int:
+        """在 O(log N) 内返回与 ``_find_brace_block_end`` 等价的块结束行索引（0-based）。"""
+        n = self.n
+        base = self.prefix_depth[start_idx]
+        if self.opens[start_idx] > 0:
+            found = self._first_le(start_idx, base)
+            return found if found >= 0 else start_idx
+        if lines[start_idx].rstrip().endswith(";"):
+            return start_idx
+        if start_idx + 1 >= n:
+            return start_idx
+        open_idx = self._next_open[start_idx + 1]
+        semi_idx = self._next_semi[start_idx + 1]
+        if semi_idx < open_idx:
+            return semi_idx
+        if open_idx >= n:
+            return start_idx
+        found = self._first_le(open_idx, base)
+        return found if found >= 0 else start_idx
 
 
 def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
@@ -258,135 +407,150 @@ def _extract_python_ast(content: str) -> list[OutlineItem]:
 
 
 def _extract_python_fallback(lines: Sequence[str]) -> list[OutlineItem]:
-    """当 Python 文件存在语法错误时按缩进正则降级提取大纲。"""
-    items: list[OutlineItem] = []
+    """当 Python 文件存在语法错误时按缩进正则以 O(N) 单遍降级提取大纲。"""
     n = len(lines)
+    if n == 0:
+        return []
+    last_sig = -1
+    decls: list[tuple[int, str, str, int]] = []
+    # 单调栈存尚未闭合的声明：(decl_idx, indent_len)
+    stack: list[tuple[int, int]] = []
+    end_by_idx: dict[int, int] = {}
+
     for idx, line in enumerate(lines):
-        m = _PY_FALLBACK_RE.match(line)
-        if not m:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        ws, kw, name = m.groups()
-        indent_len = len(ws.expandtabs(4))
-        end_idx = idx
-        for j in range(idx + 1, n):
-            stripped = lines[j].strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            cur_indent = len(lines[j][: len(lines[j]) - len(lines[j].lstrip())].expandtabs(4))
-            if cur_indent <= indent_len:
-                break
-            end_idx = j
-        kind = "class" if kw == "class" else ("async function" if kw.startswith("async") else "function")
-        items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, 1 if indent_len > 0 else 0))
-    return items
+        cur_indent = len(line[: len(line) - len(line.lstrip())].expandtabs(4))
+        while stack and cur_indent <= stack[-1][1]:
+            d_idx, _d_indent = stack.pop()
+            end_by_idx[d_idx] = max(d_idx, last_sig)
+        last_sig = idx
+
+        m = _PY_FALLBACK_RE.match(line)
+        if m:
+            ws, kw, name = m.groups()
+            indent_len = len(ws.expandtabs(4))
+            kind = (
+                "class"
+                if kw == "class"
+                else ("async function" if kw.startswith("async") else "function")
+            )
+            decls.append((idx, kind, name, 1 if indent_len > 0 else 0))
+            stack.append((idx, indent_len))
+
+    for d_idx, _d_indent in stack:
+        end_by_idx[d_idx] = max(d_idx, last_sig)
+
+    return [
+        OutlineItem(idx + 1, end_by_idx[idx] + 1, kind, name, indent_flag)
+        for idx, kind, name, indent_flag in decls
+    ]
 
 
 def _extract_ts_js(lines: Sequence[str]) -> list[OutlineItem]:
     """提取 TS/JS/JSX/TSX 顶层声明及类方法。"""
+    bindex = _BraceIndex(lines)
     items: list[OutlineItem] = []
     depth = 0
-    in_comment = False
     class_end_stack: list[tuple[int, int]] = []  # (class_body_depth, end_idx)
-    idx = 0
-    while idx < len(lines):
+    for idx, line in enumerate(lines):
         while class_end_stack and idx > class_end_stack[-1][1]:
             class_end_stack.pop()
-        line = lines[idx]
-        if depth == 0:
-            decl = _TS_DECL_RE.match(line)
-            if decl:
-                raw_kind, name = decl.groups()
-                kind = "function" if raw_kind.startswith("function") else raw_kind
-                end_idx = _find_brace_block_end(lines, idx)
-                sig = _extract_inline_signature(lines, idx, name) if kind == "function" else ""
-                items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, 0, sig))
-                if kind == "class" and end_idx > idx:
-                    class_end_stack.append((1, end_idx))
-            else:
-                arrow = _TS_ARROW_RE.match(line)
-                if arrow:
-                    name = arrow.group(1)
-                    end_idx = _find_brace_block_end(lines, idx)
+        if not bindex.in_comment_before[idx]:
+            if depth == 0:
+                decl = _TS_DECL_RE.match(line)
+                if decl:
+                    raw_kind, name = decl.groups()
+                    kind = "function" if raw_kind.startswith("function") else raw_kind
+                    end_idx = bindex.find_block_end(lines, idx)
+                    sig = _extract_inline_signature(lines, idx, name) if kind == "function" else ""
+                    items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, 0, sig))
+                    if kind == "class" and end_idx > idx:
+                        class_end_stack.append((1, end_idx))
+                else:
+                    arrow = _TS_ARROW_RE.match(line)
+                    if arrow:
+                        name = arrow.group(1)
+                        end_idx = bindex.find_block_end(lines, idx)
+                        sig = _extract_inline_signature(lines, idx, name)
+                        items.append(OutlineItem(idx + 1, end_idx + 1, "function", name, 0, sig))
+            elif class_end_stack and depth == class_end_stack[-1][0]:
+                method = _TS_METHOD_RE.match(line)
+                if method and method.group(1) not in _TS_KEYWORDS:
+                    name = method.group(1)
+                    end_idx = bindex.find_block_end(lines, idx)
                     sig = _extract_inline_signature(lines, idx, name)
-                    items.append(OutlineItem(idx + 1, end_idx + 1, "function", name, 0, sig))
-        elif class_end_stack and depth == class_end_stack[-1][0]:
-            method = _TS_METHOD_RE.match(line)
-            if method and method.group(1) not in _TS_KEYWORDS:
-                name = method.group(1)
-                end_idx = _find_brace_block_end(lines, idx)
-                sig = _extract_inline_signature(lines, idx, name)
-                items.append(OutlineItem(idx + 1, end_idx + 1, "method", name, 1, sig))
-        opens, closes, delta, in_comment = _brace_balance_for_line(line, in_block_comment=in_comment)
-        depth = max(0, depth + delta)
-        idx += 1
+                    items.append(OutlineItem(idx + 1, end_idx + 1, "method", name, 1, sig))
+        depth = max(0, depth + bindex.deltas[idx])
     return items
 
 
 def _extract_go(lines: Sequence[str]) -> list[OutlineItem]:
     """提取 Go 顶层 ``func`` 与 ``type`` 声明。"""
+    bindex = _BraceIndex(lines)
     items: list[OutlineItem] = []
     depth = 0
-    in_comment = False
     for idx, line in enumerate(lines):
-        if depth == 0:
+        if depth == 0 and not bindex.in_comment_before[idx]:
             m = _GO_DECL_RE.match(line)
             if m:
                 func_kw, func_name, type_kw, type_name, type_kind = m.groups()
                 if func_kw and func_name:
-                    end_idx = _find_brace_block_end(lines, idx)
+                    end_idx = bindex.find_block_end(lines, idx)
                     sig = _extract_inline_signature(lines, idx, func_name)
                     items.append(OutlineItem(idx + 1, end_idx + 1, "func", func_name, 0, sig))
                 elif type_kw and type_name:
-                    end_idx = _find_brace_block_end(lines, idx)
+                    end_idx = bindex.find_block_end(lines, idx)
                     kind = type_kind or "type"
                     items.append(OutlineItem(idx + 1, end_idx + 1, kind, type_name, 0))
-        _, _, delta, in_comment = _brace_balance_for_line(line, in_block_comment=in_comment)
-        depth = max(0, depth + delta)
+        depth = max(0, depth + bindex.deltas[idx])
     return items
 
 
 def _extract_rust(lines: Sequence[str]) -> list[OutlineItem]:
     """提取 Rust ``struct``/``enum``/``trait``/``impl``/``fn`` 及其方法。"""
+    bindex = _BraceIndex(lines)
     items: list[OutlineItem] = []
     depth = 0
-    in_comment = False
     impl_end_stack: list[tuple[int, int]] = []
     for idx, line in enumerate(lines):
         while impl_end_stack and idx > impl_end_stack[-1][1]:
             impl_end_stack.pop()
-        m = _RUST_DECL_RE.match(line)
-        if m and (depth == 0 or (impl_end_stack and depth == impl_end_stack[-1][0])):
-            kind, name = m.groups()
-            indent = 1 if depth > 0 else 0
-            end_idx = _find_brace_block_end(lines, idx)
-            sig = _extract_inline_signature(lines, idx, name) if kind == "fn" else ""
-            items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, indent, sig))
-            if kind in {"impl", "trait", "mod"} and depth == 0 and end_idx > idx:
-                impl_end_stack.append((1, end_idx))
-        _, _, delta, in_comment = _brace_balance_for_line(line, in_block_comment=in_comment)
-        depth = max(0, depth + delta)
+        if not bindex.in_comment_before[idx] and (
+            depth == 0 or (impl_end_stack and depth == impl_end_stack[-1][0])
+        ):
+            m = _RUST_DECL_RE.match(line)
+            if m:
+                kind, name = m.groups()
+                indent = 1 if depth > 0 else 0
+                end_idx = bindex.find_block_end(lines, idx)
+                sig = _extract_inline_signature(lines, idx, name) if kind == "fn" else ""
+                items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, indent, sig))
+                if kind in {"impl", "trait", "mod"} and depth == 0 and end_idx > idx:
+                    impl_end_stack.append((1, end_idx))
+        depth = max(0, depth + bindex.deltas[idx])
     return items
 
 
 def _extract_java_c(lines: Sequence[str]) -> list[OutlineItem]:
     """提取 Java/Kotlin/C/C++ 类型与函数/方法声明。"""
+    bindex = _BraceIndex(lines)
     items: list[OutlineItem] = []
     depth = 0
-    in_comment = False
     for idx, line in enumerate(lines):
-        if depth <= 1:
+        if depth <= 1 and not bindex.in_comment_before[idx]:
             m = _JAVA_C_DECL_RE.match(line)
             if m:
                 kind, name = m.groups()
-                end_idx = _find_brace_block_end(lines, idx)
+                end_idx = bindex.find_block_end(lines, idx)
                 items.append(OutlineItem(idx + 1, end_idx + 1, kind, name, 1 if depth == 1 else 0))
-        _, _, delta, in_comment = _brace_balance_for_line(line, in_block_comment=in_comment)
-        depth = max(0, depth + delta)
+        depth = max(0, depth + bindex.deltas[idx])
     return items
 
 
 def _extract_markdown(lines: Sequence[str]) -> list[OutlineItem]:
-    """提取 Markdown 1~4 级标题，跳过 fenced 代码块内部井号注释。"""
+    """提取 Markdown 1~4 级标题，跳过 fenced 代码块内部井号注释（O(N) 单调栈）。"""
     headings: list[tuple[int, int, str]] = []
     in_fence = False
     for idx, line in enumerate(lines):
@@ -400,29 +564,31 @@ def _extract_markdown(lines: Sequence[str]) -> list[OutlineItem]:
             level = len(m.group(1))
             headings.append((idx + 1, level, m.group(2).strip()))
     total_lines = len(lines)
-    items: list[OutlineItem] = []
-    for pos, (start, level, title) in enumerate(headings):
-        end = total_lines
-        for next_start, next_level, _ in headings[pos + 1 :]:
-            if next_level <= level:
-                end = next_start - 1
-                break
-        items.append(OutlineItem(start, max(start, end), f"h{level}", title, max(0, level - 1)))
-    return items
+    ends = [total_lines] * len(headings)
+    stack: list[tuple[int, int]] = []
+    for pos, (start, level, _title) in enumerate(headings):
+        while stack and level <= stack[-1][1]:
+            prev_pos, _prev_level = stack.pop()
+            ends[prev_pos] = start - 1
+        stack.append((pos, level))
+    return [
+        OutlineItem(start, max(start, ends[pos]), f"h{level}", title, max(0, level - 1))
+        for pos, (start, level, title) in enumerate(headings)
+    ]
 
 
 def _extract_json(lines: Sequence[str]) -> list[OutlineItem]:
     """提取 JSON 顶层键名与行号区间。"""
+    bindex = _BraceIndex(lines, track_comments=False)
     items: list[OutlineItem] = []
     depth = 0
     for idx, line in enumerate(lines):
         if depth == 1:
             m = _JSON_KEY_RE.match(line)
             if m:
-                end_idx = _find_brace_block_end(lines, idx) if "{" in line or "[" in line else idx
+                end_idx = bindex.find_block_end(lines, idx) if "{" in line or "[" in line else idx
                 items.append(OutlineItem(idx + 1, end_idx + 1, "key", m.group(1), 0))
-        _, _, delta, _ = _brace_balance_for_line(line, in_block_comment=False)
-        depth = max(0, depth + delta)
+        depth = max(0, depth + bindex.deltas[idx])
     return items
 
 
@@ -464,12 +630,16 @@ def _extract_toml(lines: Sequence[str]) -> list[OutlineItem]:
     for start, name in keys:
         if start < first_sec:
             items.append(OutlineItem(start, start, "key", name, 0))
+    key_pos = 0
+    key_total = len(keys)
     for pos, (sec_start, sec_name) in enumerate(sections):
         sec_end = sections[pos + 1][0] - 1 if pos + 1 < len(sections) else total_lines
         items.append(OutlineItem(sec_start, max(sec_start, sec_end), "section", sec_name, 0))
-        for key_start, key_name in keys:
-            if sec_start < key_start <= sec_end:
-                items.append(OutlineItem(key_start, key_start, "key", key_name, 1))
+        while key_pos < key_total and keys[key_pos][0] <= sec_start:
+            key_pos += 1
+        while key_pos < key_total and keys[key_pos][0] <= sec_end:
+            items.append(OutlineItem(keys[key_pos][0], keys[key_pos][0], "key", keys[key_pos][1], 1))
+            key_pos += 1
     return items
 
 

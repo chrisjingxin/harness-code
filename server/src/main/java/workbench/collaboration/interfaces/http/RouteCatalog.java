@@ -146,49 +146,118 @@ public final class RouteCatalog {
             new Route("/api/v1/me/notification-preferences", Set.of("GET", "PUT"), Auth.USER, 4096, NONE)
     );
 
+    private record CompiledRoute(
+            Route route, String[] segments, boolean[] isParam, String[] paramNames, int paramCount) {}
+
+    private final CompiledRoute[][] buckets;
+
     public RouteCatalog() {
         Set<String> patterns = new HashSet<>();
+        int maxSegs = 0;
+        List<CompiledRoute> compiled = new java.util.ArrayList<>(routes.size());
         for (Route route : routes) {
             if (!patterns.add(route.pattern())) {
                 throw new IllegalStateException("路由重复登记: " + route.pattern());
             }
+            String[] segs = route.pattern().split("/", -1);
+            boolean[] isParam = new boolean[segs.length];
+            String[] paramNames = new String[segs.length];
+            int paramCount = 0;
+            for (int i = 0; i < segs.length; i++) {
+                String seg = segs[i];
+                if (seg.startsWith("{") && seg.endsWith("}")) {
+                    isParam[i] = true;
+                    paramNames[i] = seg.substring(1, seg.length() - 1);
+                    paramCount++;
+                }
+            }
+            maxSegs = Math.max(maxSegs, segs.length);
+            compiled.add(new CompiledRoute(route, segs, isParam, paramNames, paramCount));
+        }
+        @SuppressWarnings("unchecked")
+        List<CompiledRoute>[] grouped = new List[maxSegs + 1];
+        for (CompiledRoute cr : compiled) {
+            int len = cr.segments.length;
+            if (grouped[len] == null) {
+                grouped[len] = new java.util.ArrayList<>();
+            }
+            grouped[len].add(cr);
+        }
+        this.buckets = new CompiledRoute[maxSegs + 1][];
+        for (int i = 0; i <= maxSegs; i++) {
+            this.buckets[i] = grouped[i] == null ? new CompiledRoute[0] : grouped[i].toArray(CompiledRoute[]::new);
         }
     }
 
     /**
      * 匹配请求 URL 路径并提取路径参数字典。
      *
+     * <p>输入：URI 路径 → 按 `/` 计数定位同段数路由桶 → 零正则段比对 → 匹配成功后按需构造参数 Map。
+     *
      * @param path 请求 URI
      * @return 匹配成功返回 Match 结果，未注册路径返回 null
      */
     public Match match(String path) {
-        for (Route route : routes) {
-            Map<String, String> variables = matchPattern(route.pattern(), path);
-            if (variables != null) {
-                return new Match(route, variables);
+        if (path == null) {
+            return null;
+        }
+        int len = path.length();
+        int segCount = 1;
+        for (int i = 0; i < len; i++) {
+            if (path.charAt(i) == '/') {
+                segCount++;
+            }
+        }
+        if (segCount >= buckets.length) {
+            return null;
+        }
+        CompiledRoute[] candidates = buckets[segCount];
+        if (candidates.length == 0) {
+            return null;
+        }
+        int[] starts = new int[segCount];
+        int[] ends = new int[segCount];
+        int seg = 0;
+        starts[0] = 0;
+        for (int i = 0; i < len; i++) {
+            if (path.charAt(i) == '/') {
+                ends[seg++] = i;
+                starts[seg] = i + 1;
+            }
+        }
+        ends[seg] = len;
+
+        for (CompiledRoute cr : candidates) {
+            boolean matched = true;
+            for (int idx = 0; idx < segCount; idx++) {
+                int segStart = starts[idx];
+                int segLen = ends[idx] - segStart;
+                if (cr.isParam[idx]) {
+                    if (segLen == 0) {
+                        matched = false;
+                        break;
+                    }
+                } else {
+                    String lit = cr.segments[idx];
+                    if (segLen != lit.length() || !path.regionMatches(segStart, lit, 0, segLen)) {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+            if (matched) {
+                if (cr.paramCount == 0) {
+                    return new Match(cr.route, Map.of());
+                }
+                Map<String, String> variables = new HashMap<>(Math.max(4, cr.paramCount * 2));
+                for (int idx = 0; idx < segCount; idx++) {
+                    if (cr.isParam[idx]) {
+                        variables.put(cr.paramNames[idx], path.substring(starts[idx], ends[idx]));
+                    }
+                }
+                return new Match(cr.route, variables);
             }
         }
         return null;
-    }
-
-    private static Map<String, String> matchPattern(String pattern, String path) {
-        String[] expected = pattern.split("/", -1);
-        String[] actual = path.split("/", -1);
-        if (expected.length != actual.length) {
-            return null;
-        }
-        Map<String, String> variables = new HashMap<>();
-        for (int index = 0; index < expected.length; index++) {
-            String segment = expected[index];
-            if (segment.startsWith("{") && segment.endsWith("}")) {
-                if (actual[index].isEmpty()) {
-                    return null;
-                }
-                variables.put(segment.substring(1, segment.length() - 1), actual[index]);
-            } else if (!segment.equals(actual[index])) {
-                return null;
-            }
-        }
-        return variables;
     }
 }

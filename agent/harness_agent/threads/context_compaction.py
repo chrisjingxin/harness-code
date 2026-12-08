@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import time
@@ -240,15 +241,12 @@ class ContextCompactor:
     )
     async def compress(self, request: CompressionRequest) -> CompressionResult:
         """按 trigger 统一执行完整压缩闭环，并在失败时保持旧投影。"""
-        self._compress_started = time.monotonic()
-        self._compress_before_tokens = (
-            request.estimated_tokens or _messages_tokens(request.projection.messages)
-        )
+        started = time.monotonic()
         try:
             self._validate_request(request)
         except Exception as exc:
             reason = _safe_diagnostic_reason(exc)
-            self._log_failed(request, f"{request.trigger}_failed", reason)
+            self._log_failed(request, f"{request.trigger}_failed", reason, started=started)
             return CompressionResult(
                 outcome="failed",
                 trigger=request.trigger,
@@ -363,6 +361,8 @@ class ContextCompactor:
                         before=pressure_before,
                         after=pressure_after,
                         estimated_tokens=micro_plan.after_tokens,
+                        started=started,
+                        before_tokens=before_tokens,
                     )
             elif request.trigger == "auto" and decision.action == "micro":
                 return self._skipped(
@@ -381,6 +381,8 @@ class ContextCompactor:
                 keep_turns=keep_turns,
                 micro_artifacts=(micro_plan.artifacts if micro_plan else ()),
                 previous_state=previous_state,
+                started=started,
+                before_tokens=before_tokens,
             )
         except asyncio.CancelledError:
             raise
@@ -391,6 +393,7 @@ class ContextCompactor:
                     before_tokens,
                     previous_state,
                     _safe_diagnostic_reason(exc),
+                    started=started,
                 )
             except Exception as state_exc:
                 # 存储故障不能覆盖原始投影，也不能把部分事务误报成成功。
@@ -398,7 +401,7 @@ class ContextCompactor:
                     f"{_safe_diagnostic_reason(exc)};"
                     f"failure_state:{_safe_diagnostic_reason(state_exc)}"
                 )
-                self._log_failed(request, f"{request.trigger}_failed", reason)
+                self._log_failed(request, f"{request.trigger}_failed", reason, started=started)
                 return CompressionResult(
                     outcome="failed",
                     trigger=request.trigger,
@@ -419,6 +422,8 @@ class ContextCompactor:
         keep_turns: int,
         micro_artifacts: Sequence[ContextArtifactDraft],
         previous_state: ContextState,
+        started: float | None = None,
+        before_tokens: int | None = None,
     ) -> CompressionResult:
         cutoff = _cutoff_for_recent_turns(messages, keep_turns)
         if cutoff <= 0:
@@ -490,6 +495,7 @@ class ContextCompactor:
                 before.projected_input_tokens,
                 previous_state,
                 validation_reason,
+                started=started,
             )
 
         known_artifacts = set(artifact_references(messages))
@@ -502,6 +508,7 @@ class ContextCompactor:
                 before.projected_input_tokens,
                 previous_state,
                 "summary_source_artifact_boundary_invalid",
+                started=started,
             )
 
         history_id, prospective = _build_full_projection(
@@ -550,6 +557,7 @@ class ContextCompactor:
                 before.projected_input_tokens,
                 previous_state,
                 "compression_artifact_id_invalid",
+                started=started,
             )
         state = await self._success_state(
             request,
@@ -576,6 +584,8 @@ class ContextCompactor:
             before=before,
             after=self._pressure(list(prospective), after_tokens),
             estimated_tokens=after_tokens,
+            started=started,
+            before_tokens=before_tokens,
         )
 
     async def _invoke_summary(self, summary_messages: Sequence[BaseMessage]) -> BaseMessage:
@@ -604,6 +614,8 @@ class ContextCompactor:
         before: ContextPressureSnapshot,
         after: ContextPressureSnapshot,
         estimated_tokens: int,
+        started: float | None = None,
+        before_tokens: int | None = None,
     ) -> CompressionResult:
         """只通过 ThreadPersistence 提交完整领域对象，禁止调用方拼事务。"""
         artifact_ids = tuple(
@@ -655,15 +667,15 @@ class ContextCompactor:
             checkpoint=checkpoint,
             state=committed.state,
         )
-        started = getattr(self, "_compress_started", time.monotonic())
-        before_tokens = int(getattr(self, "_compress_before_tokens", estimated_tokens) or 0)
+        started_at = time.monotonic() if started is None else started
+        logged_before_tokens = estimated_tokens if before_tokens is None else before_tokens
         ensure_log(getattr(self._persistence, "diagnostic_log", None)).info(
             "context.compaction.completed",
             {
                 "trigger": request.trigger,
                 "action": action,
-                "duration_ms": max(0, round((time.monotonic() - started) * 1000)),
-                "before_estimated_tokens": before_tokens,
+                "duration_ms": max(0, round((time.monotonic() - started_at) * 1000)),
+                "before_estimated_tokens": logged_before_tokens,
                 "after_estimated_tokens": estimated_tokens,
                 "artifact_count": len(new_artifact_ids),
             },
@@ -730,6 +742,8 @@ class ContextCompactor:
         estimated_tokens: int,
         previous_state: ContextState,
         reason: str,
+        *,
+        started: float | None = None,
     ) -> CompressionResult:
         """失败只记录自动熔断计数，不创建 Artifact/Summary/Checkpoint。
 
@@ -749,7 +763,7 @@ class ContextCompactor:
                 CommitContextRewrite(thread_id=request.thread_id, state=state)
             )
         action = f"{request.trigger}_failed"
-        self._log_failed(request, action, reason)
+        self._log_failed(request, action, reason, started=started)
         return CompressionResult(
             outcome="failed",
             trigger=request.trigger,
@@ -766,16 +780,18 @@ class ContextCompactor:
         request: CompressionRequest,
         action: str,
         reason: str,
+        *,
+        started: float | None = None,
     ) -> None:
         """记录压缩失败的稳定分类；不写摘要、异常原文或消息正文。"""
-        started = getattr(self, "_compress_started", time.monotonic())
+        started_at = time.monotonic() if started is None else started
         summary_code = safe_context_value(reason) or "compaction_failed"
         ensure_log(getattr(self._persistence, "diagnostic_log", None)).error(
             "context.compaction.failed",
             {
                 "trigger": request.trigger,
                 "action": action,
-                "duration_ms": max(0, round((time.monotonic() - started) * 1000)),
+                "duration_ms": max(0, round((time.monotonic() - started_at) * 1000)),
                 "failure_stage": "compress",
                 "error_type": "CompressionError",
                 "summary_code": summary_code,
@@ -838,8 +854,9 @@ class ContextCompactor:
         drafts: list[ContextArtifactDraft] = []
         for index, message, tool_name in reclaimable:
             content = _message_content(message)
+            rendered = _render_message(message)
             artifact_id = _stable_artifact_id(
-                "tool", thread_id, index, trigger, _render_message(message), content
+                "tool", thread_id, index, trigger, rendered, content
             )
             preview = _tool_preview(content, artifact_id, tool_name=tool_name)
             if not _saves_enough(estimate_tokens(content), estimate_tokens(preview)):
@@ -848,7 +865,7 @@ class ContextCompactor:
             drafts.append(
                 ContextArtifactDraft(
                     kind="tool",
-                    content=_render_message(message),
+                    content=rendered,
                     source_start=index,
                     source_end=index,
                     artifact_id=artifact_id,
@@ -964,6 +981,17 @@ def _summary_text(response: object) -> str:
     return ""
 
 
+_SUMMARY_EMPTY_OUTER_BYTES = len(
+    canonical_json({"content": "", "type": "human"}).encode("utf-8")
+)
+_SUMMARY_EMPTY_TOKENS = estimate_tokens(b"x" * _SUMMARY_EMPTY_OUTER_BYTES)
+
+
+def _rendered_escaped_utf8_len(rendered: str) -> int:
+    """计算单条消息在 HumanMessage.content JSON 字符串中转义后的 UTF-8 字节长度（不含外层引号）。"""
+    return len(json.dumps(rendered, ensure_ascii=False).encode("utf-8")) - 2
+
+
 def _select_complete_summary_input(
     messages: Sequence[BaseMessage],
     token_cap: int,
@@ -974,32 +1002,53 @@ def _select_complete_summary_input(
     groups = _atomic_groups(messages)
     if not groups:
         return None
-    selected: list[tuple[BaseMessage, ...]] = []
+    fast_summary_payload = measure == ContextCompactor._summary_payload_tokens
+    selected_rev: list[tuple[BaseMessage, ...]] = []
     total = 0
+    acc_escaped_bytes = 0
+    acc_msg_count = 0
     for group in reversed(groups):
-        if measure is not None:
-            candidate_groups = [group, *selected]
+        if fast_summary_payload:
+            # 数学恒等式：JSON 字符串逐字独立转义，"\n".join(msgs) 的转义 UTF-8 字节长等于
+            # 各条转义字节之和加上 (k - 1) * 2（每处 '\n' 转义为 "\\n" 占 2 字节）。
+            group_escaped = sum(
+                _rendered_escaped_utf8_len(_render_message(m)) for m in group
+            )
+            new_count = acc_msg_count + len(group)
+            new_escaped = acc_escaped_bytes + group_escaped
+            outer_bytes = _SUMMARY_EMPTY_OUTER_BYTES + new_escaped + 2 * max(0, new_count - 1)
+            candidate_tokens = max(
+                0,
+                max(1, (outer_bytes + 3) // 4) - _SUMMARY_EMPTY_TOKENS,
+            )
+            if candidate_tokens > token_cap:
+                if not selected_rev:
+                    return None
+                break
+            acc_escaped_bytes = new_escaped
+            acc_msg_count = new_count
+        elif measure is not None:
+            candidate_groups = [group, *reversed(selected_rev)]
             candidate = tuple(
                 message for candidate_group in candidate_groups for message in candidate_group
             )
             if measure(candidate) > token_cap:
-                if not selected:
+                if not selected_rev:
                     return None
                 break
         else:
             group_tokens = _messages_tokens(group)
             if group_tokens > token_cap:
-                if not selected:
+                if not selected_rev:
                     return None
                 break
             if total + group_tokens > token_cap:
                 break
-        selected.insert(0, group)
-        if measure is None:
             total += group_tokens
-    if not selected:
+        selected_rev.append(group)
+    if not selected_rev:
         return None
-    return tuple(message for group in selected for message in group)
+    return tuple(message for group in reversed(selected_rev) for message in group)
 
 
 def _atomic_groups(messages: Sequence[BaseMessage]) -> list[tuple[BaseMessage, ...]]:
@@ -1041,10 +1090,11 @@ def _dehydratable_tool_candidates(
         if name is None:
             continue
         content = _message_content(message)
-        if artifact_references((message,)) or estimate_tokens(content) <= TOOL_RESULT_DEHYDRATE_TOKENS:
+        content_tokens = estimate_tokens(content)
+        if artifact_references((message,)) or content_tokens <= TOOL_RESULT_DEHYDRATE_TOKENS:
             continue
         preview = _tool_preview(content, "tool-preview", tool_name=message.name or name)
-        if _saves_enough(estimate_tokens(content), estimate_tokens(preview)):
+        if _saves_enough(content_tokens, estimate_tokens(preview)):
             candidates.append((index, message, message.name or name))
     return candidates
 
@@ -1120,6 +1170,12 @@ def _estimate_rewritten_tokens(
     before: Sequence[BaseMessage],
     after: Sequence[BaseMessage],
 ) -> int:
+    if len(before) == len(after):
+        delta = 0
+        for b, a in zip(before, after):
+            if b is not a:
+                delta += estimate_tokens(_render_message(a)) - estimate_tokens(_render_message(b))
+        return max(0, before_tokens + delta)
     return max(0, before_tokens - _messages_tokens(before) + _messages_tokens(after))
 
 

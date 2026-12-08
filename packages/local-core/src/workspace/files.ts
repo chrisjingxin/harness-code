@@ -19,6 +19,7 @@ const MAX_PREVIEW_LINES = 2_000
 const MAX_LINE_CHARS = 20_000
 const ignored = new Set([".git", "node_modules", ".venv", "__pycache__", ".cache", "dist", "build", "coverage"])
 const ranks = { directory: 0, file: 1, symlink: 2 }
+const zhCollator = new Intl.Collator("zh", { numeric: true, sensitivity: "base" })
 const languageAliases = new Map(Object.entries({
   js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", mts: "typescript", cts: "typescript",
   jsonc: "json", py: "python", sh: "bash", shell: "bash", zsh: "bash", h: "c", cc: "cpp", cxx: "cpp",
@@ -35,11 +36,12 @@ function entry(path: string, kind: ProjectEntry["kind"]): ProjectEntry {
   return { path, name: posix.basename(path), kind, expandable: kind === "directory" }
 }
 
-function compare(left: ProjectEntry, right: ProjectEntry): number {
+export function compareProjectEntries(left: ProjectEntry, right: ProjectEntry): number {
   return ranks[left.kind] - ranks[right.kind]
-    || left.name.localeCompare(right.name, "zh", { numeric: true, sensitivity: "base" })
+    || zhCollator.compare(left.name, right.name)
     || (left.path < right.path ? -1 : Number(left.path !== right.path))
 }
+const compare = compareProjectEntries
 
 function parent(path: string): string {
   return posix.dirname(path) === "." ? "" : posix.dirname(path)
@@ -235,10 +237,19 @@ export class ProjectFiles {
 
   private async classify(rows: ProjectEntry[], protectedPaths: readonly string[]): Promise<ProjectEntry[]> {
     const result: ProjectEntry[] = []
+    const dirChecks = new Map<string, Promise<void>>()
+    const verifyParent = (dir: string): Promise<void> => {
+      let check = dirChecks.get(dir)
+      if (!check) {
+        check = this.root.resolveReadable(dir, protectedPaths, true).then(() => undefined)
+        dirChecks.set(dir, check)
+      }
+      return check
+    }
     for (let offset = 0; offset < rows.length; offset += 32) {
       const batch = await Promise.all(rows.slice(offset, offset + 32).map(async item => {
         try {
-          await this.root.resolveReadable(parent(item.path), protectedPaths, true)
+          await verifyParent(parent(item.path))
           const info = await lstat(this.root.relativePath(item.path))
           if (info.isSymbolicLink()) return entry(item.path, "symlink")
           return info.isDirectory() || info.isFile() ? item : null

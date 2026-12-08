@@ -92,30 +92,51 @@ export type AcpExecutionEvent =
   | { readonly kind: "session-state"; readonly state: AcpExecutionSessionState }
   | { readonly kind: "finished"; readonly turnId: string; readonly failure?: string; readonly ephemeral?: boolean; readonly runSummary?: ExecutionRunSummary }
 
+/** 从末尾向前回溯查找当前轮次起始点，避免长历史会话中每个流式 token 都扫描旧轮次。 */
+function turnScanStart(entries: readonly LocalEntry[], entryPrefix: string): number {
+  const userId = `${entryPrefix}:user`
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i]!.id === userId) return i
+  }
+  return 0
+}
+
 function finishActiveReasoning(entries: readonly LocalEntry[], entryPrefix: string): readonly LocalEntry[] {
   const reasoningPrefix = `${entryPrefix}:reasoning:`
-  let changed = false
-  const next = entries.map(entry => {
+  const start = turnScanStart(entries, entryPrefix)
+  let next: LocalEntry[] | null = null
+  for (let i = start; i < entries.length; i += 1) {
+    const entry = entries[i]!
     if (entry.kind === "reasoning" && entry.id.startsWith(reasoningPrefix) && entry.active) {
-      changed = true
-      return { ...entry, active: false }
+      if (!next) next = entries.slice()
+      next[i] = { ...entry, active: false }
     }
-    return entry
-  })
-  return changed ? next : entries
+  }
+  return next ?? entries
 }
 
 function finishStreamingAssistant(entries: readonly LocalEntry[], entryPrefix: string): readonly LocalEntry[] {
   const assistantPrefix = `${entryPrefix}:assistant`
-  let changed = false
-  const next = entries.map(entry => {
+  const start = turnScanStart(entries, entryPrefix)
+  let next: LocalEntry[] | null = null
+  for (let i = start; i < entries.length; i += 1) {
+    const entry = entries[i]!
     if (entry.kind === "message" && entry.role === "assistant" && entry.id.startsWith(assistantPrefix) && entry.streaming) {
-      changed = true
-      return { ...entry, streaming: false }
+      if (!next) next = entries.slice()
+      next[i] = { ...entry, streaming: false }
     }
-    return entry
-  })
-  return changed ? next : entries
+  }
+  return next ?? entries
+}
+
+function countEntriesWithPrefix(entries: readonly LocalEntry[], entryPrefix: string, prefix: string, kind?: LocalEntry["kind"]): number {
+  const start = turnScanStart(entries, entryPrefix)
+  let count = 0
+  for (let i = start; i < entries.length; i += 1) {
+    const entry = entries[i]!
+    if ((!kind || entry.kind === kind) && entry.id.startsWith(prefix)) count += 1
+  }
+  return count
 }
 
 function formatLocationSummary(loc: NonNullable<AcpExecutionTool["locations"]>[number] | undefined): string | undefined {
@@ -200,13 +221,16 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
   if (update.kind === "accepted") {
     const id = `${entryPrefix}:user`
     if (state.activeTurnId !== null || state.entries.some(entry => entry.id === id)) return state
+    const retainedAnchors = state.settledPermissionAnchors
+      ? Object.fromEntries(Object.entries(state.settledPermissionAnchors).slice(-64))
+      : undefined
     return {
       ...state,
       activeTurnId: update.turnId,
       activeCanSteer: update.canSteer,
       activeTurnAssistantMessageId: undefined,
       activeTurnAssistantBreak: undefined,
-      settledPermissionAnchors: undefined,
+      settledPermissionAnchors: retainedAnchors && Object.keys(retainedAnchors).length > 0 ? retainedAnchors : undefined,
       entries: [...state.entries, {
         kind: "message",
         id,
@@ -265,6 +289,13 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
       entries = state.entries.map(entry => entry.id === historyId ? nextEntry : entry)
     } else if (anchor && anchor.turnId === update.turnId) {
       const insertAt = Math.max(0, Math.min(state.entries.length, anchor.entryIndex))
+      entries = [...state.entries.slice(0, insertAt), nextEntry, ...state.entries.slice(insertAt)]
+    } else if (state.activeTurnId !== update.turnId) {
+      // 迟到的旧轮次审批落盘时保持归属该轮次末尾，避免跨轮插到新轮次条目之后。
+      let lastTurnIdx = state.entries.length - 1
+      const turnPrefix = `${entryPrefix}:`
+      while (lastTurnIdx >= 0 && !state.entries[lastTurnIdx]!.id.startsWith(turnPrefix)) lastTurnIdx -= 1
+      const insertAt = lastTurnIdx >= 0 ? lastTurnIdx + 1 : state.entries.length
       entries = [...state.entries.slice(0, insertAt), nextEntry, ...state.entries.slice(insertAt)]
     } else {
       entries = [...state.entries, nextEntry]
@@ -347,7 +378,18 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
     }
     // 工具开始即表明本段思考与先发正文暂告一段落，停掉思考扫光与尾部流式光标。
     const settled = finishStreamingAssistant(finishActiveReasoning(state.entries, entryPrefix), entryPrefix)
-    const entries = existing ? settled.map(entry => entry.id === id ? item : entry) : [...settled, item]
+    let entries: readonly LocalEntry[]
+    if (existing) {
+      entries = settled.map(entry => entry.id === id ? item : entry)
+    } else if (state.activeTurnId !== update.turnId) {
+      let lastTurnIdx = settled.length - 1
+      const turnPrefix = `${entryPrefix}:`
+      while (lastTurnIdx >= 0 && !settled[lastTurnIdx]!.id.startsWith(turnPrefix)) lastTurnIdx -= 1
+      const insertAt = lastTurnIdx >= 0 ? lastTurnIdx + 1 : settled.length
+      entries = [...settled.slice(0, insertAt), item, ...settled.slice(insertAt)]
+    } else {
+      entries = [...settled, item]
+    }
     return {
       ...state,
       activeTurnAssistantBreak: state.activeTurnId === update.turnId ? true : state.activeTurnAssistantBreak,
@@ -363,13 +405,18 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
     const settled = finishStreamingAssistant(state.entries, entryPrefix)
     const reasoningPrefix = `${entryPrefix}:reasoning:`
     const last = settled.at(-1)
-    const entries = last?.kind === "reasoning" && last.id.startsWith(reasoningPrefix)
-      ? settled.map(entry => entry === last ? { ...last, text: last.text + update.text } : entry)
-      : [...settled, {
-          kind: "reasoning", active: true,
-          id: `${reasoningPrefix}${settled.filter(entry => entry.id.startsWith(reasoningPrefix)).length}`,
-          text: update.text,
-        } satisfies Reasoning]
+    let entries: readonly LocalEntry[]
+    if (last?.kind === "reasoning" && last.id.startsWith(reasoningPrefix)) {
+      const next = settled.slice()
+      next[next.length - 1] = { ...last, text: last.text + update.text }
+      entries = next
+    } else {
+      entries = [...settled, {
+        kind: "reasoning", active: true,
+        id: `${reasoningPrefix}${countEntriesWithPrefix(settled, entryPrefix, reasoningPrefix)}`,
+        text: update.text,
+      } satisfies Reasoning]
+    }
     return { ...state, entries, revision: state.revision + 1 }
   }
 
@@ -388,7 +435,9 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
       && !messageIdChanged
     let entries: readonly LocalEntry[]
     if (canAppendToTail && last?.kind === "message") {
-      entries = settled.map(entry => entry === last ? { ...last, text: last.text + update.text, streaming: true } : entry)
+      const next = settled.slice()
+      next[next.length - 1] = { ...last, text: last.text + update.text, streaming: true }
+      entries = next
     } else {
       // 两段正文之间只出现过思考且 messageId 未变时，把新片段并回原正文并移至思考条目之后。
       const reasoningPrefix = `${entryPrefix}:reasoning:`
@@ -409,7 +458,7 @@ export function applyAcpExecutionEvent(state: AcpExecutionView, update: AcpExecu
         entries = [...settled.slice(0, mergeIndex), ...settled.slice(mergeIndex + 1), merged]
       } else {
         const paused = finishStreamingAssistant(settled, entryPrefix)
-        const count = paused.filter(entry => entry.kind === "message" && entry.id.startsWith(assistantPrefix)).length
+        const count = countEntriesWithPrefix(paused, entryPrefix, assistantPrefix, "message")
         const segmentId = count === 0 ? assistantPrefix : `${assistantPrefix}:${count}`
         entries = [...paused, { kind: "message", id: segmentId, role: "assistant", text: update.text, streaming: true } satisfies Message]
       }
@@ -617,12 +666,14 @@ function diffToBlock(diff: NonNullable<AcpExecutionTool["diffs"]>[number]): Conv
   return { kind: "diff", path: diff.path, rows }
 }
 
-function formatDiffCopyText(diffs: readonly NonNullable<AcpExecutionTool["diffs"]>[number][]): string | undefined {
-  if (diffs.length === 0) return undefined
-  return diffs.map(diff => {
-    const block = diffToBlock(diff)
-    const header = `--- a/${diff.path}\n+++ b/${diff.path}`
-    if (block.kind !== "diff" || block.rows.length === 0) return header
+function formatDiffCopyText(
+  diffBlocks: readonly ConversationToolBlock[],
+): string | undefined {
+  if (diffBlocks.length === 0) return undefined
+  return diffBlocks.map(block => {
+    if (block.kind !== "diff") return ""
+    const header = `--- a/${block.path ?? ""}\n+++ b/${block.path ?? ""}`
+    if (block.rows.length === 0) return header
     const lines = block.rows.map(row =>
       row.kind === "add" ? `+${row.text}` : row.kind === "remove" ? `-${row.text}` : row.text === "⋯" ? "@@ ... @@" : ` ${row.text}`,
     )
@@ -638,7 +689,7 @@ function mergeToolDetail(existing: ConversationToolDetailView | undefined, tool:
   const blocks: readonly ConversationToolBlock[] | undefined = diffBlocks
     ? (outputText !== undefined && outputText.length > 0 ? [...diffBlocks, { kind: "text", text: outputText }] : diffBlocks)
     : existing?.blocks
-  const copyText = outputText ?? (tool.diffs?.length ? formatDiffCopyText(tool.diffs) : undefined) ?? existing?.copyText
+  const copyText = outputText ?? (diffBlocks ? formatDiffCopyText(diffBlocks) : undefined) ?? existing?.copyText
   const extension = existing?.extension
   if (argumentsText === undefined && outputText === undefined && copyText === undefined && blocks === undefined && extension === undefined) {
     return undefined

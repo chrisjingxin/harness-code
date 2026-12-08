@@ -40,6 +40,7 @@ _SCORE_NAME_SUBSTR_BUILTIN = 5
 _SCORE_NAME_FULL_FALLBACK = 3
 _SCORE_SEARCH_HINT = 4
 _SCORE_DESCRIPTION = 2
+_CAMEL_SPLIT_RE = re.compile(r"([a-z])([A-Z])")
 
 
 async def lsp(
@@ -217,9 +218,21 @@ def tool_search(
 
     scored: list[tuple[int, dict[str, Any]]] = []
     for entry in available_tools:
-        if required and not _matches_required(entry, required, patterns):
+        name = str(entry.get("name", ""))
+        parts = _split_name_parts(name)
+        description = str(entry.get("description", "")).lower()
+        hint = str(entry.get("search_hint", "")).lower()
+        if required and not _matches_required_prepared(parts, description, hint, required, patterns):
             continue
-        score = _score_tool(entry, scoring_terms, patterns)
+        score = _score_tool_prepared(
+            bool(entry.get("is_mcp", False)),
+            name.lower(),
+            parts,
+            description,
+            hint,
+            scoring_terms,
+            patterns,
+        )
         if score > 0:
             scored.append((score, entry))
 
@@ -338,53 +351,69 @@ def _split_name_parts(name: str) -> list[str]:
     例如 ``github__create_issue`` → [github, create, issue]，
     ``exitPlanMode`` → [exit, plan, mode]。
     """
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", name).replace("_", " ").lower()
+    spaced = _CAMEL_SPLIT_RE.sub(r"\1 \2", name).replace("_", " ").lower()
     return spaced.split()
 
 
-def _compile_term_patterns(terms: list[str]) -> dict[str, re.Pattern[str]]:
-    """为 ASCII 词编译词边界正则；非 ASCII 词（如中文）退化为子串匹配。
+def _compile_term_patterns(terms: list[str]) -> dict[str, re.Pattern[str] | None]:
+    """为 ASCII 词编译词边界正则；非 ASCII 词（如中文）退化为 O(1) ``in`` 子串匹配。
 
     ``\\b`` 在 Python Unicode 模式下把中文字符视为 \\w，词边界正则对中文词
     内部子串不成立，会漏掉"数据库"匹配"数据库查询"这类合法命中。
     """
-    patterns: dict[str, re.Pattern[str]] = {}
+    patterns: dict[str, re.Pattern[str] | None] = {}
     for term in terms:
         if term.isascii():
             patterns[term] = re.compile(rf"\b{re.escape(term)}\b")
         else:
-            patterns[term] = re.compile(re.escape(term))
+            patterns[term] = None
     return patterns
+
+
+def _term_matches(term: str, pattern: re.Pattern[str] | None, text: str) -> bool:
+    if term not in text:
+        return False
+    if pattern is None:
+        return True
+    return pattern.search(text) is not None
+
+
+def _matches_required_prepared(
+    parts: list[str],
+    description: str,
+    hint: str,
+    required: list[str],
+    patterns: Mapping[str, re.Pattern[str] | None],
+) -> bool:
+    return all(
+        term in parts
+        or _term_matches(term, patterns[term], description)
+        or (hint and _term_matches(term, patterns[term], hint))
+        for term in required
+    )
 
 
 def _matches_required(
     entry: dict[str, Any],
     required: list[str],
-    patterns: dict[str, re.Pattern[str]],
+    patterns: Mapping[str, re.Pattern[str] | None],
 ) -> bool:
     """必选词全部命中（名称部件或描述或 search_hint 之一）才放行。"""
     parts = _split_name_parts(str(entry.get("name", "")))
     description = str(entry.get("description", "")).lower()
     hint = str(entry.get("search_hint", "")).lower()
-    return all(
-        term in parts or patterns[term].search(description)
-        or (hint and patterns[term].search(hint))
-        for term in required
-    )
+    return _matches_required_prepared(parts, description, hint, required, patterns)
 
 
-def _score_tool(
-    entry: dict[str, Any],
+def _score_tool_prepared(
+    is_mcp: bool,
+    full_lower: str,
+    parts: list[str],
+    description: str,
+    hint: str,
     terms: list[str],
-    patterns: dict[str, re.Pattern[str]],
+    patterns: Mapping[str, re.Pattern[str] | None],
 ) -> int:
-    """对单个工具按词累加打分（参考 Qwen scoreTool / Claude searchToolsWithKeywords）。"""
-    is_mcp = bool(entry.get("is_mcp", False))
-    name = str(entry.get("name", ""))
-    parts = _split_name_parts(name)
-    full_lower = name.lower()
-    description = str(entry.get("description", "")).lower()
-    hint = str(entry.get("search_hint", "")).lower()
     exact_weight = _SCORE_NAME_EXACT_MCP if is_mcp else _SCORE_NAME_EXACT_BUILTIN
     substr_weight = _SCORE_NAME_SUBSTR_MCP if is_mcp else _SCORE_NAME_SUBSTR_BUILTIN
 
@@ -398,8 +427,26 @@ def _score_tool(
         elif term in full_lower and total == 0:
             # 全名兜底：该工具此前无任何得分时，全名子串命中仍让其入候选。
             total += _SCORE_NAME_FULL_FALLBACK
-        if hint and pattern.search(hint):
+        if hint and _term_matches(term, pattern, hint):
             total += _SCORE_SEARCH_HINT
-        if pattern.search(description):
+        if _term_matches(term, pattern, description):
             total += _SCORE_DESCRIPTION
     return total
+
+
+def _score_tool(
+    entry: dict[str, Any],
+    terms: list[str],
+    patterns: Mapping[str, re.Pattern[str] | None],
+) -> int:
+    """对单个工具按词累加打分（参考 Qwen scoreTool / Claude searchToolsWithKeywords）。"""
+    name = str(entry.get("name", ""))
+    return _score_tool_prepared(
+        bool(entry.get("is_mcp", False)),
+        name.lower(),
+        _split_name_parts(name),
+        str(entry.get("description", "")).lower(),
+        str(entry.get("search_hint", "")).lower(),
+        terms,
+        patterns,
+    )

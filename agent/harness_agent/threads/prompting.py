@@ -45,7 +45,7 @@ def input_cap_tokens(context_window_tokens: int) -> int:
 
 def normalized_tool_schemas(tools: Iterable[object]) -> tuple[dict[str, object], ...]:
     """按名称、描述和参数 JSON 排序工具 schema，消除注册顺序带来的前缀抖动。"""
-    schemas: list[dict[str, object]] = []
+    keyed: list[tuple[tuple[str, str, str], dict[str, object]]] = []
     for tool in tools:
         if isinstance(tool, Mapping):
             name = str(tool.get("name", ""))
@@ -59,23 +59,15 @@ def normalized_tool_schemas(tools: Iterable[object]) -> tuple[dict[str, object],
                 parameters = args_schema.model_json_schema() if args_schema is not None else {}
             except (AttributeError, TypeError, ValueError):
                 parameters = {}
-        schemas.append(
-            {
-                "name": name,
-                "description": description,
-                "parameters": json.loads(canonical_json(parameters)),
-            }
-        )
-    return tuple(
-        sorted(
-            schemas,
-            key=lambda schema: (
-                str(schema["name"]),
-                str(schema["description"]),
-                canonical_json(schema["parameters"]),
-            ),
-        )
-    )
+        param_json = canonical_json(parameters)
+        schema: dict[str, object] = {
+            "name": name,
+            "description": description,
+            "parameters": json.loads(param_json),
+        }
+        keyed.append(((name, description, param_json), schema))
+    keyed.sort(key=lambda item: item[0])
+    return tuple(schema for _k, schema in keyed)
 
 
 def tool_schema_fingerprint(tools: Iterable[object]) -> str:

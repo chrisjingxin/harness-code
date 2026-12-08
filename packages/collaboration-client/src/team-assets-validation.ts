@@ -15,6 +15,34 @@ export function canonicalAssetJson(value: unknown): string {
 export const assetSha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 export const teamAssetRuleSetVersion = rules.version
 
+const compiledPatterns = rules.patterns.map(rule => ({
+  ...rule,
+  regex: new RegExp(rule.pattern, "gim"),
+}))
+const sampleValueSet = new Set(rules.sampleValues)
+const allowedExtensionSet = new Set(rules.extensions)
+const bannedExecutableSet = new Set(rules.mcp.bannedExecutables)
+const egressCommandsRe = new RegExp(rules.egress.commands, "i")
+const egressSensitiveRe = new RegExp(rules.egress.sensitive, "i")
+const egressHiddenLower = rules.egress.hidden.map(x => x.toLowerCase())
+const sensitiveNamesRe = new RegExp(rules.mcp.sensitiveNames, "i")
+const urlMatchRe = /https?:\/\/[^\s<>"'`\\)\]]+/gi
+const httpSchemeRe = /https?:/i
+const querySecretKeyRe = /token|key|secret|password/i
+
+/** 增量统计区间内换行数，避免每处匹配切片整段前缀产生 O(M·N) 内存拷贝。 */
+function countNewlinesBetween(text: string, from: number, to: number): number {
+  let count = 0
+  let pos = from
+  while (pos < to) {
+    const idx = text.indexOf("\n", pos)
+    if (idx === -1 || idx >= to) break
+    count += 1
+    pos = idx + 1
+  }
+  return count
+}
+
 /** 输入须先过封闭 Schema。报告只给字段索引/行号与固定说明，不回显密钥命中。 */
 export function scanTeamAsset(candidate: TeamAssetCandidate): AssetScanReport {
   const findings: AssetFinding[] = []
@@ -27,23 +55,31 @@ export function scanTeamAsset(candidate: TeamAssetCandidate): AssetScanReport {
   const block = (id: string, at: string, msg: string) => add(id, "block", at, msg)
   const utf8 = (s: string) => Buffer.byteLength(s, "utf8")
   const inspect = (text: string, at: string) => {
-    for (const rule of rules.patterns) {
-      const re = new RegExp(rule.pattern, "gim")
-      for (const match of text.matchAll(re)) {
-        if ("sampleGroup" in rule && rules.sampleValues.includes(match[rule.sampleGroup!])) continue
-        add(rule.id, rule.severity as "block" | "review", at, rule.message, text.slice(0, match.index).split("\n").length)
+    for (const rule of compiledPatterns) {
+      let line = 1
+      let lastPos = 0
+      for (const match of text.matchAll(rule.regex)) {
+        const index = match.index ?? 0
+        line += countNewlinesBetween(text, lastPos, index)
+        lastPos = index
+        if ("sampleGroup" in rule && sampleValueSet.has(match[rule.sampleGroup!] ?? "")) continue
+        add(rule.id, rule.severity as "block" | "review", at, rule.message, line)
       }
     }
     for (const paragraph of text.split(/\r?\n\s*\r?\n/)) {
-      const network = new RegExp(rules.egress.commands, "i").test(paragraph)
-      if (network && (new RegExp(rules.egress.sensitive, "i").test(paragraph) || rules.egress.hidden.some(x => paragraph.toLowerCase().includes(x)))) {
-        block("HIDDEN_EGRESS", at, "同段含敏感读取/隐藏说明与外发命令。")
+      const network = egressCommandsRe.test(paragraph)
+      if (network) {
+        const lowerParagraph = paragraph.toLowerCase()
+        if (egressSensitiveRe.test(paragraph) || egressHiddenLower.some(x => lowerParagraph.includes(x))) {
+          block("HIDDEN_EGRESS", at, "同段含敏感读取/隐藏说明与外发命令。")
+        }
       }
-      const urls = [...paragraph.matchAll(/https?:\/\/[^\s<>"'`\\)\]]+/gi)]
+      const mayHaveUrl = httpSchemeRe.test(paragraph)
+      const urls = mayHaveUrl ? [...paragraph.matchAll(urlMatchRe)] : []
       for (const match of urls) {
         let url: URL
         try { url = new URL(match[0]) } catch { block("URL_INVALID", at, "地址格式无效。"); continue }
-        if (url.username || url.password || [...url.searchParams.keys()].some(k => /token|key|secret|password/i.test(k))) block("PLAINTEXT_CREDENTIAL", at, "地址中不得包含鉴权信息。")
+        if (url.username || url.password || [...url.searchParams.keys()].some(k => querySecretKeyRe.test(k))) block("PLAINTEXT_CREDENTIAL", at, "地址中不得包含鉴权信息。")
         if (network && !candidate.declaredHosts.includes(url.hostname.toLowerCase())) block("UNDECLARED_EGRESS", at, "外发命令包含未声明的目标主机。")
         add("NETWORK_REVIEW", "review", at, "含网络目标，请核对声明的主机与用途。")
       }
@@ -62,7 +98,7 @@ export function scanTeamAsset(candidate: TeamAssetCandidate): AssetScanReport {
       const at = `skill.files[${index}]`, path = file.path, parts = path.split("/"), key = path.normalize("NFC").toLowerCase()
       if (seen.has(key) || parts.length > rules.limits.depth || parts.some(p => !p || p === "." || p === ".." || /[. ]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)) || /[\\:\x00-\x1f\x7f]/.test(path) || path !== path.normalize("NFC")) block("PACKAGE_PATH", at, "路径必须是无重名、无逃逸的规范相对路径。")
       seen.add(key)
-      if (path !== "SKILL.md" && (!/^(references|scripts|assets)\//.test(path) || !rules.extensions.includes(path.split(".").at(-1) ?? ""))) block("PACKAGE_TYPE", at, "只允许 SKILL.md 与约定目录中的文本资源。")
+      if (path !== "SKILL.md" && (!/^(references|scripts|assets)\//.test(path) || !allowedExtensionSet.has(path.split(".").at(-1) ?? ""))) block("PACKAGE_TYPE", at, "只允许 SKILL.md 与约定目录中的文本资源。")
       const bytes = utf8(file.text); total += bytes
       if (bytes > rules.limits.fileBytes || /\x00/.test(file.text) || /[\uD800-\uDFFF]/u.test(file.text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))) block("PACKAGE_CONTENT", at, "文件超限或不是有效 UTF-8 文本。")
       if (file.sha256 !== assetSha256(file.text)) block("PACKAGE_DIGEST", at, "文件摘要与原文不符。")
@@ -96,7 +132,7 @@ export function scanTeamAsset(candidate: TeamAssetCandidate): AssetScanReport {
         inspect(v.name, `${at}.name`)
         if (v.binding.kind === "literal") inspect(v.binding.value, `${at}.binding.value`)
         if (v.binding.kind === "localSecret" && !slots.has(v.binding.value)) block("MCP_TEMPLATE", at, "凭据引用必须对应已声明槽。")
-        if (v.binding.kind === "literal" && new RegExp(rules.mcp.sensitiveNames, "i").test(v.name)) block("PLAINTEXT_CREDENTIAL", at, "敏感头或环境变量必须使用本机槽。")
+        if (v.binding.kind === "literal" && sensitiveNamesRe.test(v.name)) block("PLAINTEXT_CREDENTIAL", at, "敏感头或环境变量必须使用本机槽。")
         if (v.binding.kind === "literal" && v.binding.value.includes("${")) block("MCP_TEMPLATE", at, "模板不允许环境插值。")
       }
     }
@@ -108,7 +144,7 @@ export function scanTeamAsset(candidate: TeamAssetCandidate): AssetScanReport {
       } catch { block("MCP_TEMPLATE", "mcp.url", "HTTP 地址无效。") }
     } else {
       const label = mcp.executableLabel ?? ""
-      if (mcp.url !== null || mcp.headers.length || !/^[A-Za-z0-9_-]+(?:\.exe)?$/.test(label) || rules.mcp.bannedExecutables.includes(label.replace(/\.exe$/i, "").toLowerCase()) || mcp.args.some(a => rules.mcp.bannedArguments.some(x => a === x || a.startsWith(x + "=")) || /\$\{|[\r\n\0]|(?:^|=)(?:[A-Za-z]:|\/|\\)/.test(a))) block("MCP_TEMPLATE", "mcp", "stdio 只支持预装直接入口和固定无插值参数。")
+      if (mcp.url !== null || mcp.headers.length || !/^[A-Za-z0-9_-]+(?:\.exe)?$/.test(label) || bannedExecutableSet.has(label.replace(/\.exe$/i, "").toLowerCase()) || mcp.args.some(a => rules.mcp.bannedArguments.some(x => a === x || a.startsWith(x + "=")) || /\$\{|[\r\n\0]|(?:^|=)(?:[A-Za-z]:|\/|\\)/.test(a))) block("MCP_TEMPLATE", "mcp", "stdio 只支持预装直接入口和固定无插值参数。")
     }
     add("MCP_REVIEW", "review", "mcp", "请确认目标服务的数据用途或本机程序启动风险。")
   } else block("ASSET_KIND", "candidate", "候选类型与内容不符。")

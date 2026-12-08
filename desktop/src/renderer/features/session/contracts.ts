@@ -7,10 +7,6 @@
  */
 import type { ReactNode } from "react"
 import type {
-  ConversationBriefSource,
-  ConversationMessageType,
-  ConversationRepositoryItem,
-  ConversationStatus,
   ConversationSummary,
   HistoryMessage,
 } from "@workbench/collaboration-client/types"
@@ -22,10 +18,6 @@ import type { CloudSyncView } from "./cloud-sync-merge.js"
 import type { ProjectNavigationScope } from "../project-navigation/contracts.js"
 
 /** 直接复用公共契约 DTO，消除与 organization.ts 重复的手写定义。 */
-export type ProjectConversationStatus = ConversationStatus
-export type ProjectConversationBriefSource = ConversationBriefSource
-export type ProjectConversationMessageType = ConversationMessageType
-export type ProjectConversationRepositoryItem = ConversationRepositoryItem
 export type ProjectConversationSummary = ConversationSummary
 export type ProjectHistoryMessage = HistoryMessage
 
@@ -49,14 +41,6 @@ export type SessionKind = "local" | "remote_self" | "remote_other"
  * - sync_failed: 主动同步出错（保留原有已下载正文）
  */
 export type SessionSyncStatus = "unsynced" | "syncing" | "synced" | "has_update" | "sync_failed"
-
-/** 跨机器会话在本机持久化的增量正文缓存。 */
-export type SessionSyncCache = {
-  readonly syncedSequence: number
-  readonly syncedAtMs: number
-  readonly messages: readonly ProjectHistoryMessage[]
-  readonly cacheTruncated?: boolean
-}
 
 /** 本机对某条会话的运行时与本地状态组合视图。 */
 export type SessionSyncState = {

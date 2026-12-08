@@ -111,11 +111,6 @@ export function installStdioPipeGuard(
   }
 }
 
-/** 显式标记某个 `webContents` 当前不可达（例如渲染进程退出或主框架加载失败）。 */
-export function markRendererUnavailable(contents: WebContentsLike): void {
-  unavailableContents.add(contents)
-}
-
 /** 跟踪窗口渲染进程存活状态，页面重新加载开始时自动恢复可达标记。 */
 export function trackRendererLifecycle(window: WindowLike): () => void {
   const contents = window.webContents
