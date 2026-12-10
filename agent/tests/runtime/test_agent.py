@@ -115,17 +115,34 @@ def test_default_tool_schema_exposes_only_canonical_snapshot_file_mutations():
     assert schemas["delete_file"] == {"file_path": "string", "snapshot_id": "string"}
 
 
-def test_main_and_inline_prompts_describe_the_same_restricted_empty_file_edit() -> None:
-    """主/子 Agent 都只允许用空 old_string 初始化已读空文件。"""
-    from harness_agent.runtime.agent import _LOCAL_SUBAGENT_BOUNDARY_PROMPT, _PROMPT_PATH
+def test_subagent_prompt_and_edit_schema_describe_the_same_restricted_empty_file_edit() -> None:
+    """子 Agent 提示词与 edit_file 工具 schema 都只允许用空 old_string 初始化已读空文件。
 
-    main_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
-    for prompt in (main_prompt, _LOCAL_SUBAGENT_BOUNDARY_PROMPT):
-        assert '""' in prompt and "old_string" in prompt
-        assert "空字符串不能用于非空文件插入" in prompt
-        assert "只能有这一项" in prompt
-        assert "同一文件的多处修改必须放进" in prompt
-        assert "不支持 `replace_all`" in prompt
+    主提示词不再重复这套机制：它由 edit_file 的 description 与参数 schema 承载，
+    对主 Agent 和子 Agent 同时可见；子 Agent 另有边界提示词兜底。
+    """
+    import json
+
+    from harness_agent.runtime.agent import _LOCAL_SUBAGENT_BOUNDARY_PROMPT
+    from harness_agent.tools.snapshot_file_schema import create_file_tool_definitions
+
+    prompt = _LOCAL_SUBAGENT_BOUNDARY_PROMPT
+    assert '""' in prompt and "old_string" in prompt
+    assert "空字符串不能用于非空文件插入" in prompt
+    assert "只能有这一项" in prompt
+    assert "同一文件的多处修改必须放进" in prompt
+    assert "不支持 `replace_all`" in prompt
+
+    edit_tool = next(
+        tool for tool in create_file_tool_definitions() if tool.name == "edit_file"
+    )
+    schema_text = json.dumps(edit_tool.args_schema.model_json_schema(), ensure_ascii=False)
+    surface = f"{edit_tool.description}\n{schema_text}"
+    assert "old_string" in surface
+    assert "空字符串" in surface
+    assert "只能有这一项" in surface
+    assert "同一文件的多处修改必须放进" in surface
+    assert "不支持 replace_all" in surface
 
 
 async def test_auto_mode_preflight_uses_classifier_cache_end_to_end():
