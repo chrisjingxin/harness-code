@@ -20,9 +20,9 @@
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from collections.abc import Callable, Mapping
-from pathlib import Path
 
 from acp.schema import ToolCallLocation, ToolKind
 
@@ -173,8 +173,12 @@ class PathLocator:
             seen: set[str] = set()
             for item in raw_list:
                 resolved = self._resolve(item, tool_name=name)
-                if resolved and resolved not in seen:
-                    seen.add(resolved)
+                if not resolved:
+                    continue
+                # Windows 上路径大小写或分隔符不同，仍可指向同一个位置。
+                key = os.path.normcase(resolved)
+                if key not in seen:
+                    seen.add(key)
                     locations.append(ToolCallLocation(path=resolved))
             return locations
         argument_name = DIRECT_FILE_TOOL_PATH_ARGUMENTS.get(name)

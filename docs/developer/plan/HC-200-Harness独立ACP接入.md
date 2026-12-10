@@ -204,3 +204,7 @@ G4  npm run project:check && npm run check:boundaries                     # 每�
 4. 受控回环/代理回归与完整工具客户端诊断通过后交统筹正式 UI 复验，保持待验收。
 
 M2 追加验证：正式模型已成功，但 workbench-context 的 HTTP MCP 仍失败。先用本机受控代理与四工具 HTTP/SSE 服务复现，再将 URL 判断抽到轻量模块复用；为回环补客户端工厂，保留外部代理与 Plugin redirect 保护，发现与实际工具调用通过后回调统筹。正式运行中的应用与任务由统筹管理，不为生效中断 clone。
+
+## 2026-12-08 Windows ACP 可演示停点
+
+核对 SDK 流接口 → 补齐传输、关闭与 Windows URI 回归 → 实现 Windows 专用桥接和入口接管 → 跑 ACP 测试子集。停点可用标准客户端启动 Python ACP 进程，完成 `initialize`，发出 prompt 并关闭 stdin，观察取消终态后进程以 0 退出。Windows 目标机和本机证据分别记录。
