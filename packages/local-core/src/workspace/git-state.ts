@@ -2,8 +2,9 @@
  * 【功能定义】原设备只读 Git 状态与差异读取。
  * 【协作边界】仅对宿主登记的完整仓库根返回变更与差异；普通非 Git 目录及仓库子目录均平静降级为非 Git 状态。
  */
-import { lstat, open, readlink, realpath } from "node:fs/promises"
-import { dirname, resolve } from "node:path"
+import type { Stats } from "node:fs"
+import { lstat, open, readFile, readlink, realpath } from "node:fs/promises"
+import { dirname, join, resolve } from "node:path"
 import { digest, gitCommand, gitLine, gitRun, gitText } from "./git-command.js"
 import { ProjectRoot, sameFileVersion, validRelativePath } from "./root.js"
 import { ProjectServiceError } from "./types.js"
@@ -42,27 +43,87 @@ function gitProbe(deadline?: number): { timeout: number } {
   return { timeout }
 }
 
-export async function detectGitRoot(canonicalRoot: string, deadline?: number): Promise<{ isGitRepository: boolean; protectedPaths: string[] }> {
-  const probe = await gitCommand(canonicalRoot, ["rev-parse", "--show-toplevel"], gitProbe(deadline))
-  if (deadline !== undefined && probe.state === "interrupted") throw new ProjectServiceError("git-unavailable", "探测 Git 工作树超时。")
-  if (probe.state !== "exited" || probe.code !== 0) {
-    return { isGitRepository: false, protectedPaths: [] }
+export type GitProbeResult = {
+  isGitRepository: boolean
+  protectedPaths: string[]
+  gitDir: string
+  commonDir: string
+  indexPath: string
+}
+
+const probeCache = new Map<string, { gitEntry: Stats | null; checkedAtMs: number; value: GitProbeResult }>()
+const WORKING_INPUT_CACHE_LIMIT = 2_000
+const workingInputCache = new Map<string, { stat: Stats; input: WorkingInput }>()
+const lastInspectionCache = new Map<string, {
+  inspection: GitInspection
+  head: string | null
+  branchRef: string | null
+  indexDigest: string
+  checkedPaths: Map<string, string>
+}>()
+
+export async function probeGitRoot(canonicalRoot: string, deadline?: number): Promise<GitProbeResult> {
+  const dotGitPath = join(canonicalRoot, ".git")
+  let curEntry: Stats | null = null
+  try {
+    curEntry = await lstat(dotGitPath)
+  } catch (error) {
+    if (!missing(error)) throw error
   }
-  const actualTop = await realpath(gitLine(probe.stdout)).catch(() => "")
-  if (actualTop !== canonicalRoot) {
-    return { isGitRepository: false, protectedPaths: [] }
-  }
-  const protectedPaths = new Set<string>()
-  const flags = await Promise.all(["--absolute-git-dir", "--git-common-dir"].map(flag =>
-    gitCommand(canonicalRoot, ["rev-parse", "--path-format=absolute", flag], gitProbe(deadline))))
-  for (const result of flags) {
-    if (result.state === "exited" && result.code === 0) {
-      const target = resolve(canonicalRoot, gitLine(result.stdout))
-      protectedPaths.add(target)
-      protectedPaths.add(await realpath(target).catch(() => target))
+  const cached = probeCache.get(canonicalRoot)
+  const now = Date.now()
+  if (cached) {
+    if (curEntry && cached.gitEntry && sameFileVersion(cached.gitEntry, curEntry) && cached.gitEntry.isDirectory() === curEntry.isDirectory()) {
+      return cached.value
+    }
+    if (!curEntry && !cached.gitEntry && now - cached.checkedAtMs < 2_000) {
+      return cached.value
     }
   }
-  return { isGitRepository: true, protectedPaths: [...protectedPaths] }
+
+  const probe = await gitCommand(
+    canonicalRoot,
+    ["rev-parse", "--show-toplevel", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--git-path", "index"],
+    gitProbe(deadline),
+  )
+  if (deadline !== undefined && probe.state === "interrupted") throw new ProjectServiceError("git-unavailable", "探测 Git 工作树超时。")
+  if (probe.state !== "exited" || probe.code !== 0) {
+    const value: GitProbeResult = { isGitRepository: false, protectedPaths: [], gitDir: "", commonDir: "", indexPath: "" }
+    if (probeCache.size >= 64) probeCache.delete(probeCache.keys().next().value!)
+    probeCache.set(canonicalRoot, { gitEntry: curEntry, checkedAtMs: now, value })
+    return value
+  }
+  const lines = gitText(probe.stdout).split(/\r?\n/).filter(Boolean)
+  const [topRaw, gitDirRaw, commonDirRaw, indexRaw] = lines
+  const actualTop = topRaw ? await realpath(topRaw).catch(() => "") : ""
+  if (actualTop !== canonicalRoot || !gitDirRaw || !commonDirRaw || !indexRaw) {
+    const value: GitProbeResult = { isGitRepository: false, protectedPaths: [], gitDir: "", commonDir: "", indexPath: "" }
+    if (probeCache.size >= 64) probeCache.delete(probeCache.keys().next().value!)
+    probeCache.set(canonicalRoot, { gitEntry: curEntry, checkedAtMs: now, value })
+    return value
+  }
+  const gitDir = resolve(canonicalRoot, gitDirRaw)
+  const commonDir = resolve(canonicalRoot, commonDirRaw)
+  const [canonicalGitDir, canonicalCommonDir] = await Promise.all([
+    realpath(gitDir).catch(() => gitDir),
+    realpath(commonDir).catch(() => commonDir),
+  ])
+  const protectedPaths = [...new Set([gitDir, canonicalGitDir, commonDir, canonicalCommonDir])]
+  const value: GitProbeResult = {
+    isGitRepository: true,
+    protectedPaths,
+    gitDir: canonicalGitDir,
+    commonDir: canonicalCommonDir,
+    indexPath: resolve(canonicalRoot, indexRaw),
+  }
+  if (probeCache.size >= 64) probeCache.delete(probeCache.keys().next().value!)
+  probeCache.set(canonicalRoot, { gitEntry: curEntry, checkedAtMs: now, value })
+  return value
+}
+
+export async function detectGitRoot(canonicalRoot: string, deadline?: number): Promise<{ isGitRepository: boolean; protectedPaths: string[] }> {
+  const probed = await probeGitRoot(canonicalRoot, deadline)
+  return { isGitRepository: probed.isGitRepository, protectedPaths: probed.protectedPaths }
 }
 
 /** 普通非 Git 文件夹或仓库子目录的平静降级状态。 */
@@ -79,20 +140,39 @@ export function nonGitStatus(): ProjectGitStatus {
 
 export async function openRepository(root: ProjectRoot, deadline?: number): Promise<GitRepository | null> {
   await root.verify()
-  const detected = await detectGitRoot(root.path, deadline)
+  const detected = await probeGitRoot(root.path, deadline)
   if (!detected.isGitRepository) return null
-  const [gitDir, commonDir, indexPath] = await Promise.all(
-    ["--absolute-git-dir", "--git-common-dir", "--git-path"].map(option => gitRun(root.path,
-      ["rev-parse", "--path-format=absolute", option, ...(option === "--git-path" ? ["index"] : [])], gitProbe(deadline),
-    )),
-  )
-  const canonicalGitDir = await realpath(resolve(root.path, gitLine(gitDir)))
-  const canonicalCommonDir = await realpath(resolve(root.path, gitLine(commonDir)))
   await root.verify()
-  return { root, gitDir: canonicalGitDir, commonDir: canonicalCommonDir, indexPath: resolve(root.path, gitLine(indexPath)) }
+  return { root, gitDir: detected.gitDir, commonDir: detected.commonDir, indexPath: detected.indexPath }
 }
 
 async function readHead(repository: GitRepository): Promise<{ head: string | null; branchRef: string | null }> {
+  try {
+    const headRaw = (await readFile(resolve(repository.gitDir, "HEAD"), "utf8")).trim()
+    if (headRaw.startsWith("ref:")) {
+      const branchRef = headRaw.slice(4).trim()
+      if (branchRef.startsWith("refs/") && validRelativePath(branchRef)) {
+        try {
+          const refVal = (await readFile(resolve(repository.commonDir, branchRef), "utf8")).trim()
+          if (/^[0-9a-f]{40,64}$/i.test(refVal)) {
+            return { head: refVal, branchRef }
+          }
+        } catch (error) {
+          if (!missing(error)) throw error
+        }
+      }
+      const headRes = await gitCommand(repository.root.path, ["rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 3_000 })
+      return {
+        head: headRes.state === "exited" && headRes.code === 0 ? gitLine(headRes.stdout) : null,
+        branchRef: branchRef || null,
+      }
+    }
+    if (/^[0-9a-f]{40,64}$/i.test(headRaw)) {
+      return { head: headRaw, branchRef: null }
+    }
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
   const [headRes, branchRes] = await Promise.all([
     gitCommand(repository.root.path, ["rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 3_000 }),
     gitCommand(repository.root.path, ["symbolic-ref", "--quiet", "HEAD"], { timeout: 3_000 }),
@@ -131,47 +211,82 @@ async function indexDigest(path: string): Promise<string> {
   }
 }
 
-async function readStages(repository: GitRepository): Promise<Map<string, { mode: string; object: string; stage: string }[]>> {
-  const output = gitText(await gitRun(repository.root.path, ["ls-files", "--stage", "-z"]))
+const PATH_BATCH_SIZE = 200
+
+async function readStages(
+  repository: GitRepository,
+  paths: readonly string[],
+): Promise<Map<string, { mode: string; object: string; stage: string }[]>> {
   const stages = new Map<string, { mode: string; object: string; stage: string }[]>()
-  for (const row of output.split("\0").filter(Boolean)) {
-    const tab = row.indexOf("\t")
-    const path = row.slice(tab + 1)
-    const [mode, object, stage] = row.slice(0, tab).split(" ")
-    if (tab < 0 || !mode || !object || !stage) throw new ProjectServiceError("git-failed", "Git 索引格式无效。")
-    const item = { mode, object, stage }
-    const previous = stages.get(path)
-    if (previous) previous.push(item)
-    else stages.set(path, [item])
+  if (paths.length === 0) return stages
+  const chunks: string[][] = []
+  for (let i = 0; i < paths.length; i += PATH_BATCH_SIZE) chunks.push(paths.slice(i, i + PATH_BATCH_SIZE))
+  const outputs = await Promise.all(chunks.map(chunk =>
+    gitRun(repository.root.path, ["ls-files", "--stage", "-z", "--", ...chunk]).then(gitText),
+  ))
+  for (const output of outputs) {
+    for (const row of output.split("\0").filter(Boolean)) {
+      const tab = row.indexOf("\t")
+      const path = row.slice(tab + 1)
+      const [mode, object, stage] = row.slice(0, tab).split(" ")
+      if (tab < 0 || !mode || !object || !stage) throw new ProjectServiceError("git-failed", "Git 索引格式无效。")
+      const item = { mode, object, stage }
+      const previous = stages.get(path)
+      if (previous) previous.push(item)
+      else stages.set(path, [item])
+    }
   }
   return stages
 }
 
-async function readBaseline(repository: GitRepository, head: string): Promise<Map<string, string>> {
-  const output = gitText(await gitRun(repository.root.path, ["ls-tree", "-r", "-z", "--full-tree", head]))
+async function readBaseline(
+  repository: GitRepository,
+  head: string,
+  paths: readonly string[],
+): Promise<Map<string, string>> {
   const files = new Map<string, string>()
-  for (const row of output.split("\0").filter(Boolean)) {
-    const tab = row.indexOf("\t")
-    files.set(row.slice(tab + 1), row.slice(0, tab))
+  if (paths.length === 0) return files
+  const chunks: string[][] = []
+  for (let i = 0; i < paths.length; i += PATH_BATCH_SIZE) chunks.push(paths.slice(i, i + PATH_BATCH_SIZE))
+  const outputs = await Promise.all(chunks.map(chunk =>
+    gitRun(repository.root.path, ["ls-tree", "-r", "-z", "--full-tree", head, "--", ...chunk]).then(gitText),
+  ))
+  for (const output of outputs) {
+    for (const row of output.split("\0").filter(Boolean)) {
+      const tab = row.indexOf("\t")
+      files.set(row.slice(tab + 1), row.slice(0, tab))
+    }
   }
   return files
 }
 
-async function readUpstream(repository: GitRepository, branch: string | null, head: string | null): Promise<ProjectGitStatus["upstream"]> {
-  if (!branch || !head) return null
-  const cwd = repository.root.path
-  const [counts, fullRef] = await Promise.all([
-    gitCommand(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { timeout: 3_000 }),
-    gitCommand(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], { timeout: 3_000 }),
-  ])
-  if (counts.state !== "exited" || counts.code !== 0 || fullRef.state !== "exited" || fullRef.code !== 0) {
-    return null
-  }
-  const [ahead, behind] = gitLine(counts.stdout).trim().split(/\s+/).map(Number)
-  const full = gitLine(fullRef.stdout).trim()
-  const slash = full.indexOf("/")
-  if (slash <= 0 || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return null
-  return { remote: full.slice(0, slash), branch: full.slice(slash + 1), ahead, behind }
+/**
+ * 从 `status --porcelain=v1 --branch -z` 的首条 `## ` 记录解析推送目标。
+ * 与文件记录同一次调用返回，因此不存在缓存陈旧问题。
+ * 分支名不允许含 `..`，所以 `...` 只能是最长匹配分隔符。
+ */
+function parseUpstreamHeader(raw: string, head: string | null): ProjectGitStatus["upstream"] {
+  if (!head) return null
+  const end = raw.indexOf("\0")
+  const header = end < 0 ? raw : raw.slice(0, end)
+  if (!header.startsWith("## ")) return null
+  const body = header.slice(3)
+  const separator = body.indexOf("...")
+  if (separator < 0) return null
+  const rest = body.slice(separator + 3)
+  const track = / \[([^\]]*)\]$/.exec(rest)
+  const name = track ? rest.slice(0, track.index) : rest
+  const trackText = track?.[1] ?? ""
+  // 上游引用已被删除时 rev-list 无法比较，与原实现的失败语义保持一致。
+  if (trackText.includes("gone")) return null
+  const slash = name.indexOf("/")
+  if (slash <= 0) return null
+  const ahead = /ahead (\d+)/.exec(trackText)
+  const behind = /behind (\d+)/.exec(trackText)
+  const aheadCount = ahead ? Number(ahead[1]) : 0
+  const behindCount = behind ? Number(behind[1]) : 0
+  if (!Number.isSafeInteger(aheadCount) || !Number.isSafeInteger(behindCount)) return null
+  return { remote: name.slice(0, slash), branch: name.slice(slash + 1), ahead: aheadCount, behind: behindCount }
 }
 
 /** 按 Git 字面路径核对并采集文件版本摘要；超过 1 MiB 的大文件改用元数据摘要避免撑爆内存。 */
@@ -215,8 +330,17 @@ async function workingInput(repository: GitRepository, path: string): Promise<Wo
       executable: info.mode & 0o111,
     }
   }
+  const cached = workingInputCache.get(absolute)
+  if (cached && sameFileVersion(cached.stat, info) && cached.stat.mode === info.mode) {
+    return cached.input
+  }
   const bytes = await root.readRegular(absolute, info.size, protectedPaths, info)
-  return { kind: "file", digest: digest(bytes), executable: info.mode & 0o111 }
+  const result: WorkingInput = { kind: "file", digest: digest(bytes), executable: info.mode & 0o111 }
+  if (workingInputCache.size >= WORKING_INPUT_CACHE_LIMIT) {
+    workingInputCache.delete(workingInputCache.keys().next().value!)
+  }
+  workingInputCache.set(absolute, { stat: info, input: result })
+  return result
 }
 
 function inputVersion(input: WorkingInput): string {
@@ -229,6 +353,8 @@ function parseChanges(raw: string): Omit<ProjectGitFile, "version">[] {
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index]
     if (!row) continue
+    // `--branch` 追加的首条 `## ` 记录只描述分支与推送目标，不是变更文件。
+    if (row.startsWith("## ")) continue
     const status = row.slice(0, 2)
     const path = row.slice(3)
     const oldPath = /[RC]/.test(status) ? rows[++index] : undefined
@@ -245,53 +371,118 @@ function parseChanges(raw: string): Omit<ProjectGitFile, "version">[] {
 export async function inspect(repository: GitRepository): Promise<GitInspection> {
   const { root, gitDir, indexPath } = repository
   await root.verify()
-  const before = await readHead(repository)
-  const index = await indexDigest(indexPath)
+  const [before, index, raw] = await Promise.all([
+    readHead(repository),
+    indexDigest(indexPath),
+    gitRun(root.path, ["status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=none"]).then(gitText),
+  ])
   const branch = before.branchRef?.startsWith("refs/heads/") ? before.branchRef.slice("refs/heads/".length) : null
-  const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
-  const raw = gitText(await gitRun(root.path, statusArgs))
+  const upstream = parseUpstreamHeader(raw, before.head)
   const files = parseChanges(raw)
-  const [stages, baseline, upstream] = await Promise.all([
-    readStages(repository),
-    before.head && files.length ? readBaseline(repository, before.head) : new Map<string, string>(),
-    readUpstream(repository, branch, before.head),
+  const uniquePaths = new Set<string>()
+  for (const file of files) {
+    uniquePaths.add(file.path)
+    if (file.oldPath !== undefined) uniquePaths.add(file.oldPath)
+  }
+  const pathList = [...uniquePaths]
+  const [stages, baseline] = await Promise.all([
+    readStages(repository, pathList),
+    before.head && pathList.length ? readBaseline(repository, before.head, pathList) : Promise.resolve(new Map<string, string>()),
   ])
   const worktree = new Map<string, string>()
+  const submodulePaths = new Set<string>()
+  const regularPaths: string[] = []
+  for (const path of pathList) {
+    const isSubmodule = stages.get(path)?.some(item => item.mode === "160000") || baseline.get(path)?.startsWith("160000 ")
+    if (isSubmodule) {
+      submodulePaths.add(path)
+      worktree.set(path, "submodule")
+    } else {
+      regularPaths.push(path)
+    }
+  }
+  for (let offset = 0; offset < regularPaths.length; offset += 16) {
+    const batch = regularPaths.slice(offset, offset + 16)
+    const computed = await Promise.all(batch.map(async path => [path, inputVersion(await workingInput(repository, path))] as const))
+    for (const [path, ver] of computed) worktree.set(path, ver)
+  }
   const versions: ProjectGitFile[] = []
   for (const file of files) {
     const paths = file.oldPath === undefined ? [file.path] : [file.oldPath, file.path]
-    for (const path of paths) {
-      if (!worktree.has(path)) {
-        // 子模块只作为 Git 元数据展示，不能把子模块目录当作普通文件读取。
-        const isSubmodule = stages.get(path)?.some(item => item.mode === "160000") || baseline.get(path)?.startsWith("160000 ")
-        worktree.set(path, isSubmodule ? "submodule" : inputVersion(await workingInput(repository, path)))
-      }
-    }
     const inputs = paths.map(path => [path, baseline.get(path), stages.get(path), worktree.get(path)])
     versions.push({ ...file, version: digest(JSON.stringify([file.status, inputs])) })
   }
-  const after = await readHead(repository)
-  if (after.head !== before.head || after.branchRef !== before.branchRef || await indexDigest(indexPath) !== index
-    || gitText(await gitRun(root.path, statusArgs)) !== raw) {
+  const [after, afterIndex] = await Promise.all([readHead(repository), indexDigest(indexPath)])
+  if (after.head !== before.head || after.branchRef !== before.branchRef || afterIndex !== index) {
     throw new ProjectServiceError("git-stale", "Git 状态已变化，请刷新。")
   }
   await root.verify()
   const snapshot = digest(JSON.stringify([
     root.identity, gitDir, repository.commonDir, indexPath, before.branchRef, before.head, index, versions, upstream,
   ]))
-  return {
+  const inspection: GitInspection = {
     status: { branch, head: before.head, files: versions, snapshot, upstream, blockedReason: null },
     branchRef: before.branchRef,
   }
+  if (lastInspectionCache.size >= 16) lastInspectionCache.delete(lastInspectionCache.keys().next().value!)
+  lastInspectionCache.set(root.path, {
+    inspection,
+    head: before.head,
+    branchRef: before.branchRef,
+    indexDigest: index,
+    checkedPaths: worktree,
+  })
+  return inspection
 }
 
 export async function readDiff(repository: GitRepository, snapshot: string, path: string): Promise<ProjectGitDiff> {
-  const state = await inspect(repository)
-  if (state.status.snapshot !== snapshot) {
-    throw new ProjectServiceError("git-stale", "文件、索引或分支已变化，请刷新后重新检查。")
+  const cached = lastInspectionCache.get(repository.root.path)
+  let state: GitInspection
+  let expectedHead: string | null
+  let expectedBranchRef: string | null
+  let expectedIndexDigest: string
+  let checkedPaths: Map<string, string>
+
+  if (cached && cached.inspection.status.snapshot === snapshot) {
+    await repository.root.verify()
+    const [curHead, curIndex] = await Promise.all([readHead(repository), indexDigest(repository.indexPath)])
+    if (curHead.head !== cached.head || curHead.branchRef !== cached.branchRef || curIndex !== cached.indexDigest) {
+      lastInspectionCache.delete(repository.root.path)
+      throw new ProjectServiceError("git-stale", "文件、索引或分支已变化，请刷新后重新检查。")
+    }
+    state = cached.inspection
+    expectedHead = cached.head
+    expectedBranchRef = cached.branchRef
+    expectedIndexDigest = cached.indexDigest
+    checkedPaths = cached.checkedPaths
+  } else {
+    state = await inspect(repository)
+    if (state.status.snapshot !== snapshot) {
+      throw new ProjectServiceError("git-stale", "文件、索引或分支已变化，请刷新后重新检查。")
+    }
+    const fresh = lastInspectionCache.get(repository.root.path)!
+    expectedHead = fresh.head
+    expectedBranchRef = fresh.branchRef
+    expectedIndexDigest = fresh.indexDigest
+    checkedPaths = fresh.checkedPaths
   }
+
   const file = state.status.files.find(item => item.path === path)
   if (!file) throw new ProjectServiceError("not-found", "该文件不在当前变更列表中。")
+  const targetPaths = file.oldPath === undefined ? [file.path] : [file.oldPath, file.path]
+
+  // Diff 前校验目标文件与缓存状态一致，防并发编辑导致的陈旧差异。
+  for (const targetPath of targetPaths) {
+    const prevVer = checkedPaths.get(targetPath)
+    if (prevVer !== undefined && prevVer !== "submodule") {
+      const curVer = inputVersion(await workingInput(repository, targetPath))
+      if (curVer !== prevVer) {
+        lastInspectionCache.delete(repository.root.path)
+        throw new ProjectServiceError("git-stale", "文件、索引或分支已变化，请刷新后重新检查。")
+      }
+    }
+  }
+
   const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
   let text: string
   if (file.status === "??" || !state.status.head) {
@@ -301,12 +492,25 @@ export async function readDiff(repository: GitRepository, snapshot: string, path
     if (result.state !== "exited" || result.code > 1) throw new ProjectServiceError("git-failed", "无法读取该文件的 Diff。")
     text = result.stdout.toString("utf8")
   } else {
-    const paths = file.oldPath === undefined ? [file.path] : [file.oldPath, file.path]
-    text = (await gitRun(repository.root.path, [...args, state.status.head, "--", ...paths])).toString("utf8")
+    text = (await gitRun(repository.root.path, [...args, state.status.head, "--", ...targetPaths])).toString("utf8")
   }
-  const after = await inspect(repository)
-  if (after.status.snapshot !== snapshot) {
+
+  // Diff 后仅轻量校验 HEAD、索引及目标文件路径状态，避免再跑全仓 inspect()。
+  await repository.root.verify()
+  const [afterHead, afterIndex] = await Promise.all([readHead(repository), indexDigest(repository.indexPath)])
+  if (afterHead.head !== expectedHead || afterHead.branchRef !== expectedBranchRef || afterIndex !== expectedIndexDigest) {
+    lastInspectionCache.delete(repository.root.path)
     throw new ProjectServiceError("git-stale", "工作区变更已更新，请先刷新变更列表。")
+  }
+  for (const targetPath of targetPaths) {
+    const prevVer = checkedPaths.get(targetPath)
+    if (prevVer !== undefined && prevVer !== "submodule") {
+      const afterVer = inputVersion(await workingInput(repository, targetPath))
+      if (afterVer !== prevVer) {
+        lastInspectionCache.delete(repository.root.path)
+        throw new ProjectServiceError("git-stale", "工作区变更已更新，请先刷新变更列表。")
+      }
+    }
   }
   return {
     path,

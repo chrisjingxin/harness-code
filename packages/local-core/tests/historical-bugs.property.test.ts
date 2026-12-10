@@ -286,3 +286,67 @@ test("回归 [F-02]: enforceConversationBudget 在 22 字节边界内不得误�
   assert.ok(Buffer.byteLength(JSON.stringify(detailOut), "utf8") <= MAX_CONVERSATION_DETAIL_BYTES)
   assert.equal(detailOut.historyTrimmed, true)
 })
+
+test("回归 [TS-01]: PersonalStore.save 仅修改 scroll/draft 时不触发 onConversationCacheChanged 索引重建", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pbt-ts01-cache-"))
+  try {
+    const convStore = new LocalConversationStore(dir, "https://local.test")
+    const created = await convStore.create(ACCOUNT_ID, { conversationId: CONV_ID, workspaceId: null, title: "cache" })
+    assert.equal(created.ok, true)
+    const identity: LocalIdentityProvider = {
+      personalIdentity: () => ({ generation: 1, accountId: ACCOUNT_ID, workspaces: [WORKSPACE_ID] }),
+    }
+    const store = new PersonalStore(identity, "https://local.test", dir, convStore)
+    const key = { kind: "conversation" as const, workspaceId: null, projectId: null, conversationId: CONV_ID }
+    const loaded = await store.load(key)
+    assert.equal(loaded.ok, true)
+
+    let cacheEvents = 0
+    store.onConversationCacheChanged(() => { cacheEvents += 1 })
+
+    const baseSyncCache = {
+      syncedSequence: 1,
+      syncedAtMs: 1_700_000_000_000,
+      messages: [{ sequence: 1, type: "user" as const, occurredAtMs: 1_700_000_000_001, payload: "{\"text\":\"hello\"}" }],
+    }
+    const baseRecord = {
+      scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: 1 },
+      expandedTools: [],
+      expandedOutputs: [],
+      draft: { text: "a", selectionStart: 1, selectionEnd: 1, revision: 1, referenceIds: [], attachmentIds: [] },
+      localDirectoryPath: null,
+      syncCache: baseSyncCache,
+    }
+    // 首次写入 syncCache：必须通知 1 次
+    assert.equal((await store.save(key, 1, baseRecord)).ok, true)
+    assert.equal(cacheEvents, 1)
+
+    // 后续仅修改 scroll 与 draft（syncCache 完全未变）：通知次数必须仍为 1（0 次无效 FTS 重建）
+    for (let i = 2; i <= 10; i += 1) {
+      const saved = await store.save(key, i, {
+        ...baseRecord,
+        scroll: { anchorEntryId: `e-${i}`, offsetPx: i, following: true, seenContentRevision: i },
+        draft: { ...baseRecord.draft, text: `draft-${i}`, revision: i },
+      })
+      assert.equal(saved.ok, true)
+    }
+    assert.equal(cacheEvents, 1)
+
+    // 当 syncCache 实际新增一条消息时：必须再次通知
+    const updatedSync = await store.save(key, 11, {
+      ...baseRecord,
+      syncCache: {
+        syncedSequence: 2,
+        syncedAtMs: 1_700_000_000_500,
+        messages: [
+          ...baseSyncCache.messages,
+          { sequence: 2, type: "assistant" as const, occurredAtMs: 1_700_000_000_500, payload: "{\"text\":\"world\"}" },
+        ],
+      },
+    })
+    assert.equal(updatedSync.ok, true)
+    assert.equal(cacheEvents, 2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

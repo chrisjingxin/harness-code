@@ -2978,6 +2978,10 @@ class ThreadPersistence:
             except PermissionError:
                 if stat.S_IMODE(path.stat().st_mode) & 0o077:
                     raise
+            # WAL 让读者与写者并发，并省掉每次提交整份回滚日志的重写；
+            # synchronous 保持默认 FULL，掉电不丢已提交事务。
+            # 不支持 WAL 的文件系统会静默留在 delete 模式，属于安全降级。
+            await (await connection.execute("PRAGMA journal_mode=WAL")).fetchone()
             connection.row_factory = aiosqlite.Row
             operation_lock = asyncio.Lock()
             checkpointer = ProjectScopedAsyncSqliteSaver(

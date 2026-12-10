@@ -251,6 +251,29 @@ function requiresWorkspaceMembership(
   return key.kind === "workspace" || key.kind === "projectNavigation" || key.kind === "projectDraft"
 }
 
+function sameSyncCache(
+  left: ConversationPersonal["syncCache"],
+  right: ConversationPersonal["syncCache"],
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  if (left.syncedSequence !== right.syncedSequence
+    || left.syncedAtMs !== right.syncedAtMs
+    || Boolean(left.cacheTruncated) !== Boolean(right.cacheTruncated)
+    || left.messages.length !== right.messages.length) {
+    return false
+  }
+  for (let i = 0; i < left.messages.length; i += 1) {
+    const a = left.messages[i]!
+    const b = right.messages[i]!
+    if (a === b) continue
+    if (a.sequence !== b.sequence || a.type !== b.type || a.occurredAtMs !== b.occurredAtMs || a.payload !== b.payload) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * 超过安全阈值时从最旧消息起裁剪正文缓存，保证阅读位置与草稿永远可正常落盘。
  * 从最新消息倒序累加单条 JSON 字节长度一次确定裁剪边界，避免在循环中反复序列化整份缓存。
@@ -512,6 +535,9 @@ export class PersonalStore {
     try {
       const entry = await this.#entry(authorized.name, key.kind)
       if (!this.#current(authorized.identity)) return fail("账号已变化，个人视图未保存。")
+      const previousSyncCache = key.kind === "conversation"
+        ? ((entry.data as ConversationPersonal | null)?.syncCache ?? null)
+        : null
       if ((revision as number) < entry.revision) return ok(null)
       if ((revision as number) > entry.revision) {
         const title = key.kind === "conversation" ? (entry.data as ConversationPersonal | null)?.customTitle : undefined
@@ -521,7 +547,8 @@ export class PersonalStore {
         entry.data = next
       }
       while (entry.flushed < (revision as number)) await this.#write(authorized.name, entry)
-      if (key.kind === "conversation" && (candidate as ConversationPersonal).syncCache && this.#current(authorized.identity)) {
+      const nextSyncCache = key.kind === "conversation" ? ((candidate as ConversationPersonal).syncCache ?? null) : null
+      if (key.kind === "conversation" && nextSyncCache && !sameSyncCache(previousSyncCache, nextSyncCache) && this.#current(authorized.identity)) {
         for (const listener of this.#cacheListeners) { try { listener({ key: structuredClone(key), revision: revision as number }) } catch { /* 搜索投影故障不改变保存结果。 */ } }
       }
       return ok(null)

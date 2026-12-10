@@ -26,6 +26,7 @@ import {
   summarizeReasoningText,
 } from "../src/conversation/timeline-model.ts"
 import { renderSpans, sliceSpansPerLine } from "../src/rendering/index.ts"
+import { PersonalPersistence } from "../src/personal/personal-persistence.ts"
 import { groupSessionsByDirectory, partitionSessions } from "../src/sidebar/model.ts"
 import type { ConversationTimelineEntry } from "../src/conversation/types.ts"
 
@@ -369,4 +370,65 @@ test("回归 [F-02]: 带 diffs 且无 output 的工具事件复用 diffBlocks �
     toolEntry.detail?.copyText,
     "--- a/src/app.ts\n+++ b/src/app.ts\n const a = 1\n-const b = 2\n+const b = 3\n+const c = 4",
   )
+})
+
+test("回归 [TS-01]: PersonalPersistence 连续高频保存合并为单次写入，reset 后取消挂起保存", async () => {
+  const saves: Array<{ revision: number; draftText: string }> = []
+  const host = {
+    load: async () => ({
+      ok: true as const,
+      value: {
+        revision: 0,
+        data: {
+          scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null },
+          expandedTools: [],
+          expandedOutputs: [],
+          draft: { text: "", selectionStart: 0, selectionEnd: 0, revision: 0, referenceIds: [], attachmentIds: [] },
+          localDirectoryPath: null,
+          syncCache: null,
+        },
+      },
+    }),
+    save: async (_key: unknown, revision: number, value: unknown) => {
+      saves.push({ revision, draftText: (value as { draft: { text: string } }).draft.text })
+      return { ok: true as const, value: null }
+    },
+    renameConversation: async () => ({ ok: true as const, value: "t" }),
+  }
+  const persistence = new PersonalPersistence(host as unknown as ConstructorParameters<typeof PersonalPersistence>[0], () => {})
+  const key = {
+    kind: "conversation" as const,
+    accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    workspaceId: null,
+    projectId: null,
+    conversationId: "22222222-2222-4222-8222-222222222222",
+  }
+  assert.equal((await persistence.load(key)).ok, true)
+
+  for (let i = 1; i <= 100; i += 1) {
+    persistence.save(key, {
+      scroll: { anchorEntryId: null, offsetPx: i, following: true, seenContentRevision: i },
+      expandedTools: [],
+      expandedOutputs: [],
+      draft: { text: `text-${i}`, selectionStart: 0, selectionEnd: 0, revision: i, referenceIds: [], attachmentIds: [] },
+      localDirectoryPath: null,
+      syncCache: null,
+    })
+  }
+  assert.equal(saves.length, 0)
+  assert.equal(await persistence.flush(), true)
+  assert.equal(saves.length, 1)
+  assert.deepEqual(saves[0], { revision: 100, draftText: "text-100" })
+
+  persistence.save(key, {
+    scroll: { anchorEntryId: null, offsetPx: 0, following: true, seenContentRevision: null },
+    expandedTools: [],
+    expandedOutputs: [],
+    draft: { text: "stale", selectionStart: 0, selectionEnd: 0, revision: 101, referenceIds: [], attachmentIds: [] },
+    localDirectoryPath: null,
+    syncCache: null,
+  })
+  persistence.reset()
+  assert.equal(await persistence.flush(), true)
+  assert.equal(saves.length, 1)
 })
