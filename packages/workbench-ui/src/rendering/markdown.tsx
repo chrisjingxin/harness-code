@@ -2,7 +2,7 @@
 /** @jsxImportSource react */
 
 import { lexer, type Token, type Tokens } from "marked"
-import { createContext, useContext, useEffect, useRef, useState } from "react"
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 
 import { FileTypeIcon, fileIconFor } from "../common/file-type-icon.js"
@@ -18,16 +18,21 @@ const ActionsContext = createContext<RenderingActions | undefined>(undefined)
  * 全部降级为纯文本或 alt 文本。模型输出不会因为 Markdown 解析而触发脚本、事件属性、
  * SVG 或远端图片请求，也不会把字符串直接交给 DOM 渲染为 HTML。
  */
-export function Markdown({ text, actions }: MarkdownProps): ReactElement {
-  let tokens: Token[]
-  try {
-    tokens = lexer(text, { gfm: true })
-  } catch {
+export const Markdown = memo(function Markdown({ text, actions }: MarkdownProps): ReactElement {
+  const tokens = useMemo(() => {
+    try {
+      return lexer(text, { gfm: true })
+    } catch {
+      return null
+    }
+  }, [text])
+  const blocks = useMemo(() => (tokens ? renderBlocks(tokens, "md") : null), [tokens])
+  if (blocks === null) {
     // 解析失败时仍要保留原文，避免 Agent 输出因渲染失败而丢失。
     return <div className="markdown markdown-content">{text}</div>
   }
-  return <ActionsContext.Provider value={actions}><div className="markdown markdown-content">{renderBlocks(tokens, "md")}</div></ActionsContext.Provider>
-}
+  return <ActionsContext.Provider value={actions}><div className="markdown markdown-content">{blocks}</div></ActionsContext.Provider>
+})
 
 /** 把 block 级 token 列表逐项转换为 React 节点；空 space token 跳过以收紧 DOM。 */
 function renderBlocks(tokens: readonly Token[] | undefined, prefix: string): ReactNode[] {

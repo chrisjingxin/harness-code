@@ -1,5 +1,5 @@
 /** ACP 单机会话舞台。应用提供已绑定的端口，视图处理草稿、计划、权限、文件与轮次差异。 */
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import {
   IconAlertTriangle,
@@ -632,76 +632,94 @@ export function AgentSessionPage({
       })()
     : translatedElicitation?.interaction ?? null
 
-  const projected = activeExecution
-    ? projectAcpExecution({ entries, contentRevision, composer }, activeExecution)
-    : { entries, contentRevision, composer }
+  const projected = useMemo(
+    () => activeExecution
+      ? projectAcpExecution({ entries, contentRevision, composer }, activeExecution)
+      : { entries, contentRevision, composer },
+    [activeExecution, entries, contentRevision, composer],
+  )
   // 目录状态需要处理时，优先展示当前目录的失败原因。
-  const view = directoryNeedsAction
-    ? { ...projected, composer: { ...projected.composer, statusText: availability.reason } }
-    : projected
+  const view = useMemo(
+    () => directoryNeedsAction
+      ? { ...projected, composer: { ...projected.composer, statusText: availability.reason } }
+      : projected,
+    [directoryNeedsAction, projected, availability.reason],
+  )
 
-  const baseEntries = extensions?.transformEntries?.(view.entries) ?? view.entries
-  const matchedTurns = checkpointHistory?.turns.length
-    ? matchTurnSpans(baseEntries, checkpointHistory.turns, activeExecution?.activeTurnId)
-    : []
-  const userActionByIndex = new Map<number, (typeof matchedTurns)[number]["turn"]>()
-  const endCardsByIndex = new Map<number, (typeof matchedTurns)[number]["turn"][]>()
-  for (const span of matchedTurns) {
-    if (!checkpointHistory?.restoreBlocked && (!span.turn.unavailable || span.turn.guards.length > 0)) {
-      userActionByIndex.set(span.userIndex, span.turn)
-    }
-    if (span.turn.files && span.turn.files.length > 0) {
-      const list = endCardsByIndex.get(span.endIndex) ?? []
-      list.push(span.turn)
-      endCardsByIndex.set(span.endIndex, list)
-    }
-  }
-  const renderedEntries: ConversationTimelineEntry[] = []
-  for (let index = 0; index < baseEntries.length; index += 1) {
-    const entry = baseEntries[index]!
-    const revertTurn = userActionByIndex.get(index)
-    if (revertTurn && entry.kind === "message" && entry.role === "user") {
-      renderedEntries.push({
-        ...entry,
-        extraActions: (
-          <>
-            {entry.extraActions}
-            <button
-              type="button"
-              className="wb-conversation-message-action"
-              aria-label="回退代码至此消息前"
-              title="回退代码至此消息前"
-              disabled={isRunning}
-              onClick={() => setRestoreTurnId(revertTurn.turnId)}
-            >
-              <IconRotate2 aria-hidden="true" />
-            </button>
-          </>
-        ),
-      })
-    } else {
-      renderedEntries.push(entry)
-    }
-    const endTurns = endCardsByIndex.get(index)
-    if (endTurns) {
-      for (const turn of endTurns) {
-        renderedEntries.push({
-          kind: "extension",
-          id: `turn-checkpoint:${turn.turnId}`,
-          coversChangedFiles: true,
-          content: (
-            <TurnChangedFilesCard
-              turn={turn}
-              onOpenDiff={(targetTurn, filePath) => setActiveTurnDiff({
-                turnId: targetTurn.turnId,
-                path: filePath ?? targetTurn.files?.[0]?.path ?? "",
-              })}
-            />
-          ),
-        })
+  const transformEntries = extensions?.transformEntries
+  const baseEntries = useMemo(
+    () => transformEntries?.(view.entries) ?? view.entries,
+    [transformEntries, view.entries],
+  )
+  const checkpointTurns = checkpointHistory?.turns
+  const matchedTurns = useMemo(
+    () => checkpointTurns?.length
+      ? matchTurnSpans(baseEntries, checkpointTurns, activeExecution?.activeTurnId)
+      : [],
+    [baseEntries, checkpointTurns, activeExecution?.activeTurnId],
+  )
+  const restoreBlocked = checkpointHistory?.restoreBlocked
+  const renderedEntries = useMemo(() => {
+    const userActionByIndex = new Map<number, (typeof matchedTurns)[number]["turn"]>()
+    const endCardsByIndex = new Map<number, (typeof matchedTurns)[number]["turn"][]>()
+    for (const span of matchedTurns) {
+      if (!restoreBlocked && (!span.turn.unavailable || span.turn.guards.length > 0)) {
+        userActionByIndex.set(span.userIndex, span.turn)
+      }
+      if (span.turn.files && span.turn.files.length > 0) {
+        const list = endCardsByIndex.get(span.endIndex) ?? []
+        list.push(span.turn)
+        endCardsByIndex.set(span.endIndex, list)
       }
     }
-  }
+    const next: ConversationTimelineEntry[] = []
+    for (let index = 0; index < baseEntries.length; index += 1) {
+      const entry = baseEntries[index]!
+      const revertTurn = userActionByIndex.get(index)
+      if (revertTurn && entry.kind === "message" && entry.role === "user") {
+        next.push({
+          ...entry,
+          extraActions: (
+            <>
+              {entry.extraActions}
+              <button
+                type="button"
+                className="wb-conversation-message-action"
+                aria-label="回退代码至此消息前"
+                title="回退代码至此消息前"
+                disabled={isRunning}
+                onClick={() => setRestoreTurnId(revertTurn.turnId)}
+              >
+                <IconRotate2 aria-hidden="true" />
+              </button>
+            </>
+          ),
+        })
+      } else {
+        next.push(entry)
+      }
+      const endTurns = endCardsByIndex.get(index)
+      if (endTurns) {
+        for (const turn of endTurns) {
+          next.push({
+            kind: "extension",
+            id: `turn-checkpoint:${turn.turnId}`,
+            coversChangedFiles: true,
+            content: (
+              <TurnChangedFilesCard
+                turn={turn}
+                onOpenDiff={(targetTurn, filePath) => setActiveTurnDiff({
+                  turnId: targetTurn.turnId,
+                  path: filePath ?? targetTurn.files?.[0]?.path ?? "",
+                })}
+              />
+            ),
+          })
+        }
+      }
+    }
+    return next
+  }, [baseEntries, matchedTurns, restoreBlocked, isRunning])
 
   const restoreKey = sessionState?.restoreStatus.kind === "reset"
     ? `${scope.conversationId}:${sessionState.restoreStatus.sessionId}`

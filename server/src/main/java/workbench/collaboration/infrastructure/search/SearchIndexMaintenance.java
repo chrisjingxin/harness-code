@@ -12,6 +12,8 @@ import java.util.Map;
 public final class SearchIndexMaintenance {
     public static final int VERSION = 1;
     public static final List<String> INDICES = List.of(EsMessageRequests.MESSAGE_INDEX, EsMessageRequests.CONVERSATION_INDEX, EsMessageRequests.KNOWLEDGE_INDEX);
+    /** reproject 每条文档每个派生字段都会调用，构造 JsonMapper 会重建序列化器缓存，必须复用单例。 */
+    private static final tools.jackson.databind.json.JsonMapper PROJECTION_JSON = tools.jackson.databind.json.JsonMapper.builder().build();
     private final ElasticsearchMessageStoreAdapter search;
     public SearchIndexMaintenance(ElasticsearchMessageStoreAdapter search) { this.search = search; }
     public record Inspection(boolean prepared, long pendingDocuments) {
@@ -40,7 +42,7 @@ public final class SearchIndexMaintenance {
     }
     public static JsonNode projectedDocument(String index, JsonNode original) {
         var result = (tools.jackson.databind.node.ObjectNode) original.deepCopy();
-        projection(index, original).forEach((key, value) -> result.set(key, tools.jackson.databind.json.JsonMapper.builder().build().valueToTree(value)));
+        projection(index, original).forEach((key, value) -> result.set(key, PROJECTION_JSON.valueToTree(value)));
         return result;
     }
     /** 只能在明确维护窗口调用；即使配置失败也尝试重新打开，异常不能伪装准备成功。 */

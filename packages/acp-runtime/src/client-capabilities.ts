@@ -177,7 +177,7 @@ async function resolveWritablePathInRoot(ctx: ClientCapabilityContext, rawPath: 
   }
 }
 
-function sliceLines(text: string, line?: number | null, limit?: number | null): string {
+export function sliceLines(text: string, line?: number | null, limit?: number | null): string {
   if (line !== undefined && line !== null && (!Number.isSafeInteger(line) || line < 1)) {
     throw RequestError.invalidParams("line 必须是大于等于 1 的整数。")
   }
@@ -192,7 +192,7 @@ function sliceLines(text: string, line?: number | null, limit?: number | null): 
 }
 
 /** 丢弃开头可能被截断的 UTF-8 续字节（10xxxxxx），保证输出始终是合法 UTF-8 字符串。 */
-function decodeRetainedUtf8(chunks: readonly Buffer[]): string {
+export function decodeRetainedUtf8(chunks: readonly Buffer[]): string {
   if (!chunks.length) return ""
   const combined = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
   for (let offset = 0; offset <= Math.min(3, combined.length); offset++) {

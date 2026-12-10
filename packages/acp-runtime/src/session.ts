@@ -638,8 +638,17 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
 
   async resumeSession(sessionId: string): Promise<LocalAcpSessionState> {
     if (this.#closing) throw new Error("本机会话已关闭。")
-    if (this.#reconfiguring || this.#configurationFailed || this.#missingSelections.size)
-      throw new Error("当前配置未就绪，不能恢复其他原生会话。")
+    if (
+      this.#active
+      || this.hasPendingInteraction()
+      || this.#openPromise
+      || this.#initPromise
+      || this.#reconfiguring
+      || this.#configurationFailed
+      || this.#missingSelections.size
+    ) {
+      throw new Error("当前会话正在运行、打开或配置未就绪，不能恢复其他原生会话。")
+    }
     await this.assertDirectoryIntact()
     const proc = await this.ensureInitialized()
     proc.beginOpen()

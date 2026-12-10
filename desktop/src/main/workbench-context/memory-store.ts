@@ -10,7 +10,7 @@ import { join, resolve } from "node:path"
 import type { ProjectMemoryDocument, ProjectMemoryInput, ProjectMemoryResult, ProjectMemorySize } from "../../shared/workbench-context-host.js"
 import { CONTEXT_REQUEST_BYTES, MEMORY_TARGET_BYTES, type MemoryScope } from "./types.js"
 import { migrateLegacyMemory } from "./legacy-memory.js"
-import { MemoryFileError, backupMemoryBytes, ensureMemoryDirectory, readMemoryBytes, replaceMemoryBytes } from "./memory-files.js"
+import { MemoryFileError, backupMemoryBytes, ensureMemoryDirectory, readMemoryBytes, replaceMemoryBytes } from "@workbench/local-core"
 
 const locks = new Map<string, Promise<unknown>>()
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")

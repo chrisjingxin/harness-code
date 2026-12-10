@@ -53,6 +53,7 @@ export const MAX_CONVERSATION_DETAIL_BYTES = 4 * 1024 * 1024
 export const KEEP_RECENT_TURNS = 20
 export const FOLDED_USER_TEXT_CHARS = 240
 export const FOLDED_REPLY_CHARS = 400
+export const FOLDED_FAILURE_CHARS = 4000
 
 const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -156,9 +157,16 @@ function isTurn(value: unknown): value is LocalConversationTurn {
 }
 
 function clipChars(value: string, maxChars: number): string {
-  const chars = [...value]
-  if (chars.length <= maxChars) return value
-  return `${chars.slice(0, maxChars).join("")}…`
+  if (value.length <= maxChars) return value
+  let count = 0
+  let idx = 0
+  while (idx < value.length && count < maxChars) {
+    const code = value.charCodeAt(idx)
+    idx += (code >= 0xd800 && code <= 0xdbff && idx + 1 < value.length
+      && value.charCodeAt(idx + 1) >= 0xdc00 && value.charCodeAt(idx + 1) <= 0xdfff) ? 2 : 1
+    count += 1
+  }
+  return idx >= value.length ? value : `${value.slice(0, idx)}…`
 }
 
 function foldTurn(turn: LocalConversationTurn): LocalConversationTurn {
@@ -169,88 +177,109 @@ function foldTurn(turn: LocalConversationTurn): LocalConversationTurn {
     userText: clipChars(turn.userText, FOLDED_USER_TEXT_CHARS),
     reply: clipChars(turn.reply, FOLDED_REPLY_CHARS),
     status: turn.status,
-    ...(turn.failure ? { failure: turn.failure } : {}),
+    ...(turn.failure ? { failure: clipChars(turn.failure, FOLDED_FAILURE_CHARS) } : {}),
     acceptedAtMs: turn.acceptedAtMs,
     completedAtMs: turn.completedAtMs,
   }
 }
 
-/** 将单会话详情控制在 4 MiB 以内：优先折叠旧轮次并保留最近 20 轮完整上下文，必要时淘汰最早已折叠轮次。 */
-function enforceDetailBudget(detail: DetailFile): DetailFile {
+/**
+ * 将单会话详情控制在 4 MiB 以内：优先折叠旧轮次并保留最近 20 轮完整上下文，必要时淘汰最早已折叠轮次。
+ * 采用“单次测量每轮字节 + 游标增量扣减”替代循环全量序列化，避免长会话下 O(N·S) 阻塞事件循环。
+ */
+export function enforceDetailBudget(detail: DetailFile): DetailFile {
   if (Buffer.byteLength(JSON.stringify(detail), "utf8") <= MAX_CONVERSATION_DETAIL_BYTES) {
     return detail
   }
 
-  let historyTrimmed = Boolean(detail.historyTrimmed)
-  const turns = [...detail.turns]
-  const protectedStart = Math.max(0, turns.length - KEEP_RECENT_TURNS)
+  const turns = detail.turns
+  const turnBytes = new Int32Array(turns.length)
+  let turnsTotalBytes = 0
+  for (let i = 0; i < turns.length; i++) {
+    const bytes = Buffer.byteLength(JSON.stringify(turns[i]), "utf8")
+    turnBytes[i] = bytes
+    turnsTotalBytes += bytes
+  }
 
-  for (let i = 0; i < protectedStart; i++) {
-    turns[i] = foldTurn(turns[i]!)
-    historyTrimmed = true
-    const candidate: DetailFile = {
+  let historyTrimmed = Boolean(detail.historyTrimmed)
+  const mutableTurns = [...turns]
+  const shellBytes = Buffer.byteLength(
+    JSON.stringify({
       version: 1,
       conversationId: detail.conversationId,
       nextSequence: detail.nextSequence,
-      historyTrimmed,
-      turns,
-    }
-    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= MAX_CONVERSATION_DETAIL_BYTES) {
-      return candidate
+      historyTrimmed: true,
+      turns: [],
+    }),
+    "utf8",
+  )
+  let startIdx = 0
+  const currentTotalBytes = () => {
+    const count = mutableTurns.length - startIdx
+    return shellBytes + turnsTotalBytes + (count > 1 ? count - 1 : 0)
+  }
+
+  const protectedStart = Math.max(0, mutableTurns.length - KEEP_RECENT_TURNS)
+
+  for (let i = 0; i < protectedStart; i++) {
+    const folded = foldTurn(mutableTurns[i]!)
+    const foldedBytes = Buffer.byteLength(JSON.stringify(folded), "utf8")
+    turnsTotalBytes += foldedBytes - turnBytes[i]!
+    mutableTurns[i] = folded
+    turnBytes[i] = foldedBytes
+    historyTrimmed = true
+    if (currentTotalBytes() <= MAX_CONVERSATION_DETAIL_BYTES) {
+      break
     }
   }
 
-  // 所有超出最近 20 轮的旧轮都折叠后仍超限：按最旧顺序移除旧轮次，保住最近 20 轮
-  let olderCount = protectedStart
-  while (olderCount > 0) {
-    turns.shift()
-    olderCount--
+  // 所有超出最近 20 轮的旧轮都折叠后仍超限：用游标推进替代 shift()，保住最近 20 轮
+  while (startIdx < protectedStart && currentTotalBytes() > MAX_CONVERSATION_DETAIL_BYTES) {
+    turnsTotalBytes -= turnBytes[startIdx]!
+    startIdx += 1
     historyTrimmed = true
-    const candidate: DetailFile = {
-      version: 1,
-      conversationId: detail.conversationId,
-      nextSequence: detail.nextSequence,
-      historyTrimmed,
-      turns,
-    }
-    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= MAX_CONVERSATION_DETAIL_BYTES) {
-      return candidate
-    }
   }
 
   // 极端兜底：仅剩最近 <= 20 轮仍超 4 MiB 时，从最旧的保留轮起折叠，最后确保单轮不会撑破 4 MiB
-  for (let i = 0; i < turns.length; i++) {
-    turns[i] = foldTurn(turns[i]!)
-    historyTrimmed = true
-    const candidate: DetailFile = {
-      version: 1,
-      conversationId: detail.conversationId,
-      nextSequence: detail.nextSequence,
-      historyTrimmed,
-      turns,
-    }
-    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= MAX_CONVERSATION_DETAIL_BYTES) {
-      return candidate
+  if (currentTotalBytes() > MAX_CONVERSATION_DETAIL_BYTES) {
+    for (let i = startIdx; i < mutableTurns.length; i++) {
+      const folded = foldTurn(mutableTurns[i]!)
+      const foldedBytes = Buffer.byteLength(JSON.stringify(folded), "utf8")
+      turnsTotalBytes += foldedBytes - turnBytes[i]!
+      mutableTurns[i] = folded
+      turnBytes[i] = foldedBytes
+      historyTrimmed = true
+      if (currentTotalBytes() <= MAX_CONVERSATION_DETAIL_BYTES) {
+        break
+      }
     }
   }
 
-  // 单条消息极长导致最后 1 轮已折叠后仍接近上限时移除最旧轮次直至满足硬上限
-  while (turns.length > 1 && Buffer.byteLength(JSON.stringify({
+  // 单条消息极长导致最后 1 轮已折叠后仍接近上限时推进游标移除最旧轮次直至满足硬上限
+  while (mutableTurns.length - startIdx > 1 && currentTotalBytes() > MAX_CONVERSATION_DETAIL_BYTES) {
+    turnsTotalBytes -= turnBytes[startIdx]!
+    startIdx += 1
+  }
+
+  const resultTurns = startIdx > 0 ? mutableTurns.slice(startIdx) : mutableTurns
+  const candidate: DetailFile = {
     version: 1,
     conversationId: detail.conversationId,
     nextSequence: detail.nextSequence,
     historyTrimmed: true,
-    turns,
-  }), "utf8") > MAX_CONVERSATION_DETAIL_BYTES) {
-    turns.shift()
+    turns: resultTurns,
   }
-  return {
-    version: 1,
-    conversationId: detail.conversationId,
-    nextSequence: detail.nextSequence,
-    historyTrimmed: true,
-    turns,
+  if (!historyTrimmed && resultTurns.length === mutableTurns.length) {
+    candidate.historyTrimmed = historyTrimmed
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") > MAX_CONVERSATION_DETAIL_BYTES) {
+      candidate.historyTrimmed = true
+    }
   }
+  while (resultTurns.length > 1 && Buffer.byteLength(JSON.stringify(candidate), "utf8") > MAX_CONVERSATION_DETAIL_BYTES) {
+    candidate.historyTrimmed = true
+    resultTurns.shift()
+  }
+  return candidate
 }
 
 async function writeAtomicJson(target: string, dir: string, data: unknown): Promise<void> {

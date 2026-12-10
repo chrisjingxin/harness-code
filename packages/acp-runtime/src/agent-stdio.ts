@@ -20,7 +20,12 @@ export function agentStdout(stdout: NodeJS.ReadableStream): Stream["readable"] {
       let start = 0
       for (let index = bytes.indexOf(10, start); index !== -1; index = bytes.indexOf(10, start)) {
         append(bytes.subarray(start, index))
-        const text = decoder.decode(Buffer.concat(fragments, size)).trim()
+        const raw = size === 0
+          ? Buffer.alloc(0)
+          : fragments.length === 1
+            ? fragments[0]!
+            : Buffer.concat(fragments, size)
+        const text = decoder.decode(raw).trim()
         fragments = []
         size = 0
         start = index + 1
@@ -34,5 +39,5 @@ export function agentStdout(stdout: NodeJS.ReadableStream): Stream["readable"] {
       append(bytes.subarray(start))
     }
     if (size) throw new Error("Agent 输出的最后一帧未结束。")
-  })(), { highWaterMark: 1 })) as Stream["readable"]
+  })(), { highWaterMark: 64 })) as Stream["readable"]
 }

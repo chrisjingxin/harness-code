@@ -7,7 +7,7 @@
  * 显示条目 → 按相邻 Agent 内容分组 → 渲染消息/工具 → 按个人锚点恢复或跟随滚动。
  */
 import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconLoader2, IconMessages, IconTool } from "@tabler/icons-react"
-import { Fragment, useEffect, useRef, useState } from "react"
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 
 import { FileTypeIcon } from "../common/index.js"
@@ -47,18 +47,37 @@ export function ConversationTimeline(props: ConversationTimelineProps): ReactEle
 function ConversationTimelineInstance(props: ConversationTimelineProps): ReactElement {
   const { entries, visible, scope, viewState, onViewChange, onResolveImagePreview, rendering, activity, contentRevision } = props
   // 已结束的推理保留在时间线里渲染成可折叠行；空回答仍不显示。
-  const visibleEntries = entries.filter(entry =>
-    !(entry.kind === "message" && entry.role === "assistant" && !entry.streaming && entry.text.trim().length === 0),
+  const visibleEntries = useMemo(
+    () => entries.filter(entry =>
+      !(entry.kind === "message" && entry.role === "assistant" && !entry.streaming && entry.text.trim().length === 0),
+    ),
+    [entries],
   )
-  const entryIds = visibleEntries.map(entry => entry.id)
+  const entryIds = useMemo(() => visibleEntries.map(entry => entry.id), [visibleEntries])
   /* 进场动效只对挂载后新出现的条目播放：首屏 id 快照进 ref，历史加载与滚动恢复不播。 */
   const initialEntryIds = useRef<ReadonlySet<string> | null>(null)
   if (initialEntryIds.current === null) initialEntryIds.current = new Set(entryIds)
   const mountedEntryIds = initialEntryIds.current
-  const isNewEntry = (id: string) => !mountedEntryIds.has(id)
+  const isNewEntry = useCallback((id: string) => !mountedEntryIds.has(id), [mountedEntryIds])
+  const lastId = visibleEntries.at(-1)?.id ?? null
+  const groups = useMemo(() => groupEntries(visibleEntries), [visibleEntries])
+  const turnPrefix = lastId && localExecutionTurnPrefix(lastId)
+  // 本轮追加的用户指令会另起一组，但此前仍在运行的工具可以继续扫光。
+  const liveEntries = !visible ? [] : turnPrefix
+    ? visibleEntries.filter(entry => entry.id.startsWith(`${turnPrefix}:`))
+    : groups.at(-1) ?? []
+  // 按工具出现顺序选中第一个运行项，后启动的并行工具不抢焦点。
+  const runningTool = liveEntries.find(entry => entry.kind === "tool" && entry.status === "running")
+  const activeThought = liveEntries.find(entry => entry.kind === "reasoning" && entry.active)
+  const shimmerEntryId = (runningTool ?? activeThought)?.id
+  // 工具已结束、下一步还没到达时，整轮仍在执行；正文开始流式输出后由光标提示。
+  const shimmerStatus = visible && activity?.active === true && !shimmerEntryId
+    && !liveEntries.some(entry => isAssistant(entry) && entry.streaming)
+  const isStreaming = Boolean(activity?.active) || liveEntries.some(entry => isAssistant(entry) && Boolean(entry.streaming))
   const scroll = useTimelineScroll({
     scope,
     visible,
+    streaming: isStreaming,
     contentRevision,
     entryIds,
     saved: viewState.scroll,
@@ -74,27 +93,17 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
     const frame = requestAnimationFrame(() => scroll.scrollToEntry(target.entryId))
     return () => { cancelAnimationFrame(frame); element?.removeAttribute("data-search-target") }
   }, [visible, props.revealTarget?.token, props.revealTarget?.entryId, contentRevision, scope.conversationId])
-  const lastId = visibleEntries.at(-1)?.id ?? null
-  const groups = groupEntries(visibleEntries)
-  const turnPrefix = lastId && localExecutionTurnPrefix(lastId)
-  // 本轮追加的用户指令会另起一组，但此前仍在运行的工具可以继续扫光。
-  const liveEntries = !visible ? [] : turnPrefix
-    ? visibleEntries.filter(entry => entry.id.startsWith(`${turnPrefix}:`))
-    : groups.at(-1) ?? []
-  // 按工具出现顺序选中第一个运行项，后启动的并行工具不抢焦点。
-  const runningTool = liveEntries.find(entry => entry.kind === "tool" && entry.status === "running")
-  const activeThought = liveEntries.find(entry => entry.kind === "reasoning" && entry.active)
-  const shimmerEntryId = (runningTool ?? activeThought)?.id
-  // 工具已结束、下一步还没到达时，整轮仍在执行；正文开始流式输出后由光标提示。
-  const shimmerStatus = visible && activity?.active === true && !shimmerEntryId
-    && !liveEntries.some(entry => isAssistant(entry) && entry.streaming)
-  const minimapItems = deriveMinimapItems(visibleEntries)
-  const toggleTool = (id: string) => {
-    onViewChange?.(scope, { kind: "tool", entryId: id, expanded: !viewState.expandedTools.includes(id) })
-  }
-  const toggleOutput = (id: string) => {
-    onViewChange?.(scope, { kind: "output", entryId: id, expanded: !viewState.expandedOutputs.includes(id) })
-  }
+  const minimapItems = useMemo(() => deriveMinimapItems(visibleEntries), [visibleEntries])
+  const viewActionRef = useRef({ scope, viewState, onViewChange })
+  viewActionRef.current = { scope, viewState, onViewChange }
+  const toggleTool = useCallback((id: string) => {
+    const cur = viewActionRef.current
+    cur.onViewChange?.(cur.scope, { kind: "tool", entryId: id, expanded: !cur.viewState.expandedTools.includes(id) })
+  }, [])
+  const toggleOutput = useCallback((id: string) => {
+    const cur = viewActionRef.current
+    cur.onViewChange?.(cur.scope, { kind: "output", entryId: id, expanded: !cur.viewState.expandedOutputs.includes(id) })
+  }, [])
   const timelineRef = useRef<HTMLDivElement | null>(null)
 
   return (
@@ -227,23 +236,11 @@ function isAgentGroupEntry(entry: ConversationTimelineEntry): boolean {
   return isAssistant(entry) || isAgentContinuation(entry)
 }
 
-function TimelineGroup({
-  revealEntryId,
-  entries,
-  lastId,
-  isNewEntry,
-  shimmerEntryId,
-  expandedTools,
-  expandedOutputs,
-  onToggleTool,
-  onToggleOutput,
-  onResolveImagePreview,
-  rendering,
-  activity,
-  shimmerStatus,
-  previousEntry,
-  hasCheckpointCard = false,
-}: {
+function touchesTimelineEntry(entries: readonly ConversationTimelineEntry[], id: string | null | undefined): boolean {
+  return Boolean(id && entries.some(entry => entry.id === id))
+}
+
+type TimelineGroupProps = {
   revealEntryId?: string
   entries: readonly ConversationTimelineEntry[]
   lastId: string | null
@@ -259,7 +256,55 @@ function TimelineGroup({
   shimmerStatus: boolean
   previousEntry?: ConversationTimelineEntry
   hasCheckpointCard?: boolean
-}): ReactElement {
+}
+
+function areTimelineGroupPropsEqual(prev: TimelineGroupProps, next: TimelineGroupProps): boolean {
+  if (prev.entries.length !== next.entries.length) return false
+  for (let i = 0; i < prev.entries.length; i += 1) {
+    if (prev.entries[i] !== next.entries[i]) return false
+  }
+  if (prev.expandedTools !== next.expandedTools
+    || prev.expandedOutputs !== next.expandedOutputs
+    || prev.onToggleTool !== next.onToggleTool
+    || prev.onToggleOutput !== next.onToggleOutput
+    || prev.onResolveImagePreview !== next.onResolveImagePreview
+    || prev.rendering !== next.rendering
+    || prev.activity !== next.activity
+    || prev.shimmerStatus !== next.shimmerStatus
+    || prev.hasCheckpointCard !== next.hasCheckpointCard
+    || prev.previousEntry !== next.previousEntry
+    || prev.isNewEntry !== next.isNewEntry) {
+    return false
+  }
+  if (prev.lastId !== next.lastId && (touchesTimelineEntry(prev.entries, prev.lastId) || touchesTimelineEntry(next.entries, next.lastId))) {
+    return false
+  }
+  if (prev.shimmerEntryId !== next.shimmerEntryId && (touchesTimelineEntry(prev.entries, prev.shimmerEntryId) || touchesTimelineEntry(next.entries, next.shimmerEntryId))) {
+    return false
+  }
+  if (prev.revealEntryId !== next.revealEntryId && (touchesTimelineEntry(prev.entries, prev.revealEntryId) || touchesTimelineEntry(next.entries, next.revealEntryId))) {
+    return false
+  }
+  return true
+}
+
+const TimelineGroup = memo(function TimelineGroup({
+  revealEntryId,
+  entries,
+  lastId,
+  isNewEntry,
+  shimmerEntryId,
+  expandedTools,
+  expandedOutputs,
+  onToggleTool,
+  onToggleOutput,
+  onResolveImagePreview,
+  rendering,
+  activity,
+  shimmerStatus,
+  previousEntry,
+  hasCheckpointCard = false,
+}: TimelineGroupProps): ReactElement {
   const agentGroup = entries.some(entry => isAgentContinuation(entry))
   const assistant = entries.find(isAssistant)
   if (!agentGroup && entries.length === 1) {
@@ -299,7 +344,7 @@ function TimelineGroup({
       {activity ? <ActivityStatus activity={activity} shimmer={shimmerStatus && !shimmerProcess} /> : null}
     </div>
   )
-}
+}, areTimelineGroupPropsEqual)
 
 function renderTimelineSegment({
   segment,
@@ -723,7 +768,7 @@ function UserMessageBody({
 
 type ToolEntry = Extract<ConversationTimelineEntry, { kind: "tool" }>
 
-function TimelineRow({
+const TimelineRow = memo(function TimelineRow({
   entry,
   hideDuration = false,
   shimmer = false,
@@ -821,7 +866,7 @@ function TimelineRow({
       {entry.description ? <span className="wb-conversation-interaction-history-desc">{entry.description}</span> : null}
     </div>
   )
-}
+})
 
 function messageDate(createdAtMs: number | undefined): Date | undefined {
   if (typeof createdAtMs !== "number") return

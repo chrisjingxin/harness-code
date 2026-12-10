@@ -16,9 +16,12 @@ import java.util.Map;
 @Conditional(MiddlewareConfig.ClusterStartCondition.class)
 public class KnowledgeIndexProjection {
     private static final int BATCH_SIZE = 16;
+    private static final int MAX_BATCHES_BEFORE_RETRY = 4;
     private final KnowledgeStore store;
     private final ElasticsearchMessageStoreAdapter search;
     private long cursor;
+    private int batchesSinceReset;
+    private boolean sawFailureInCycle;
 
     public KnowledgeIndexProjection(KnowledgeStore store, ElasticsearchMessageStoreAdapter search) {
         this.store = store;
@@ -34,9 +37,24 @@ public class KnowledgeIndexProjection {
                     "category", item.category(), "title", item.title(), "text", item.text());
             if (search.indexKnowledge(item.workspaceId(), item.knowledgeId(), item.version(), document)) {
                 store.markIndexed(item);
+            } else {
+                sawFailureInCycle = true;
             }
         }
-        // 单条索引数据长期失败时，也让后面的条目继续投影。下一轮扫回起点再试失败项。
-        cursor = pending.size() < BATCH_SIZE ? 0 : pending.getLast().rowId();
+        if (pending.size() < BATCH_SIZE) {
+            cursor = 0;
+            batchesSinceReset = 0;
+            sawFailureInCycle = false;
+        } else {
+            batchesSinceReset++;
+            if (sawFailureInCycle && batchesSinceReset >= MAX_BATCHES_BEFORE_RETRY) {
+                // 持续满批写入时仍按有界步长回扫起点，防止失败条目被永久饿死，同时不阻塞后续新条目推进。
+                cursor = 0;
+                batchesSinceReset = 0;
+                sawFailureInCycle = false;
+            } else {
+                cursor = pending.getLast().rowId();
+            }
+        }
     }
 }

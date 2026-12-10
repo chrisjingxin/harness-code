@@ -150,7 +150,28 @@ export function useLocalExecution(
     onTurnFinished, onSharingStopped, hooks,
   })
   const mounted = useRef(false)
+  const rafRef = useRef<number | null>(null)
   const [, refresh] = useReducer(revision => revision + 1, 0)
+
+  function flushRefresh(): void {
+    if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    refresh()
+  }
+
+  function scheduleRefresh(): void {
+    if (typeof requestAnimationFrame !== "function") {
+      refresh()
+      return
+    }
+    if (rafRef.current !== null) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      if (mounted.current) refresh()
+    })
+  }
 
   useLayoutEffect(() => {
     current.current = {
@@ -231,13 +252,13 @@ export function useLocalExecution(
       author: { id: flight.scope.accountId, displayName: current.current.ownerName },
     })
     if (flight.draftRevision !== undefined) current.current.onAccepted(flight.scope, conversationId, flight.draftRevision)
-    refresh()
+    flushRefresh()
   }
 
   function applyQueue(screen: Screen, queue: PromptQueueView): void {
     if (!mounted.current || (screen.queue && screen.queue.revision >= queue.revision)) return
     screen.queue = queue
-    refresh()
+    flushRefresh()
   }
 
   useEffect(() => {
@@ -246,7 +267,7 @@ export function useLocalExecution(
     void host?.listProviders?.().then(result => {
       if (!mounted.current || !result.ok) return
       providersRef.current = result.value
-      refresh()
+      flushRefresh()
     }).catch(() => {})
 
     const stop = host?.onNotice((notice: LocalExecutionNotice) => {
@@ -279,7 +300,7 @@ export function useLocalExecution(
             current.current.onTurnUploaded?.(notice.scope, notice.firstSequence, persisted)
           }
         }
-        refresh()
+        flushRefresh()
         return
       }
       if (!screen) return
@@ -287,7 +308,7 @@ export function useLocalExecution(
         const turnId = screen.contextTurns?.get(notice.requestId)
         if (turnId && screen.binding?.bindingId === notice.bindingId) {
           screen.timeline = applyAcpExecutionEvent(screen.timeline, { kind: "context-tool", turnId, tool: notice.tool })
-          refresh()
+          flushRefresh()
         }
         return
       }
@@ -299,7 +320,7 @@ export function useLocalExecution(
         if (screen.binding?.bindingId === notice.bindingId) {
           screen.timeline = applyAcpExecutionEvent(screen.timeline, { ...notice,
             author: { id: notice.scope.accountId, displayName: current.current.ownerName } })
-          refresh()
+          flushRefresh()
         }
         return
       }
@@ -307,7 +328,7 @@ export function useLocalExecution(
       if (notice.kind === "session-state") {
         if (screen.binding?.bindingId === notice.bindingId) {
           applySessionStateNotice(notice.scope, screen, notice.state)
-          refresh()
+          flushRefresh()
         } else if (!screen.binding) {
           // 主进程有时复用原绑定；准备回包到达后只消费所返回 bindingId 的状态。
           pushBufferedNotice(screen, notice.bindingId, { sessionState: notice.state })
@@ -318,7 +339,7 @@ export function useLocalExecution(
       if (notice.kind === "elicitation") {
         if (screen.binding?.bindingId === notice.bindingId) {
           applyElicitationNotice(notice.scope, notice.bindingId, screen, notice.request)
-          refresh()
+          flushRefresh()
         } else if (!screen.binding && notice.bindingId !== screen.retiredBindingId) {
           if (notice.request && !toConversationInteraction(notice.request)) {
             void host?.answerElicitation?.(notice.scope, notice.bindingId, notice.request.id, { action: "decline" }).catch(() => {})
@@ -353,7 +374,7 @@ export function useLocalExecution(
             screen.availability = notice.availability
             screen.directoryStatus = notice.availability.directoryStatus ?? screen.directoryStatus
             current.current.onTurnFinished?.(notice.scope)
-            refresh()
+            flushRefresh()
           }
         }
         return
@@ -369,7 +390,7 @@ export function useLocalExecution(
         screen.timeline = applyAcpExecutionEvent(screen.timeline, {
           kind: "permission", turnId: notice.turnId, request: notice.request,
         })
-        refresh()
+        flushRefresh()
         return
       }
       screen.timeline = applyAcpExecutionEvent(screen.timeline, notice.kind === "text"
@@ -390,10 +411,18 @@ export function useLocalExecution(
         current.current.onWorkspaceRefresh?.(flight.scope, notice.scope.conversationId)
         current.current.onTurnFinished?.(notice.scope)
       }
-      refresh()
+      if (notice.kind === "text" || notice.kind === "thought") {
+        scheduleRefresh()
+      } else {
+        flushRefresh()
+      }
     })
     return () => {
       mounted.current = false
+      if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
       stop?.()
       screens.current.clear()
     }

@@ -15,6 +15,7 @@ const BOTTOM_THRESHOLD_PX = 48
 interface TimelineScrollInput {
   readonly scope: ConversationScope
   readonly visible: boolean
+  readonly streaming?: boolean
   readonly contentRevision: number
   readonly entryIds: readonly string[]
   readonly saved: ConversationTimelineScroll
@@ -40,6 +41,8 @@ export function useTimelineScroll(input: TimelineScrollInput): TimelineScrollRes
   const changeRef = useRef(input.onChange)
   const entryIdsRef = useRef(input.entryIds)
   const visibleRef = useRef(false)
+  const streamingRef = useRef(Boolean(input.streaming))
+  const pendingPublishRef = useRef(false)
   const currentRevisionRef = useRef(input.contentRevision)
   const seenRevisionRef = useRef(input.saved.seenContentRevision)
   const suppliedSeenRef = useRef(input.saved.seenContentRevision)
@@ -74,7 +77,9 @@ export function useTimelineScroll(input: TimelineScrollInput): TimelineScrollRes
     const scroller = scrollerRef.current
     if (!scroller) return
     const wasVisible = visibleRef.current
+    const wasStreaming = streamingRef.current
     visibleRef.current = input.visible
+    streamingRef.current = Boolean(input.streaming)
 
     // 装配层重建版本时会清空已读基线；不要把新旧生命周期的版本互相比较。
     if (input.saved.seenContentRevision === null && suppliedSeenRef.current !== null) {
@@ -119,17 +124,30 @@ export function useTimelineScroll(input: TimelineScrollInput): TimelineScrollRes
         setProgrammedTop(scroller, scroller.scrollHeight)
         setShowBottomButton(false)
         setHasNewOutput(false)
-        publish(scroller, true)
+        if (input.streaming) {
+          pendingPublishRef.current = true
+        } else {
+          pendingPublishRef.current = false
+          publish(scroller, true)
+        }
       } else {
         setShowBottomButton(true)
         setHasNewOutput(true)
       }
     } else if (noBaseline) {
       setHasNewOutput(false)
+      if (input.streaming) {
+        pendingPublishRef.current = true
+      } else {
+        pendingPublishRef.current = false
+        publish(scroller, followingRef.current)
+      }
+    } else if (wasStreaming && !input.streaming && pendingPublishRef.current) {
+      pendingPublishRef.current = false
       publish(scroller, followingRef.current)
     }
     visibleIdsRef.current = entryIdsRef.current
-  }, [input.visible, input.contentRevision, input.saved, publish, setProgrammedTop])
+  }, [input.visible, input.streaming, input.contentRevision, input.saved, publish, setProgrammedTop])
 
   const onScroll = useCallback(() => {
     const scroller = scrollerRef.current

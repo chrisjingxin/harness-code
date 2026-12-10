@@ -1,5 +1,5 @@
 /** 代码块：当前原文 → 可选高亮或 Diff → 用户主动复制；不直接访问宿主。 */
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { IconCheck, IconCopy, IconTextWrap } from "@tabler/icons-react"
 import { renderSpans, sliceSpansPerLine } from "./render-spans.js"
@@ -9,7 +9,7 @@ import { useSyntaxHighlight } from "./syntax/use-syntax-highlight.js"
 import type { CodeBlockProps } from "./types.js"
 
 /** 显示原文并通过显式动作复制；缺少能力或复制失败时仍可手动选择。 */
-export function CodeBlock({ code, language = "", actions }: CodeBlockProps): ReactElement {
+export const CodeBlock = memo(function CodeBlock({ code, language = "", actions }: CodeBlockProps): ReactElement {
   const canonical = resolveLanguage(language)
   const diff = isDiff(language, code)
   const effectiveLanguage = diff
@@ -53,6 +53,11 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
     timer.current = setTimeout(() => setCopyStatus("idle"), 1500)
   }
 
+  const highlightedSpans = highlight.status === "highlighted" ? highlight.spans : null
+  const renderedBody = useMemo(
+    () => (diff ? renderDiff(code) : renderCodeLines(code, highlightedSpans)),
+    [diff, code, highlightedSpans],
+  )
   const label = effectiveLanguage ?? (language || "文本")
   return <div className="code-block" data-wrap={wrap || undefined} data-line-numbers={!diff || undefined}>
     <div className="code-block-header">
@@ -75,12 +80,12 @@ export function CodeBlock({ code, language = "", actions }: CodeBlockProps): Rea
       </div>
     </div>
     <div className="code-block-body"><pre className="code-block-pre"><code data-language={language || undefined} className="wb-syntax">
-      {diff ? renderDiff(code) : renderCodeLines(code, highlight.status === "highlighted" ? highlight.spans : null)}
+      {renderedBody}
     </code></pre></div>
     <span className="wb-sr-only" role="status" aria-live="polite">{copyStatus === "copied" ? "代码已复制" : copyStatus === "failed" ? "复制失败，请手动选择代码" : ""}</span>
     {copyStatus === "failed" && <span className="code-block-error">复制失败，请手动选择代码</span>}
   </div>
-}
+})
 
 function isDiff(language: string, code: string): boolean {
   return ["diff", "patch", "udiff", "unified-diff"].includes(language.trim().toLowerCase()) || /^(?:diff --git |@@ .* @@|\+\+\+ |--- )/m.test(code)

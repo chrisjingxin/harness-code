@@ -14,6 +14,7 @@ const MAX_BYTES = 32 * 1024 * 1024
 type TreeEntry = { mode: string; oid: string }
 type CurrentEntry = TreeEntry & { stat: Stats }
 export type CapturedTree = { tree: string; files: Map<string, CurrentEntry> }
+const lastCapturedByRoot = new Map<string, Map<string, CurrentEntry>>()
 
 function checkedPath(path: string): string {
   if (!validRelativePath(path)) throw new Error("快照含无法安全处理的 Git 路径。")
@@ -81,48 +82,101 @@ export async function captureCheckpointTree(repo: GitRepository, deadline = Date
     if (candidates.size > MAX_GIT_FILES) throw new Error("文件数量超出快照上限。")
 
     const parents = new Set<string>()
-    const files: { path: string; stat: Stats; mode: string; copy: string }[] = []
-    let bytes = 0
-    for (const path of candidates) {
+    const pathList = [...candidates]
+    for (const path of pathList) {
       timeLeft()
       const absolute = root.relativePath(path)
       root.assertReadable(absolute, [gitDir, commonDir])
       await checkParents(repo, absolute, parents)
-      const info = await fileInfo(absolute)
-      if (!info) continue
-      if (!info.isFile() && !info.isSymbolicLink()) throw new Error("工作树包含无法记录的特殊文件。")
-      bytes += info.size
-      if (bytes > MAX_BYTES) throw new Error("文件数据超出 32 MiB 快照上限。")
-      const data = info.isSymbolicLink()
-        ? await readlink(absolute, { encoding: "buffer" })
-        : await root.readRegular(absolute, info.size, [gitDir, commonDir], info)
-      const copy = join(temp, String(files.length))
-      await writeFile(copy, data, { flag: "wx" })
-      files.push({ path, stat: info, mode: info.isSymbolicLink() ? "120000" : info.mode & 0o100 ? "100755" : "100644", copy })
+    }
+
+    const prevCaptured = lastCapturedByRoot.get(root.path)
+    const stagedMeta: { path: string; absolute: string; stat: Stats; mode: string; reusableOid?: string }[] = []
+    let bytes = 0
+    for (let offset = 0; offset < pathList.length; offset += 16) {
+      timeLeft()
+      const batch = pathList.slice(offset, offset + 16)
+      const infos = await Promise.all(batch.map(async path => {
+        const absolute = root.relativePath(path)
+        const info = await fileInfo(absolute)
+        return { path, absolute, info }
+      }))
+      for (const { path, absolute, info } of infos) {
+        if (!info) continue
+        if (!info.isFile() && !info.isSymbolicLink()) throw new Error("工作树包含无法记录的特殊文件。")
+        bytes += info.size
+        if (bytes > MAX_BYTES) throw new Error("文件数据超出 32 MiB 快照上限。")
+        const mode = info.isSymbolicLink() ? "120000" : info.mode & 0o100 ? "100755" : "100644"
+        const prev = prevCaptured?.get(path)
+        const reusableOid = prev && prev.mode === mode && sameFileVersion(prev.stat, info) ? prev.oid : undefined
+        stagedMeta.push({ path, absolute, stat: info, mode, reusableOid })
+      }
+    }
+
+    const candidateReuse = stagedMeta.filter(item => item.reusableOid !== undefined)
+    const verifiedReusableOids = new Set<string>()
+    if (candidateReuse.length > 0) {
+      const uniqueOids = [...new Set(candidateReuse.map(item => item.reusableOid!))]
+      const batchInput = Buffer.from(uniqueOids.map(oid => `${oid}\n`).join(""), "utf8")
+      const checkRes = await gitCommand(root.path, ["cat-file", "--batch-check"], { input: batchInput, timeout: timeLeft(), maxBuffer: 2 * 1024 * 1024 })
+      if (checkRes.state === "exited" && checkRes.code === 0) {
+        const lines = gitText(checkRes.stdout).split(/\r?\n/)
+        for (let i = 0; i < uniqueOids.length; i += 1) {
+          const line = lines[i] ?? ""
+          const oid = uniqueOids[i]!
+          if (line.startsWith(`${oid} blob `)) verifiedReusableOids.add(oid)
+        }
+      }
+    }
+
+    const toHash: { path: string; stat: Stats; mode: string; copy: string }[] = []
+    const captured = new Map<string, CurrentEntry>()
+    const dirtyMeta = stagedMeta.filter(item => !item.reusableOid || !verifiedReusableOids.has(item.reusableOid))
+    for (const item of stagedMeta) {
+      if (item.reusableOid && verifiedReusableOids.has(item.reusableOid)) {
+        captured.set(item.path, { stat: item.stat, mode: item.mode, oid: item.reusableOid })
+      }
+    }
+    for (let offset = 0; offset < dirtyMeta.length; offset += 16) {
+      timeLeft()
+      const batch = dirtyMeta.slice(offset, offset + 16)
+      await Promise.all(batch.map(async (item, idx) => {
+        const data = item.stat.isSymbolicLink()
+          ? await readlink(item.absolute, { encoding: "buffer" })
+          : await root.readRegular(item.absolute, item.stat.size, [gitDir, commonDir], item.stat)
+        const copy = join(temp, String(offset + idx))
+        await writeFile(copy, data, { flag: "wx" })
+        toHash.push({ path: item.path, stat: item.stat, mode: item.mode, copy })
+      }))
     }
 
     const objects: string[] = []
-    for (let offset = 0; offset < files.length; offset += 100) {
-      const batch = files.slice(offset, offset + 100)
+    for (let offset = 0; offset < toHash.length; offset += 100) {
+      const batch = toHash.slice(offset, offset + 100)
       const output = gitLine(await run(["hash-object", "-w", "--no-filters", "--", ...batch.map(item => item.copy)]))
       objects.push(...output.split("\n"))
     }
-    if (objects.length !== files.length || objects.some(oid => !objectId.test(oid))) throw new Error("Git 快照对象不完整。")
-    const captured = new Map<string, CurrentEntry>()
-    const indexRows = files.map(({ path, stat, mode }, i) => {
-      const oid = objects[i]
-      captured.set(path, { stat, mode, oid })
-      return mode + " " + oid + "\t" + path + "\0"
-    })
+    if (objects.length !== toHash.length || objects.some(oid => !objectId.test(oid))) throw new Error("Git 快照对象不完整。")
+    for (let i = 0; i < toHash.length; i += 1) {
+      const item = toHash[i]!
+      captured.set(item.path, { stat: item.stat, mode: item.mode, oid: objects[i]! })
+    }
+    const indexRows = [...captured.entries()].map(([path, entry]) => `${entry.mode} ${entry.oid}\t${path}\0`)
     await run(["read-tree", "--empty"])
-    if (files.length) await run(["update-index", "-z", "--index-info"], Buffer.from(indexRows.join("")))
+    if (indexRows.length) await run(["update-index", "-z", "--index-info"], Buffer.from(indexRows.join("")))
     const tree = gitLine(await run(["write-tree"]))
     if (!objectId.test(tree)) throw new Error("Git 快照树无效。")
     await root.verify()
-    for (const [path, { stat }] of captured) {
+    const capturedEntries = [...captured.entries()]
+    for (let offset = 0; offset < capturedEntries.length; offset += 16) {
       timeLeft()
-      if (!sameFileVersion(stat, await lstat(root.relativePath(path)))) throw new Error("文件在快照期间已变化。")
+      const batch = capturedEntries.slice(offset, offset + 16)
+      await Promise.all(batch.map(async ([path, { stat }]) => {
+        if (!sameFileVersion(stat, await lstat(root.relativePath(path)))) throw new Error("文件在快照期间已变化。")
+      }))
     }
+    if (lastCapturedByRoot.size >= 8) lastCapturedByRoot.delete(lastCapturedByRoot.keys().next().value!)
+    lastCapturedByRoot.set(root.path, captured)
     return { tree, files: captured }
   } finally { await rm(temp, { recursive: true, force: true }).catch(() => {}) }
 }

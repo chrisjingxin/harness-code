@@ -37,6 +37,8 @@ public final class ElasticsearchMessageStoreAdapter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ElasticsearchMessageStoreAdapter.class);
     private static final int MAX_STRICT_PAGE_SIZE = 500;
+    /** 维护批量写每条文档都会调用，构造 JsonMapper 会重建序列化器缓存，必须复用单例。 */
+    private static final JsonMapper SEARCH_JSON = JsonMapper.builder().build();
 
     private final EsMessageRequests requests;
     private final OkHttpClient http;
@@ -330,7 +332,11 @@ public final class ElasticsearchMessageStoreAdapter {
         boolean prepared;
         try { prepared = new SearchIndexMaintenance(this).mappingPrepared(index); }
         catch (RuntimeException unavailable) { prepared = false; }
-        preparedIndices.put(index, new PreparedAt(prepared, System.currentTimeMillis() + 2000));
+        // 已准备好的映射不会被任何路径撤销（prepare 只增字段），所以 true 可以缓存整个进程期，
+        // 避免每 2 秒一次 ES mapping GET（每天 43,200 次）。false 仍保留短过期，
+        // 这样维护窗口执行 prepare 之后能很快被重新探测到。
+        long expiresAt = prepared ? Long.MAX_VALUE : System.currentTimeMillis() + 2000;
+        preparedIndices.put(index, new PreparedAt(prepared, expiresAt));
         return prepared;
     }
     private String projected(String index, JsonNode document) {
@@ -341,7 +347,7 @@ public final class ElasticsearchMessageStoreAdapter {
         return new Message(source.path("messageId").asString(), source.path("workspaceId").asString(), source.path("conversationId").asString(),
                 source.path("type").asString(), source.path("sequence").asLong(), source.path("payload").asString(), source.path("occurredAtMs").asLong());
     }
-    static String searchJson(Object value) { return JsonMapper.builder().build().writeValueAsString(value); }
+    static String searchJson(Object value) { return SEARCH_JSON.writeValueAsString(value); }
     /** 搜索与管理都沿现有 HTTP 连接；超时/分片失败不能伪装成空结果。 */
     JsonNode searchExchange(String method, String index, String suffix, Object body) {
         return searchExecute(requests.searchMaintenance(method, index, suffix, body == null ? null : json.writeValueAsString(body), false));

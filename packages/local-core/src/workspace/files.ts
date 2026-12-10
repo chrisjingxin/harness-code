@@ -2,10 +2,11 @@
  * 【功能定义】文件树浏览、@ 候选文件检索与只读正文预览实现。
  * 【协作边界】所有操作都在 `ProjectRoot` 校验与 `.git`/敏感目录保护边界内执行；内容缓存由上层调用方管理。
  */
+import type { Stats } from "node:fs"
 import { lstat, opendir, realpath, stat } from "node:fs/promises"
 import { posix, resolve } from "node:path"
 import { digest, gitCommand, gitText, utf8 } from "./git-command.js"
-import { detectGitRoot } from "./git-state.js"
+import { detectGitRoot, probeGitRoot } from "./git-state.js"
 import { ProjectRoot, filesystemError, sameFileVersion, validRelativePath } from "./root.js"
 import { ProjectServiceError } from "./types.js"
 import type { ProjectCandidates, ProjectDirectory, ProjectEntry, ProjectPreview } from "./types.js"
@@ -19,6 +20,7 @@ const MAX_PREVIEW_LINES = 2_000
 const MAX_LINE_CHARS = 20_000
 const ignored = new Set([".git", "node_modules", ".venv", "__pycache__", ".cache", "dist", "build", "coverage"])
 const ranks = { directory: 0, file: 1, symlink: 2 }
+const zhCollator = new Intl.Collator("zh", { numeric: true, sensitivity: "base" })
 const languageAliases = new Map(Object.entries({
   js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", mts: "typescript", cts: "typescript",
   jsonc: "json", py: "python", sh: "bash", shell: "bash", zsh: "bash", h: "c", cc: "cpp", cxx: "cpp",
@@ -35,11 +37,12 @@ function entry(path: string, kind: ProjectEntry["kind"]): ProjectEntry {
   return { path, name: posix.basename(path), kind, expandable: kind === "directory" }
 }
 
-function compare(left: ProjectEntry, right: ProjectEntry): number {
+export function compareProjectEntries(left: ProjectEntry, right: ProjectEntry): number {
   return ranks[left.kind] - ranks[right.kind]
-    || left.name.localeCompare(right.name, "zh", { numeric: true, sensitivity: "base" })
+    || zhCollator.compare(left.name, right.name)
     || (left.path < right.path ? -1 : Number(left.path !== right.path))
 }
+const compare = compareProjectEntries
 
 function parent(path: string): string {
   return posix.dirname(path) === "." ? "" : posix.dirname(path)
@@ -62,6 +65,12 @@ function decodePreview(bytes: Buffer, truncated: boolean): string {
 }
 
 export class ProjectFiles {
+  #gitIndexCache: {
+    indexStat: Stats | null
+    checkedAtMs: number
+    entries: readonly ProjectEntry[]
+    truncated: boolean
+  } | null = null
   constructor(private readonly root: ProjectRoot) {}
 
   async listDirectory(directory = "", cursor?: string): Promise<ProjectDirectory> {
@@ -87,11 +96,12 @@ export class ProjectFiles {
       throw new ProjectServiceError("limit-exceeded", "文件候选查询超出限制。")
     }
     await this.root.verify()
-    const { isGitRepository, protectedPaths } = await detectGitRoot(this.root.path)
+    const probed = await probeGitRoot(this.root.path)
+    const { isGitRepository, protectedPaths } = probed
     await this.resolveDirectory(directory, protectedPaths)
     const term = query.trim()
     const source = term
-      ? (isGitRepository ? await this.gitIndex(protectedPaths, directory) : null) ?? await this.scanTree(protectedPaths, directory)
+      ? (isGitRepository ? await this.gitIndex(protectedPaths, directory, probed.indexPath) : null) ?? await this.scanTree(protectedPaths, directory)
       : await this.scanDirectory(directory, protectedPaths)
     const matches = term
       ? source.entries.filter(item => item.kind !== "directory").map(item => ({
@@ -211,34 +221,66 @@ export class ProjectFiles {
     return { entries, truncated }
   }
 
-  private async gitIndex(protectedPaths: readonly string[], scopeDir = ""): Promise<Index | null> {
-    const result = await gitCommand(this.root.path, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
-      timeout: 5_000, maxBuffer: 16 * 1024 * 1024,
-    })
-    if (result.state !== "exited" || result.code !== 0) return null
-    const entries: ProjectEntry[] = []
-    for (const file of gitText(result.stdout).split("\0").filter(Boolean)) {
-      if (!validRelativePath(file) || hasIgnoredSegment(file)) continue
-      if (scopeDir && file !== scopeDir && !file.startsWith(`${scopeDir}/`)) continue
-      try {
-        this.root.assertReadable(this.root.relativePath(file), protectedPaths)
-      } catch {
-        continue
-      }
-      if (entries.length === MAX_INDEX_ROWS) {
-        return { entries, truncated: true }
-      }
-      entries.push(entry(file, "file"))
+  private async gitIndex(protectedPaths: readonly string[], scopeDir = "", indexPath = ""): Promise<Index | null> {
+    let curIndexStat: Stats | null = null
+    if (indexPath) {
+      curIndexStat = await lstat(indexPath).catch(() => null)
     }
-    return { entries, truncated: false }
+    const now = Date.now()
+    const cached = this.#gitIndexCache
+    let allEntries: readonly ProjectEntry[]
+    let truncated: boolean
+    if (cached && now - cached.checkedAtMs < 2_500
+      && ((cached.indexStat && curIndexStat && sameFileVersion(cached.indexStat, curIndexStat))
+        || (!cached.indexStat && !curIndexStat))) {
+      allEntries = cached.entries
+      truncated = cached.truncated
+    } else {
+      const result = await gitCommand(this.root.path, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+        timeout: 5_000, maxBuffer: 16 * 1024 * 1024,
+      })
+      if (result.state !== "exited" || result.code !== 0) return null
+      const built: ProjectEntry[] = []
+      truncated = false
+      for (const file of gitText(result.stdout).split("\0").filter(Boolean)) {
+        if (!validRelativePath(file) || hasIgnoredSegment(file)) continue
+        try {
+          this.root.assertReadable(this.root.relativePath(file), protectedPaths)
+        } catch {
+          continue
+        }
+        if (built.length === MAX_INDEX_ROWS) {
+          truncated = true
+          break
+        }
+        built.push(entry(file, "file"))
+      }
+      allEntries = built
+      this.#gitIndexCache = { indexStat: curIndexStat, checkedAtMs: now, entries: allEntries, truncated }
+    }
+    if (!scopeDir) return { entries: [...allEntries], truncated }
+    const prefix = `${scopeDir}/`
+    return {
+      entries: allEntries.filter(item => item.path === scopeDir || item.path.startsWith(prefix)),
+      truncated,
+    }
   }
 
   private async classify(rows: ProjectEntry[], protectedPaths: readonly string[]): Promise<ProjectEntry[]> {
     const result: ProjectEntry[] = []
+    const dirChecks = new Map<string, Promise<void>>()
+    const verifyParent = (dir: string): Promise<void> => {
+      let check = dirChecks.get(dir)
+      if (!check) {
+        check = this.root.resolveReadable(dir, protectedPaths, true).then(() => undefined)
+        dirChecks.set(dir, check)
+      }
+      return check
+    }
     for (let offset = 0; offset < rows.length; offset += 32) {
       const batch = await Promise.all(rows.slice(offset, offset + 32).map(async item => {
         try {
-          await this.root.resolveReadable(parent(item.path), protectedPaths, true)
+          await verifyParent(parent(item.path))
           const info = await lstat(this.root.relativePath(item.path))
           if (info.isSymbolicLink()) return entry(item.path, "symlink")
           return info.isDirectory() || info.isFile() ? item : null

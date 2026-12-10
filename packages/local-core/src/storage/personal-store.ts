@@ -251,30 +251,70 @@ function requiresWorkspaceMembership(
   return key.kind === "workspace" || key.kind === "projectNavigation" || key.kind === "projectDraft"
 }
 
-/** 超过安全阈值时从最旧消息起裁剪正文缓存，保证阅读位置与草稿永远可正常落盘。 */
-function enforceConversationBudget(value: ConversationPersonal): ConversationPersonal {
-  const cloned = structuredClone(value)
-  if (!cloned.syncCache || cloned.syncCache.messages.length === 0) return cloned
-  if (Buffer.byteLength(JSON.stringify(cloned), "utf8") <= SAFE_CACHE_BYTES) return cloned
-  const messages = [...cloned.syncCache.messages]
-  let truncated = Boolean(cloned.syncCache.cacheTruncated)
-  while (messages.length > 0) {
-    const candidate: ConversationPersonal = {
-      ...cloned,
-      syncCache: { ...cloned.syncCache, messages, cacheTruncated: true },
-    }
-    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= SAFE_CACHE_BYTES) {
-      return candidate
-    }
-    // 按步进加速裁剪长历史，避免超多条消息下重复 JSON 序列化阻塞事件循环。
-    const drop = messages.length > 200 ? Math.ceil(messages.length / 4) : 1
-    messages.splice(0, drop)
-    truncated = true
+function sameSyncCache(
+  left: ConversationPersonal["syncCache"],
+  right: ConversationPersonal["syncCache"],
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  if (left.syncedSequence !== right.syncedSequence
+    || left.syncedAtMs !== right.syncedAtMs
+    || Boolean(left.cacheTruncated) !== Boolean(right.cacheTruncated)
+    || left.messages.length !== right.messages.length) {
+    return false
   }
-  return {
-    ...cloned,
-    syncCache: { ...cloned.syncCache, messages: [], cacheTruncated: truncated },
+  for (let i = 0; i < left.messages.length; i += 1) {
+    const a = left.messages[i]!
+    const b = right.messages[i]!
+    if (a === b) continue
+    if (a.sequence !== b.sequence || a.type !== b.type || a.occurredAtMs !== b.occurredAtMs || a.payload !== b.payload) {
+      return false
+    }
   }
+  return true
+}
+
+/**
+ * 超过安全阈值时从最旧消息起裁剪正文缓存，保证阅读位置与草稿永远可正常落盘。
+ * 从最新消息倒序累加单条 JSON 字节长度一次确定裁剪边界，避免在循环中反复序列化整份缓存。
+ */
+export function enforceConversationBudget(value: ConversationPersonal): ConversationPersonal {
+  if (!value.syncCache || value.syncCache.messages.length === 0) return structuredClone(value)
+  if (Buffer.byteLength(JSON.stringify(value), "utf8") <= SAFE_CACHE_BYTES) {
+    return structuredClone(value)
+  }
+
+  const messages = value.syncCache.messages
+  const baseShellBytes = Buffer.byteLength(
+    JSON.stringify({
+      ...value,
+      syncCache: { ...value.syncCache, messages: [], cacheTruncated: true },
+    }),
+    "utf8",
+  )
+
+  let usedBytes = 0
+  let kept = 0
+  let cutIndex = messages.length
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msgBytes = Buffer.byteLength(JSON.stringify(messages[i]), "utf8")
+    const extra = msgBytes + (kept > 0 ? 1 : 0)
+    if (baseShellBytes + usedBytes + extra > SAFE_CACHE_BYTES) break
+    usedBytes += extra
+    kept += 1
+    cutIndex = i
+  }
+
+  const keptMessages = cutIndex === messages.length ? [] : structuredClone([...messages.slice(cutIndex)])
+  const base = structuredClone({ ...value, syncCache: null })
+  const candidate: ConversationPersonal = {
+    ...base,
+    syncCache: { ...structuredClone({ ...value.syncCache, messages: [] }), messages: keptMessages, cacheTruncated: true },
+  }
+  while (keptMessages.length > 0 && Buffer.byteLength(JSON.stringify(candidate), "utf8") > SAFE_CACHE_BYTES) {
+    keptMessages.shift()
+  }
+  return candidate
 }
 
 /** 每个窗口持有独立授权代次；数据文件名由宿主对服务域和完整范围计算。 */
@@ -495,6 +535,9 @@ export class PersonalStore {
     try {
       const entry = await this.#entry(authorized.name, key.kind)
       if (!this.#current(authorized.identity)) return fail("账号已变化，个人视图未保存。")
+      const previousSyncCache = key.kind === "conversation"
+        ? ((entry.data as ConversationPersonal | null)?.syncCache ?? null)
+        : null
       if ((revision as number) < entry.revision) return ok(null)
       if ((revision as number) > entry.revision) {
         const title = key.kind === "conversation" ? (entry.data as ConversationPersonal | null)?.customTitle : undefined
@@ -504,7 +547,8 @@ export class PersonalStore {
         entry.data = next
       }
       while (entry.flushed < (revision as number)) await this.#write(authorized.name, entry)
-      if (key.kind === "conversation" && (candidate as ConversationPersonal).syncCache && this.#current(authorized.identity)) {
+      const nextSyncCache = key.kind === "conversation" ? ((candidate as ConversationPersonal).syncCache ?? null) : null
+      if (key.kind === "conversation" && nextSyncCache && !sameSyncCache(previousSyncCache, nextSyncCache) && this.#current(authorized.identity)) {
         for (const listener of this.#cacheListeners) { try { listener({ key: structuredClone(key), revision: revision as number }) } catch { /* 搜索投影故障不改变保存结果。 */ } }
       }
       return ok(null)
@@ -552,16 +596,22 @@ export class PersonalStore {
     const name = "prompt-queue-" + result.value.name
     try {
       const entry = await this.#entry(name, "promptQueue")
+      while (entry.writing) await entry.writing
       if (!this.#current(identity)) return fail("账号已变化，请重新登录。")
       if (next === undefined) return ok(structuredClone((entry.data as PromptQueueRecord | null) ?? { items: [] }))
       if (!validatePromptQueue(next) || Buffer.byteLength(JSON.stringify(next)) > MAX_PROMPT_QUEUE_BYTES) {
         return fail("待发队列超出容量，请移除部分消息或附件。")
       }
       const revision = entry.revision + 1
-      await this.#writeRecord(name, revision, next)
-      entry.data = structuredClone(next)
-      entry.revision = entry.flushed = revision
-      return this.#current(identity) ? ok(next) : fail("账号已变化，请重新登录。")
+      const cloned = structuredClone(next)
+      // 同步占用 entry.writing 串行队列并更新 flushed，确保并发写入线性化且 flush() 能等待落盘完成。
+      const write = this.#writeRecord(name, revision, cloned).then(() => {
+        entry.data = cloned
+        entry.revision = entry.flushed = revision
+      })
+      entry.writing = write.catch(() => {}).finally(() => { entry.writing = null })
+      await write
+      return this.#current(identity) ? ok(structuredClone(cloned)) : fail("账号已变化，请重新登录。")
     } catch { return fail("无法读写待发队列，请检查应用数据目录。") }
   }
 
