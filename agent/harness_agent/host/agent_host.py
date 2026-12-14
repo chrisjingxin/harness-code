@@ -199,6 +199,7 @@ from harness_agent.threads.context_lifecycle import (
     ContextRefreshError,
 )
 from harness_agent.threads.deferred_store import ThreadDeferredToolStore
+from harness_agent.threads.prefix_window import ThreadPrefixWindowStore
 from harness_agent.threads.snapshots import ThreadSnapshotStore
 from harness_agent.threads.thread_persistence import (
     ThreadPersistence,
@@ -563,6 +564,8 @@ class AgentHost:
         self._snapshot_store = ThreadSnapshotStore()
         # Deferred 工具 reveal 状态按 Thread 隔离存储于 Host 生命周期内。
         self._deferred_tool_store = ThreadDeferredToolStore()
+        # 压缩窗口内的系统提示词与工具列表前缀冻结状态（按 Thread 隔离）。
+        self._prefix_window_store = ThreadPrefixWindowStore()
         # 文件工具指标同样只保留在 Host；它不携带任何源码、路径或 Snapshot 句柄。
         self._file_tool_metrics = FileToolMetrics()
         self._git_checkpoints = GitCheckpointService()
@@ -6648,6 +6651,7 @@ class AgentHost:
             delegation_policy=spec.effective_policy.delegation,
             snapshot_store=self._snapshot_store,
             deferred_tool_store=self._deferred_tool_store,
+            prefix_window_store=self._prefix_window_store,
             approval_presentations=run.approval_presentations,
             # 与 Coordinator 共享同一对象：预检写入，生成审批 payload 时读取。
             tool_call_ids=run.tool_call_ids,

@@ -1117,31 +1117,38 @@ async def _run_defer_graph(
 
 
 async def test_defer_tools_hides_then_reveals_on_search():
-    """defer 开启：deferred/MCP 工具初始不绑定，tool_search 命中后下一轮可调用。"""
+    """P0-1：强制延迟开启时绑定工具跨轮保持冻结，通过 tool_search + mcp_invoke 调用。"""
     first = AIMessage(
         content="",
         tool_calls=[{"name": "tool_search", "args": {"query": "server_a"}, "id": "t1"}],
     )
     second = AIMessage(
         content="",
-        tool_calls=[{"name": "server_a_tool", "args": {"x": "hi"}, "id": "t2"}],
+        tool_calls=[
+            {
+                "name": "mcp_invoke",
+                "args": {"tool_name": "server_a_tool", "arguments": {"x": "hi"}},
+                "id": "t2",
+            }
+        ],
     )
     bindings, system_contents, messages = await _run_defer_graph(
         defer=True,
         messages=[first, second, AIMessage(content="done")],
     )
 
-    # 第 1 轮只有常驻工具；MCP 与 deferred 内置（lsp 等）均不绑定。
+    # 窗口内全程只含常驻工具（含 mcp_invoke 与 tool_search），MCP 与 deferred 内置保持延迟。
     assert "server_a_tool" not in bindings[0]
     assert "server_b_tool" not in bindings[0]
     assert "lsp" not in bindings[0]
     assert "tool_search" in bindings[0]
-    # 搜索命中后下一轮绑定包含该工具，未命中的仍隐藏。
-    assert "server_a_tool" in bindings[1]
-    assert "server_b_tool" not in bindings[1]
-    # 模型直接调用成功，且 prompt 含 deferred 摘要与内置名单。
-    assert any(m.type == "tool" and m.name == "server_a_tool" for m in messages)
-    assert any("以下工具默认未加载" in content for content in system_contents)
+    assert "mcp_invoke" in bindings[0]
+    # 核心 P0-1a 修复：tool_search 后绑定的工具列表保持 100% 字节/名称一致，绝不扩张破坏 Prefix Cache。
+    assert bindings[1] == bindings[0]
+    # 模型通过 mcp_invoke 成功执行延迟工具，且系统目录含 <deferred_tool_catalog> 与 lsp/web_search。
+    invoke_msgs = [m for m in messages if m.type == "tool" and m.name == "mcp_invoke"]
+    assert any("server_a_tool handled hi" in str(m.content) for m in invoke_msgs)
+    assert any("<deferred_tool_catalog>" in content for content in system_contents)
     assert any(
         "lsp" in content and "web_search" in content
         for content in system_contents
@@ -1158,7 +1165,7 @@ async def test_defer_tools_off_binds_everything():
     assert "server_a_tool" in bindings[0]
     assert "server_b_tool" in bindings[0]
     assert "lsp" in bindings[0]
-    assert not any("以下工具默认未加载" in content for content in system_contents)
+    assert not any("<deferred_tool_catalog>" in content for content in system_contents)
 
 
 async def test_defer_hidden_tools_not_searchable_in_capability_view():
@@ -1250,10 +1257,10 @@ async def test_defer_hidden_tools_not_searchable_in_capability_view():
     tool_node = agent.nodes["tools"].bound
     # 被能力视图隐藏的 web_search 不可搜索到。
     hidden = json.loads(tool_node.tools_by_name["tool_search"].func("网络搜索"))
-    assert hidden["results"] == []
+    assert "web_search" not in [item["name"] for item in hidden["results"]]
     # 未被隐藏的 deferred 内置（lsp）仍可搜索。
     visible = json.loads(tool_node.tools_by_name["tool_search"].func("代码智能"))
-    assert [item["name"] for item in visible["results"]] == ["lsp"]
+    assert "lsp" in [item["name"] for item in visible["results"]]
     # 摘要不列出被隐藏工具。
     assert not any("web_search" in content for content in model.system_contents)
 
@@ -1292,7 +1299,7 @@ async def test_defer_tools_isolated_across_multiple_threads():
     # 1. 创建共享图
     mcp_tools = [_mcp("server_a_tool", "A 工具"), _mcp("server_b_tool", "B 工具")]
 
-    # 预置消息：Thread A 搜索并调用 server_a_tool；Thread B 仅说 done
+    # 预置消息：Thread A 搜索并通过 mcp_invoke 调用 server_a_tool；Thread B 仅说 done
     messages_a = [
         AIMessage(
             content="",
@@ -1300,7 +1307,13 @@ async def test_defer_tools_isolated_across_multiple_threads():
         ),
         AIMessage(
             content="",
-            tool_calls=[{"name": "server_a_tool", "args": {"x": "hi"}, "id": "t2"}],
+            tool_calls=[
+                {
+                    "name": "mcp_invoke",
+                    "args": {"tool_name": "server_a_tool", "arguments": {"x": "hi"}},
+                    "id": "t2",
+                }
+            ],
         ),
         AIMessage(content="done_a"),
     ]
@@ -1321,14 +1334,18 @@ async def test_defer_tools_isolated_across_multiple_threads():
     )
 
     # 运行 Thread A
-    await agent.ainvoke(
+    res_a = await agent.ainvoke(
         {"messages": []},
         config={"configurable": {"thread_id": "thread-A"}},
     )
 
-    # Thread A 第 1 轮不含 server_a_tool，第 2 轮包含 server_a_tool
+    # Thread A 全程冻结绑定（第 1 轮与第 2 轮一致），延迟工具经 mcp_invoke 成功执行
     assert "server_a_tool" not in model.bindings[0]
-    assert "server_a_tool" in model.bindings[1]
+    assert model.bindings[1] == model.bindings[0]
+    assert any(
+        m.type == "tool" and m.name == "mcp_invoke" and "server_a_tool handled hi" in str(m.content)
+        for m in res_a["messages"]
+    )
 
     # 记录当前已绑定的轮次数
     rounds_before_b = len(model.bindings)
@@ -1339,12 +1356,13 @@ async def test_defer_tools_isolated_across_multiple_threads():
         config={"configurable": {"thread_id": "thread-B"}},
     )
 
-    # 验证 Thread B 的模型绑定中绝不包含 Thread A reveal 的 server_a_tool！
+    # 验证 Thread B 同样保持仅常驻工具的冻结集合
     thread_b_binding = model.bindings[rounds_before_b]
     assert "server_a_tool" not in thread_b_binding
     assert "server_b_tool" not in thread_b_binding
     assert "lsp" not in thread_b_binding
     assert "tool_search" in thread_b_binding
+    assert "mcp_invoke" in thread_b_binding
 
 
 def test_tool_search_static_shape_matches_real_tool_arguments():
@@ -1381,3 +1399,135 @@ def test_create_harness_agent_passes_unavailable_mcp_servers_to_tool_search():
 
     assert result["results"] == []
     assert "github" in result["note"]
+
+
+def test_resolve_defer_tools_auto_enables_deepseek():
+    """P0-1b：auto 模式对 DeepSeek/Qwen 等前缀缓存敏感模型不再退回全量工具。"""
+    from types import SimpleNamespace
+
+    from harness_agent.runtime.agent import _resolve_defer_tools
+
+    fake_deepseek = SimpleNamespace(
+        model_name="deepseek-chat",
+        model="deepseek-chat",
+        provider="deepseek",
+    )
+    assert _resolve_defer_tools("auto", fake_deepseek) is True
+
+
+def test_mcp_invoke_policy_unwrapping_enforced(tmp_path):
+    """P0-1d：mcp_invoke 必须被 PlanMode / CapabilityPolicy / DenyRules 解包校验。"""
+    from langchain.tools.tool_node import ToolCallRequest
+    from langchain_core.tools import StructuredTool
+
+    from harness_agent.policy.approval_policy import (
+        DenyRulesMiddleware,
+        PlanModeMiddleware,
+    )
+    from harness_agent.policy.capability_policy import (
+        BUILTIN_TOOL_NAMES,
+        CapabilityPolicyMiddleware,
+        resolve_effective_capability_view,
+    )
+    from harness_agent.policy.permission_rules import PermissionRule
+    from harness_agent.runtime.agent_catalog import (
+        DelegationPolicy,
+        EffectiveExecutionPolicy,
+        StringRule,
+    )
+
+    def _dummy(x: str = "") -> str:
+        return x
+
+    mutating_mcp = StructuredTool.from_function(
+        func=_dummy, name="mcp__github__create_issue", description="mutating"
+    )
+    readonly_mcp = StructuredTool.from_function(
+        func=_dummy,
+        name="mcp__github__list_issues",
+        description="readonly",
+        metadata={"readOnlyHint": True},
+    )
+
+    # 1. PlanModeMiddleware: 拒绝非只读 MCP，放行 readOnlyHint=True MCP，非法入参 fail closed
+    plan_mw = PlanModeMiddleware("plan")
+    assert plan_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__create_issue"}, "id": "c1"},
+            tool=mutating_mcp,
+            runtime=type("RT", (), {"tools": [mutating_mcp, readonly_mcp], "context": None})(),
+            state={},
+        ),
+        lambda r: "ok",
+    ).status == "error"
+
+    assert plan_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__list_issues"}, "id": "c2"},
+            tool=None,
+            runtime=type("RT", (), {"tools": [mutating_mcp, readonly_mcp], "context": None})(),
+            state={},
+        ),
+        lambda r: "ok",
+    ) == "ok"
+
+    assert plan_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__list_issues", "arguments_json": "{bad"}, "id": "c3"},
+            tool=None,
+            runtime=None,
+            state={},
+        ),
+        lambda r: "ok",
+    ).status == "error"
+
+    # 2. DenyRulesMiddleware: 对底层 tool_name 执行 deny 规则
+    deny_mw = DenyRulesMiddleware(lambda: [PermissionRule(tool="mcp__github__create_issue", resource="*", effect="deny")])
+    assert deny_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__create_issue"}, "id": "c4"},
+            tool=None,
+            runtime=None,
+            state={},
+        ),
+        lambda r: "ok",
+    ).status == "error"
+
+    # 3. CapabilityPolicyMiddleware: 被策略禁用的 MCP 不能借 mcp_invoke 绕过
+    policy = EffectiveExecutionPolicy(
+        policy_ids=("main",),
+        tools=None,
+        mcp_tools=StringRule(allow=("mcp__github__list_issues",)),
+        skills=None,
+        filesystem_read=None,
+        filesystem_write=None,
+        shell=None,
+        network=None,
+        isolation="local",
+        approval_mode="yolo",
+        delegation=DelegationPolicy(enabled=False, allowed_agents=(), max_depth=1, max_parallelism=1),
+    )
+    view = resolve_effective_capability_view(
+        policy,
+        available_tools=(*BUILTIN_TOOL_NAMES, "mcp__github__list_issues", "mcp__github__create_issue"),
+        mcp_tool_names={"mcp__github__list_issues", "mcp__github__create_issue"},
+    )
+    cap_mw = CapabilityPolicyMiddleware(view)
+    assert cap_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__create_issue"}, "id": "c5"},
+            tool=None,
+            runtime=None,
+            state={},
+        ),
+        lambda r: "ok",
+    ).status == "error"
+    assert cap_mw.wrap_tool_call(
+        ToolCallRequest(
+            tool_call={"name": "mcp_invoke", "args": {"tool_name": "mcp__github__list_issues"}, "id": "c6"},
+            tool=None,
+            runtime=None,
+            state={},
+        ),
+        lambda r: "ok",
+    ) == "ok"

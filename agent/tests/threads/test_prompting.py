@@ -17,20 +17,24 @@ def _write_skill(root: Path, name: str, description: str, body: str = "正文") 
 
 def test_skill_index_is_sorted_bounded_and_does_not_leak_body(tmp_path: Path):
     """稳定索引只应携带受限元数据，正文和宿主根目录均不能出现在 system 区段。"""
-    from harness_agent.extensions.plugin_skills import MAX_SKILL_INDEX_CHARS, SkillRegistry
+    from harness_agent.extensions.plugin_skills import (
+        SKILL_DESCRIPTION_MAX_CHARS,
+        SkillRegistry,
+        resolve_skill_catalog_budget_tokens,
+    )
 
     workspace = tmp_path / "workspace"
-    _write_skill(workspace / ".harness" / "skills", "zeta", "z" * 300, "SECRET_SKILL_BODY")
-    _write_skill(workspace / ".harness" / "skills", "alpha", "a" * 300)
+    _write_skill(workspace / ".harness" / "skills", "zeta", "z" * 1500, "SECRET_SKILL_BODY")
+    _write_skill(workspace / ".harness" / "skills", "alpha", "a" * 1500)
     registry = SkillRegistry(workspace, home=tmp_path / "home")
 
-    index = registry.system_prompt_fragment()
+    index = registry.system_prompt_fragment(context_window_tokens=128_000)
 
     assert index.index("project/alpha") < index.index("project/zeta")
-    assert len(index) <= MAX_SKILL_INDEX_CHARS
+    assert resolve_skill_catalog_budget_tokens(128_000) == 2_560
     assert "SECRET_SKILL_BODY" not in index
     assert str(workspace) not in index
-    assert "a" * 131 not in index
+    assert "a" * (SKILL_DESCRIPTION_MAX_CHARS + 1) not in index
 
 
 def test_embedded_context_snapshot_is_stable_and_normalizes_tool_order(tmp_path: Path):

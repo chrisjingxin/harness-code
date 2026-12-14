@@ -8,6 +8,7 @@ schema、实际 ToolNode 调用、MCP 工具和 Skill catalog 都消费同一个
 from __future__ import annotations
 
 import fnmatch
+import json
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -46,6 +47,8 @@ BUILTIN_TOOL_NAMES = frozenset(
         "write_todos",
         "ask_user",
         "tool_search",
+        "mcp_invoke",
+        "history_search",
         "enter_plan_mode",
         "exit_plan_mode",
         "memory_search",
@@ -228,6 +231,26 @@ class CapabilityPolicyMiddleware(AgentMiddleware):
         args = call.get("args") or {}
         if not isinstance(args, dict):
             return self._rejection(call, "工具参数必须是对象")
+        if name == "mcp_invoke":
+            target_name = args.get("tool_name")
+            if not isinstance(target_name, str) or not target_name.strip():
+                return self._rejection(call, "mcp_invoke 缺少有效的 tool_name")
+            target_name = target_name.strip()
+            if not self._view.allows_tool(target_name):
+                return self._rejection(call, f"角色未授权调用延迟工具 {target_name}")
+            raw_inner_args = args.get("arguments")
+            inner_args_json = args.get("arguments_json")
+            if raw_inner_args is not None and not isinstance(raw_inner_args, dict):
+                return self._rejection(call, "mcp_invoke 的 arguments 必须是对象")
+            if raw_inner_args is None and inner_args_json is not None:
+                if not isinstance(inner_args_json, str):
+                    return self._rejection(call, "mcp_invoke 的 arguments_json 必须是字符串")
+                try:
+                    loaded = json.loads(inner_args_json)
+                except ValueError:
+                    return self._rejection(call, "mcp_invoke 的 arguments_json 不是合法 JSON")
+                if not isinstance(loaded, dict):
+                    return self._rejection(call, "mcp_invoke 的 arguments_json 必须是对象")
         patterns = self._path_patterns(name)
         if patterns is not None and patterns != ("**/*",):
             if name in _BATCH_PATH_ARGUMENTS:

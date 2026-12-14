@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+
+from harness_agent.threads.prompting import estimate_tokens_cjk, sha256_text
 
 if TYPE_CHECKING:
     from harness_agent.runtime.run_context import RunContext
@@ -74,6 +77,190 @@ class RuntimeExecutionPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class ConstraintLedgerEntry:
+    """跨多轮上下文压缩持久化保留的用户约束或核心工作态条目。"""
+
+    entry_id: str
+    text: str
+    source: str = "user"
+    active: bool = True
+    created_at_ms: int = 0
+
+    def __post_init__(self) -> None:
+        eid = _normalize_string(self.entry_id, "RUNTIME_STATE_CONSTRAINT_ID_INVALID").strip()
+        txt = _normalize_string(self.text, "RUNTIME_STATE_CONSTRAINT_TEXT_INVALID").strip()
+        src = _normalize_string(self.source, "RUNTIME_STATE_CONSTRAINT_SOURCE_INVALID").strip() or "user"
+        if not eid or not txt:
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_EMPTY")
+        if not isinstance(self.active, bool):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_ACTIVE_INVALID")
+        if isinstance(self.created_at_ms, bool) or not isinstance(self.created_at_ms, int):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_TS_INVALID")
+        object.__setattr__(self, "entry_id", eid)
+        object.__setattr__(self, "text", txt)
+        object.__setattr__(self, "source", src)
+
+    def record(self) -> dict[str, object]:
+        return {
+            "entry_id": self.entry_id,
+            "text": self.text,
+            "source": self.source,
+            "active": self.active,
+            "created_at_ms": self.created_at_ms,
+        }
+
+    @classmethod
+    def from_record(cls, value: object) -> "ConstraintLedgerEntry":
+        if not isinstance(value, Mapping):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_RECORD_INVALID")
+        raw_ts = value.get("created_at_ms", 0)
+        if isinstance(raw_ts, bool) or not isinstance(raw_ts, int):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_TS_INVALID")
+        raw_active = value.get("active", True)
+        if not isinstance(raw_active, bool):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_ACTIVE_INVALID")
+        return cls(
+            entry_id=_normalize_string(value.get("entry_id"), "RUNTIME_STATE_CONSTRAINT_ID_INVALID"),
+            text=_normalize_string(value.get("text"), "RUNTIME_STATE_CONSTRAINT_TEXT_INVALID"),
+            source=_record_string(value, "source") or "user",
+            active=raw_active,
+            created_at_ms=raw_ts,
+        )
+
+
+_CONSTRAINT_LINE_MARKERS: tuple[str, ...] = (
+    "CONSTRAINT_TOKEN:",
+    "REQUIREMENT:",
+    "绝对不要",
+    "绝不能",
+    "不得",
+    "禁止",
+    "不要修改",
+    "必须使用",
+    "必须保持",
+    "务必",
+    "MUST NOT",
+    "NEVER ",
+    "DO NOT ",
+    "ALWAYS ",
+)
+_SUMMARY_SKIP_PREFIXES: tuple[str, ...] = (
+    "<working_state_ledger>",
+    "Earlier conversation summary",
+    "以下是更早历史的结构化工作摘要",
+)
+
+
+def extract_user_constraints(
+    messages: Sequence[BaseMessage],
+    *,
+    created_at_ms: int = 0,
+) -> tuple[ConstraintLedgerEntry, ...]:
+    """从真实用户输入中确定性抽取强约束条款，不依赖摘要模型是否漏写。"""
+    extracted: list[ConstraintLedgerEntry] = []
+    seen_texts: set[str] = set()
+    for msg in messages:
+        if not isinstance(msg, HumanMessage):
+            continue
+        raw_content = msg.content
+        text = raw_content if isinstance(raw_content, str) else ""
+        if not text:
+            continue
+        stripped = text.lstrip()
+        if any(stripped.startswith(prefix) for prefix in _SUMMARY_SKIP_PREFIXES):
+            continue
+        for raw_line in text.splitlines():
+            candidate_line = raw_line.strip()
+            if not candidate_line:
+                continue
+            # 切分单行里的极长背景填充，仅保留前 220 字符含约束标志的分句
+            segments = re.split(r"(?<=[。！？.!?\n])", candidate_line)
+            for seg in segments:
+                clean_seg = " ".join(seg.split()).strip()
+                if len(clean_seg) < 6:
+                    continue
+                upper_seg = clean_seg.upper()
+                if not any(
+                    (marker in clean_seg) if not marker.isascii() else (marker in upper_seg)
+                    for marker in _CONSTRAINT_LINE_MARKERS
+                ):
+                    continue
+                trimmed = clean_seg[:220]
+                if trimmed in seen_texts:
+                    continue
+                seen_texts.add(trimmed)
+                extracted.append(
+                    ConstraintLedgerEntry(
+                        entry_id=sha256_text(trimmed)[:12],
+                        text=trimmed,
+                        source="user",
+                        active=True,
+                        created_at_ms=created_at_ms,
+                    )
+                )
+    return tuple(extracted)
+
+
+def merge_ledger_delta(
+    existing: Sequence[ConstraintLedgerEntry],
+    incoming: Sequence[ConstraintLedgerEntry],
+    *,
+    max_entries: int = 24,
+) -> tuple[ConstraintLedgerEntry, ...]:
+    """幂等合并既有约束账本与本轮新增约束，保留历史活跃条款。"""
+    merged: list[ConstraintLedgerEntry] = []
+    seen_ids: set[str] = set()
+    seen_texts: set[str] = set()
+    for entry in (*existing, *incoming):
+        if not entry.active:
+            continue
+        if entry.entry_id in seen_ids or entry.text in seen_texts:
+            continue
+        seen_ids.add(entry.entry_id)
+        seen_texts.add(entry.text)
+        merged.append(entry)
+    if len(merged) > max_entries:
+        merged = merged[-max_entries:]
+    return tuple(merged)
+
+
+def render_active_constraints(
+    constraints: Sequence[ConstraintLedgerEntry],
+    *,
+    max_tokens: int = 500,
+) -> str:
+    """将活跃约束账本渲染为严格控制在 `<= max_tokens` 预算内的提示块。"""
+    active = [entry for entry in constraints if entry.active]
+    if not active:
+        return ""
+    header = (
+        "<working_state_ledger>\n"
+        "【硬性约束与工作态账本（跨压缩持久化，必须持续遵守）】"
+    )
+    footer = "</working_state_ledger>"
+    shell_tokens = estimate_tokens_cjk(f"{header}\n{footer}")
+    remaining = max(0, max_tokens - shell_tokens)
+    lines: list[str] = []
+    used = 0
+    for entry in active:
+        line = f"- [{entry.entry_id}] {entry.text}"
+        cost = estimate_tokens_cjk(line + "\n")
+        if used + cost <= remaining:
+            lines.append(line)
+            used += cost
+        elif not lines and remaining > 8:
+            # 至少保留第一条的截断前缀
+            max_chars = max(8, remaining - 8)
+            lines.append(f"- [{entry.entry_id}] {entry.text[:max_chars]}")
+            break
+        else:
+            break
+    if not lines:
+        return ""
+    return "\n".join([header, *lines, footer])
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeStateSnapshot:
     """只保存可以从真实运行对象证明的状态，不保存摘要文本。"""
 
@@ -84,6 +271,7 @@ class RuntimeStateSnapshot:
     capability_fingerprint: str = ""
     artifact_ids: tuple[str, ...] = ()
     recent_tool_group: str | None = None
+    constraints: tuple[ConstraintLedgerEntry, ...] = ()
 
     def __post_init__(self) -> None:
         """拒绝会在 ContextState 中形成不确定 JSON 的值。"""
@@ -112,11 +300,14 @@ class RuntimeStateSnapshot:
         for todo in self.todos:
             if not isinstance(todo, Mapping):
                 raise RuntimeStateError("RUNTIME_STATE_TODO_INVALID")
+        for constraint in self.constraints:
+            if not isinstance(constraint, ConstraintLedgerEntry):
+                raise RuntimeStateError("RUNTIME_STATE_CONSTRAINT_TYPE_INVALID")
         _strict_json(self.record())
 
     def record(self) -> dict[str, object]:
         """返回可写入 ContextState 的严格结构化记录。"""
-        return {
+        payload: dict[str, object] = {
             "todos": [dict(todo) for todo in self.todos],
             "execution_mode": self.execution_mode,
             "approval_mode": self.approval_mode,
@@ -125,6 +316,9 @@ class RuntimeStateSnapshot:
             "artifact_ids": list(self.artifact_ids),
             "recent_tool_group": self.recent_tool_group,
         }
+        if self.constraints:
+            payload["constraints"] = [entry.record() for entry in self.constraints]
+        return payload
 
     @classmethod
     def from_record(cls, value: object) -> "RuntimeStateSnapshot":
@@ -147,6 +341,12 @@ class RuntimeStateSnapshot:
         recent_tool_group = value.get("recent_tool_group")
         if recent_tool_group is not None and not isinstance(recent_tool_group, str):
             raise RuntimeStateError("RUNTIME_STATE_TOOL_GROUP_INVALID")
+        raw_constraints = value.get("constraints", [])
+        if not isinstance(raw_constraints, list):
+            raise RuntimeStateError("RUNTIME_STATE_CONSTRAINTS_INVALID")
+        constraints = tuple(
+            ConstraintLedgerEntry.from_record(item) for item in raw_constraints
+        )
         return cls(
             todos=tuple(dict(todo) for todo in todos_value),
             execution_mode=_record_string(value, "execution_mode"),
@@ -155,6 +355,7 @@ class RuntimeStateSnapshot:
             capability_fingerprint=_record_string(value, "capability_fingerprint"),
             artifact_ids=tuple(dict.fromkeys(artifact_value)),
             recent_tool_group=recent_tool_group,
+            constraints=constraints,
         )
 
     def with_artifacts(self, artifact_ids: Sequence[str]) -> "RuntimeStateSnapshot":
@@ -168,6 +369,7 @@ class RuntimeStateSnapshot:
             capability_fingerprint=self.capability_fingerprint,
             artifact_ids=merged,
             recent_tool_group=self.recent_tool_group,
+            constraints=self.constraints,
         )
 
     def with_execution_policy(
@@ -184,6 +386,23 @@ class RuntimeStateSnapshot:
             ),
             artifact_ids=self.artifact_ids,
             recent_tool_group=self.recent_tool_group,
+            constraints=self.constraints,
+        )
+
+    def with_constraints(
+        self, constraints: Sequence[ConstraintLedgerEntry]
+    ) -> "RuntimeStateSnapshot":
+        """合并更新持久化的约束账本，保留其余运行态字段。"""
+        merged = merge_ledger_delta(self.constraints, constraints)
+        return RuntimeStateSnapshot(
+            todos=self.todos,
+            execution_mode=self.execution_mode,
+            approval_mode=self.approval_mode,
+            context_snapshot_id=self.context_snapshot_id,
+            capability_fingerprint=self.capability_fingerprint,
+            artifact_ids=self.artifact_ids,
+            recent_tool_group=self.recent_tool_group,
+            constraints=merged,
         )
 
 

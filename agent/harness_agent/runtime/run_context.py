@@ -189,6 +189,9 @@ class RunContext:
     verification_registry: Any | None = field(default=None, repr=False)
     # 子代理执行预算：仅子执行持有；根执行保持 None。
     subagent_budget: Any | None = field(default=None, repr=False)
+    # 压缩窗口前缀冻结存储（按 Thread 隔离）；同一压缩窗口内保持 SystemMessage 与工具前缀字节一致。
+    prefix_window_store: Any | None = field(default=None, repr=False)
+    compaction_checkpoint_id: str | None = None
 
     def __post_init__(self) -> None:
         """在执行前验证 thread 与 snapshot 的绑定，阻止跨 project 注入。"""
@@ -265,7 +268,65 @@ def thread_id_for_runtime(runtime: object) -> str | None:
 
 
 class RunContextSnapshotMiddleware(AgentMiddleware):
-    """在模型调用边界注入本 Run 冻结的 system prompt。"""
+    """在模型调用边界注入本压缩窗口冻结的 system prompt，并将动态变更转为尾部提醒。"""
+
+    def __init__(self, fallback_store: Any | None = None) -> None:
+        super().__init__()
+        from harness_agent.threads.prefix_window import ThreadPrefixWindowStore
+
+        self._fallback_store = fallback_store or ThreadPrefixWindowStore()
+
+    def _prepare_request(self, request: ModelRequest) -> ModelRequest:
+        from harness_agent.threads.prefix_window import ThreadPrefixWindowStore, append_trailing_reminder
+
+        context = require_run_context(request.runtime)
+        base_prompt = _system_message_text(getattr(request, "system_message", None))
+        prompt = _without_legacy_approval_mode_section(context.context_snapshot.system_prompt)
+        current_mode = current_approval_mode(context, fallback=context.approval_mode)
+        effective_mode: ApprovalMode = "plan" if plan_constraint_active(context) else current_mode  # type: ignore[assignment]
+        prompt = f"{prompt}{approval_mode_prompt(effective_mode)}"
+        extra_roots = _extra_roots_list(request.runtime)
+        extra_roots_block = _render_extra_roots_prompt(extra_roots)
+        if extra_roots_block:
+            prompt = f"{prompt}{extra_roots_block}"
+        initial_system_prompt = f"{prompt}\n\n{base_prompt}" if base_prompt else prompt
+
+        store = getattr(context, "prefix_window_store", None)
+        if not isinstance(store, ThreadPrefixWindowStore):
+            store = self._fallback_store
+
+        model = getattr(request, "model", None)
+        model_fp = str(
+            getattr(model, "model_name", None)
+            or getattr(model, "model", None)
+            or getattr(context, "profile_key", None)
+            or "default"
+        )
+        plan = store.resolve_system_turn(
+            thread_id=context.thread_id,
+            checkpoint_id=getattr(context, "compaction_checkpoint_id", None),
+            model_fingerprint=model_fp,
+            rendered_initial_prompt=initial_system_prompt,
+            approval_mode=str(effective_mode),
+            extra_roots=extra_roots,
+            skill_registry=getattr(context, "skill_registry", None),
+            snapshot_fingerprint=context.context_snapshot.system_fingerprint,
+        )
+        override_kwargs: dict[str, Any] = {
+            "system_message": SystemMessage(content=plan.system_prompt),
+        }
+        if plan.trailing_reminder:
+            messages = getattr(request, "messages", None) or ()
+            override_kwargs["messages"] = append_trailing_reminder(messages, plan.trailing_reminder)
+        return request.override(**override_kwargs)
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse | ExtendedModelResponse:
+        """同步模型调用复用同一前缀窗口冻结逻辑。"""
+        return handler(self._prepare_request(request))
 
     async def abefore_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         """只在根模型调用前加入当前 Run 已受理的追发。"""
@@ -280,35 +341,24 @@ class RunContextSnapshotMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse | ExtendedModelResponse:
-        """保留基础提示词，并注入快照及本 Run 的实际审批模式。
-
-        旧快照可能内嵌创建时的模式小节，必须先剥离，再根据当前
-        ``RunContext`` 追加，保证 TUI 切换模式后提示与强制策略一致。
-        """
-        context = require_run_context(request.runtime)
-        base_prompt = _system_message_text(request.system_message)
-        prompt = _without_legacy_approval_mode_section(context.context_snapshot.system_prompt)
-        current_mode = current_approval_mode(context, fallback=context.approval_mode)
-        effective_mode: ApprovalMode = "plan" if plan_constraint_active(context) else current_mode  # type: ignore[assignment]
-        prompt = f"{prompt}{approval_mode_prompt(effective_mode)}"
-        # 已信任额外根是会话内可变事实，必须在模型调用边界动态追加。
-        extra_roots = _extra_roots_prompt(request.runtime)
-        if extra_roots:
-            prompt = f"{prompt}{extra_roots}"
-        system_prompt = f"{prompt}\n\n{base_prompt}" if base_prompt else prompt
-        return await handler(request.override(system_message=SystemMessage(content=system_prompt)))
+        """冻结窗口内的 SystemMessage，并把模式/目录/Skill 变更以尾部提醒送达。"""
+        return await handler(self._prepare_request(request))
 
 
 class ApprovalModePromptMiddleware(AgentMiddleware):
-    """在不拥有根快照的 child 图中动态更新审批模式提示。"""
+    """在不拥有根快照的 child 图中冻结初始审批模式提示，变更时改走尾部提醒。"""
 
     def __init__(self, approval_mode: ApprovalMode) -> None:
-        """保存 child 构图期回退档位；正常运行从 RunContext 读取。"""
+        """保存 child 构图期回退档位，并记录每个 execution 的初始冻结模式。"""
         super().__init__()
         self._approval_mode = approval_mode
+        self._baseline_by_exec: dict[str, tuple[str, str]] = {}
+        self._last_told_mode: dict[str, str] = {}
 
     def _request_with_current_prompt(self, request: ModelRequest) -> ModelRequest:
-        """剥离 child 旧模式小节并追加当前有效模式事实。"""
+        """首轮冻结 child 的 SystemMessage；后续模式变化仅在尾部追加提醒。"""
+        from harness_agent.threads.prefix_window import append_trailing_reminder
+
         runtime = getattr(request, "runtime", None)
         context = getattr(runtime, "context", None)
         current_mode = current_approval_mode(context, fallback=self._approval_mode)
@@ -317,14 +367,32 @@ class ApprovalModePromptMiddleware(AgentMiddleware):
             if plan_constraint_active(context)
             else (current_mode or self._approval_mode)
         )
-        prompt = _without_legacy_approval_mode_section(
-            _system_message_text(request.system_message)
-        )
-        return request.override(
-            system_message=SystemMessage(
-                content=f"{prompt}{approval_mode_prompt(effective_mode)}"
+        exec_id = str(getattr(context, "execution_id", None) or id(context) or "child")
+        baseline = self._baseline_by_exec.get(exec_id)
+        if baseline is None:
+            prompt = _without_legacy_approval_mode_section(
+                _system_message_text(getattr(request, "system_message", None))
             )
-        )
+            frozen_prompt = f"{prompt}{approval_mode_prompt(effective_mode)}"
+            self._baseline_by_exec[exec_id] = (str(effective_mode), frozen_prompt)
+            return request.override(system_message=SystemMessage(content=frozen_prompt))
+
+        baseline_mode, frozen_prompt = baseline
+        override_kwargs: dict[str, Any] = {
+            "system_message": SystemMessage(content=frozen_prompt),
+        }
+        last_told = self._last_told_mode.get(exec_id, baseline_mode)
+        if str(effective_mode) != last_told:
+            reminder = (
+                "<system-reminder>\n"
+                f"Active child approval mode updated to `{effective_mode}`:\n"
+                f"{approval_mode_prompt(effective_mode).strip()}\n"
+                "</system-reminder>"
+            )
+            messages = getattr(request, "messages", None) or ()
+            override_kwargs["messages"] = append_trailing_reminder(messages, reminder)
+            self._last_told_mode[exec_id] = str(effective_mode)
+        return request.override(**override_kwargs)
 
     def wrap_model_call(
         self,
@@ -343,18 +411,22 @@ class ApprovalModePromptMiddleware(AgentMiddleware):
         return await handler(self._request_with_current_prompt(request))
 
 
-def _extra_roots_prompt(runtime: object) -> str:
-    """从 RunContext / Host 侧 registry 生成已信任额外根提示；缺失时返回空串。"""
+def _extra_roots_list(runtime: object) -> tuple[str, ...]:
+    """从 RunContext / Host 侧 registry 读取已信任额外根路径元组。"""
     try:
         context = require_run_context(runtime)
     except Exception:  # noqa: BLE001
-        return ""
+        return ()
     registry = getattr(context, "workspace_root_registry", None)
     if registry is None:
         registry = getattr(getattr(runtime, "context", None), "workspace_root_registry", None)
     if registry is None or not hasattr(registry, "display_extra_roots"):
-        return ""
-    roots = registry.display_extra_roots()
+        return ()
+    return tuple(str(path) for path in registry.display_extra_roots())
+
+
+def _render_extra_roots_prompt(roots: Sequence[str]) -> str:
+    """渲染已信任额外工作目录提示片段；为空时返回空串。"""
     if not roots:
         return ""
     lines = "\n".join(f"- `{path}`" for path in roots)
@@ -365,6 +437,11 @@ def _extra_roots_prompt(runtime: object) -> str:
 以下目录已获用户授权，可使用真实绝对路径访问，与主工作区等价：
 {lines}
 """
+
+
+def _extra_roots_prompt(runtime: object) -> str:
+    """从 RunContext / Host 侧 registry 生成已信任额外根提示；缺失时返回空串。"""
+    return _render_extra_roots_prompt(_extra_roots_list(runtime))
 
 
 def _without_legacy_approval_mode_section(prompt: str) -> str:

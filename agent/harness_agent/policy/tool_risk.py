@@ -30,6 +30,7 @@ TOOL_KIND_MAP: dict[str, ToolKind] = {
     "outline_files": ToolKind.READ,
     "tool_search": ToolKind.READ,
     "memory_search": ToolKind.READ,
+    "history_search": ToolKind.READ,
     # EDIT
     "write_file": ToolKind.EDIT,
     "edit_file": ToolKind.EDIT,
@@ -37,6 +38,7 @@ TOOL_KIND_MAP: dict[str, ToolKind] = {
     "delete_file": ToolKind.DELETE,
     # EXECUTE
     "execute": ToolKind.EXECUTE,
+    "mcp_invoke": ToolKind.EXECUTE,
     # AGENT
     "task": ToolKind.AGENT,
     # INTERACT

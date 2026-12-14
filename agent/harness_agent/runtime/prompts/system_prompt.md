@@ -26,3 +26,4 @@
 ## 虚拟命名空间
 - `/.harness/` 只读：只能用 `read_file` 按路径读取，禁止列举、搜索、写入或在命令中访问。
 - Skill 正文路径为 `/.harness/skills/<canonical-id>/SKILL.md`，ID 只取自索引给出的 canonical ID，不猜测。
+- 已归档会话原文路径为 `/.harness/history/<artifact-id>.md`；需要回忆被压缩的细节或错误码时，先调用 `history_search(query, limit)` 检索当前会话归档，再按返回路径用 `read_file` 分页读取，不猜测 ID。

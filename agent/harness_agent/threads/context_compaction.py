@@ -40,9 +40,13 @@ from harness_agent.tracing import FunctionCall, func_monitor, current_trace
 from harness_agent.tracing.context import current_span
 from harness_agent.tracing.model import TraceModelMiddleware
 from harness_agent.threads.runtime_state import (
+    ConstraintLedgerEntry,
     RuntimeExecutionPolicy,
     RuntimeStateRehydrator,
     RuntimeStateSnapshot,
+    extract_user_constraints,
+    merge_ledger_delta,
+    render_active_constraints,
 )
 from harness_agent.threads.thread_persistence import (
     CommitContextRewrite,
@@ -97,6 +101,7 @@ class CompressionRequest:
     pressure_before: ContextPressureSnapshot | None = None
     estimated_tokens: int | None = None
     call_type: ModelCallType = "unclassified"
+    force_full: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,7 +297,11 @@ class ContextCompactor:
             overflow=request.trigger == "overflow",
         )
         _trace_compaction_decision(decision.action, self._pressure_policy.config)
-        if request.trigger == "auto" and decision.action not in {"micro", "full"}:
+        if (
+            not request.force_full
+            and request.trigger == "auto"
+            and decision.action not in {"micro", "full"}
+        ):
             return self._skipped(
                 request,
                 before_tokens,
@@ -304,7 +313,7 @@ class ContextCompactor:
         try:
             micro_plan = (
                 None
-                if request.trigger == "manual"
+                if (request.trigger == "manual" or request.force_full)
                 else self._plan_micro(
                     request.thread_id,
                     messages,
@@ -345,6 +354,7 @@ class ContextCompactor:
                         micro_plan.artifacts,
                         artifact_ids=artifact_references(micro_plan.messages),
                         messages=micro_plan.messages,
+                        existing_state=previous_state,
                     )
                     return await self._commit_projection(
                         request,
@@ -364,7 +374,11 @@ class ContextCompactor:
                         started=started,
                         before_tokens=before_tokens,
                     )
-            elif request.trigger == "auto" and decision.action == "micro":
+            elif (
+                not request.force_full
+                and request.trigger == "auto"
+                and decision.action == "micro"
+            ):
                 return self._skipped(
                     request,
                     before_tokens,
@@ -511,12 +525,24 @@ class ContextCompactor:
                 started=started,
             )
 
+        # P0-3c：从历史状态与当前消息中提取强约束工作态账本，独立于摘要模型本身
+        # 持久化并在 <=500 token 预算内回填至摘要顶部，确保多次有损压缩不丢失约束。
+        existing_constraints: tuple[ConstraintLedgerEntry, ...] = (
+            previous_state.runtime_state.constraints
+            if previous_state.runtime_state is not None
+            else ()
+        )
+        new_constraints = extract_user_constraints(messages)
+        merged_constraints = merge_ledger_delta(existing_constraints, new_constraints)
+        ledger_block = render_active_constraints(merged_constraints, max_tokens=500)
+        effective_summary = f"{ledger_block}\n\n{summary}" if ledger_block else summary
+
         history_id, prospective = _build_full_projection(
             request,
             cutoff=cutoff,
             old=old,
             recent=recent,
-            summary=summary,
+            summary=effective_summary,
         )
         after_tokens = _estimate_rewritten_tokens(
             before.projected_input_tokens,
@@ -565,10 +591,12 @@ class ContextCompactor:
             all_artifacts,
             artifact_ids=artifact_ids,
             messages=prospective,
+            constraints=merged_constraints,
+            existing_state=previous_state,
         )
         summary_draft = ContextSummaryDraft(
             rewrite_version=SUMMARY_REWRITE_VERSION,
-            content=summary,
+            content=effective_summary,
             source_start=0,
             source_end=max(0, cutoff - 1),
             artifact_indexes=tuple(range(len(all_artifacts))),
@@ -690,6 +718,8 @@ class ContextCompactor:
         *,
         artifact_ids: Sequence[str] = (),
         messages: Sequence[BaseMessage] | None = None,
+        constraints: Sequence[ConstraintLedgerEntry] = (),
+        existing_state: ContextState | None = None,
     ) -> ContextState:
         """成功后重置当前 Thread 的自动熔断，并保存真实结构化运行态。"""
         current = request.runtime_state
@@ -709,6 +739,15 @@ class ContextCompactor:
                     context_snapshot=request.run_context_snapshot,
                     current_execution_policy=request.current_execution_policy,
                 )
+        prior_constraints = (
+            existing_state.runtime_state.constraints
+            if existing_state is not None and existing_state.runtime_state is not None
+            else ()
+        )
+        merged_constraints = merge_ledger_delta(
+            merge_ledger_delta(prior_constraints, current.constraints),
+            constraints,
+        )
         if request.current_execution_policy is not None:
             current = current.with_execution_policy(request.current_execution_policy)
         snapshot = request.run_context_snapshot
@@ -723,7 +762,10 @@ class ContextCompactor:
                 ),
                 artifact_ids=current.artifact_ids,
                 recent_tool_group=current.recent_tool_group,
+                constraints=merged_constraints,
             )
+        else:
+            current = current.with_constraints(merged_constraints)
         created_ids = tuple(
             artifact.artifact_id
             for artifact in artifacts

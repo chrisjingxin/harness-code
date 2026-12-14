@@ -147,18 +147,25 @@ def _apply_budget_prompt(
 ) -> ModelRequest:
     if phase == "normal":
         return request
+    from harness_agent.threads.prefix_window import append_trailing_reminder
+
     if phase == "warn":
         notice = (
-            f"\n\n【预算提示】当前已接近子代理步数上限（第 {budget.rounds_started}/{budget.max_rounds} 轮），"
-            "请收敛调查并准备在下一轮交付最终摘要。"
+            "<system-reminder>\n"
+            f"【预算提示】当前已接近子代理步数上限（第 {budget.rounds_started}/{budget.max_rounds} 轮），"
+            "请收敛调查并准备在下一轮交付最终摘要。\n"
+            "</system-reminder>"
         )
     else:
         notice = (
-            "\n\n【预算已达上限】已达到子代理轮次或时间上限，禁止再调用任何工具。"
-            "请立即基于已收集的证据输出结构化最终回复（结论、关键文件路径与符号、未确认缺口），直接交回父 Agent。"
+            "<system-reminder>\n"
+            "【预算已达上限】已达到子代理轮次或时间上限，禁止再调用任何工具。"
+            "请立即基于已收集的证据输出结构化最终回复（结论、关键文件路径与符号、未确认缺口），直接交回父 Agent。\n"
+            "</system-reminder>"
         )
-    base = _system_text(request.system_message).rstrip()
-    return request.override(system_message=SystemMessage(content=f"{base}{notice}".lstrip()))
+    # 保持子代理 SystemMessage 字节一致，把临近上限提醒挂在尾部消息之后，避免在历史最长时打穿缓存。
+    messages = getattr(request, "messages", None) or ()
+    return request.override(messages=append_trailing_reminder(messages, notice))
 
 
 def _blocked_tool_message(request: ToolCallRequest) -> ToolMessage:

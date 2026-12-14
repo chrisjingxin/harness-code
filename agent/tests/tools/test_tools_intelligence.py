@@ -6,7 +6,13 @@ from unittest.mock import patch
 
 import pytest
 
-from harness_agent.tools.tools_intelligence import lsp, tool_search
+from harness_agent.tools.tools_intelligence import (
+    lsp,
+    render_deferred_tool_catalog,
+    repair_tool_arguments,
+    tokenize_bilingual,
+    tool_search,
+)
 
 
 @pytest.mark.asyncio
@@ -519,3 +525,90 @@ def test_tool_search_server_filter_excludes_unmarked_tools():
     result = tool_search("ping", available_tools=[_server_tool("a_ping", None)], server="a")
 
     assert result["results"] == []
+
+
+def test_tokenize_bilingual_handles_zh_and_mixed_text():
+    """中英混合与无空格粘贴文本都应正确切词并产生 bigram。"""
+    tokens = tokenize_bilingual("发slack消息 查github的issue")
+    assert "slack" in tokens
+    assert "github" in tokens
+    assert "issue" in tokens
+    assert "消息" in tokens
+    assert "发" in tokens
+
+
+def test_tool_search_zh_to_en_bilingual_bm25():
+    """纯中文查询与中英混合查询应能召回英文描述的 MCP 工具。"""
+    tools = [
+        _server_tool("mcp__postgres__describe_table", "postgres", "Describe database table schema and columns"),
+        _server_tool("mcp__gmail__send_email", "gmail", "Send an email message with recipients and subject"),
+        _server_tool("mcp__slack__post_message", "slack", "Post a message to a Slack channel"),
+        _server_tool("mcp__docker__list_containers", "docker", "List running Docker containers"),
+    ]
+    r_db = tool_search("查数据库表结构", available_tools=tools)
+    assert r_db["results"][0]["name"] == "mcp__postgres__describe_table"
+
+    r_mail = tool_search("发送电子邮件", available_tools=tools)
+    assert "mcp__gmail__send_email" in [item["name"] for item in r_mail["results"][:3]]
+
+    r_slack = tool_search("发slack消息", available_tools=tools)
+    assert r_slack["results"][0]["name"] == "mcp__slack__post_message"
+
+
+def test_render_deferred_tool_catalog_covers_all_servers_within_budget():
+    """按服务器分组渲染目录：32 个服务器全部可见且受 <=2000 token 预算限制。"""
+    from harness_agent.threads.prompting import estimate_tokens_cjk
+
+    tools = []
+    for srv_idx in range(32):
+        srv = f"srv_{srv_idx:02d}"
+        for act_idx in range(5):
+            tools.append(
+                _server_tool(
+                    f"mcp__{srv}__op_{act_idx}",
+                    srv,
+                    f"Perform operation {act_idx} against {srv}",
+                )
+            )
+    catalog = render_deferred_tool_catalog(tools, budget_tokens=2000)
+    for srv_idx in range(32):
+        assert f"srv_{srv_idx:02d}" in catalog
+    assert estimate_tokens_cjk(catalog) <= 2000
+
+
+def test_repair_tool_arguments_coerces_lossless_and_fails_closed():
+    """无损类型修复支持数字/布尔/JSON/XML 列表，非法输入保持原值 fail-closed。"""
+    schema = {
+        "type": "object",
+        "properties": {
+            "limit": {"type": "integer"},
+            "ratio": {"type": "number"},
+            "enabled": {"type": "boolean"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "meta": {"type": "object"},
+        },
+    }
+    repaired, changed = repair_tool_arguments(
+        schema,
+        {
+            "limit": "42",
+            "ratio": "3.14",
+            "enabled": "true",
+            "tags": {"item": ["a", "b"]},
+            "meta": '{"k": 1}',
+        },
+    )
+    assert changed is True
+    assert repaired["limit"] == 42 and type(repaired["limit"]) is int
+    assert abs(repaired["ratio"] - 3.14) < 1e-9
+    assert repaired["enabled"] is True
+    assert repaired["tags"] == ["a", "b"]
+    assert repaired["meta"] == {"k": 1}
+
+    bad_int, bad_changed = repair_tool_arguments(schema, {"limit": "42.5"})
+    assert bad_changed is False
+    assert bad_int["limit"] == "42.5"
+
+    bad_str, str_changed = repair_tool_arguments(schema, {"limit": "abc"})
+    assert str_changed is False
+    assert bad_str["limit"] == "abc"
