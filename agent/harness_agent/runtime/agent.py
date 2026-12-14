@@ -65,6 +65,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import MemorySaver
 
+from harness_agent.extensions.mcp import mcp_server_name_of
 from harness_agent.policy.approval_mode import DEFAULT_APPROVAL_MODE, ApprovalMode
 from harness_agent.policy.approval_policy import (
     AutoClassifierMiddleware,
@@ -75,6 +76,7 @@ from harness_agent.policy.approval_policy import (
     classify_plan_shell_command,
     emit_policy_decision,
     interrupt_on_for_approval_mode,
+    unwrap_mcp_invoke,
 )
 from harness_agent.policy.auto_mode import evaluate_auto_mode
 from harness_agent.policy.bash_floors import evaluate_safety_floors
@@ -148,6 +150,8 @@ _BUILTIN_TOOL_SHAPES = (
     {"name": "web_search", "parameters": {"query": "string", "num_results": "integer"}},
     {"name": "web_fetch", "parameters": {"url": "string", "format": "string"}},
     {"name": "tool_search", "parameters": {"query": "string", "limit": "integer", "offset": "integer", "server": "string"}},
+    {"name": "mcp_invoke", "parameters": {"tool_name": "string", "arguments": "object", "arguments_json": "string"}},
+    {"name": "history_search", "parameters": {"query": "string", "limit": "integer"}},
     {"name": "enter_plan_mode", "parameters": {}},
     {"name": "exit_plan_mode", "parameters": {}},
     {"name": "memory_search", "parameters": {"query": "string"}},
@@ -586,14 +590,20 @@ def _model_is_cache_sensitive(model: BaseChatModel) -> bool:
 
 
 def _resolve_defer_tools(defer_tools: str | bool | None, model: BaseChatModel) -> bool:
-    """把 ``[tools].tool_search_defer`` 配置解析为是否启用延迟加载。"""
+    """把 ``[tools].tool_search_defer`` 配置解析为是否启用延迟加载。
+
+    ``auto`` 对全系模型统一开启（不再剔除 deepseek）：小规模工具会由窗口自适应双阈值门控
+    （128k 及以下 ``<= 16`` 且 ``<= 5%`` 窗口即 6,400 tokens；>128k ``<= 32`` 且 ``<= 10,000`` tokens）
+    自动全量内联；超阈值则收敛到固定窗口绑定 + ``mcp_invoke``，全程字节不变，既省 token 又保持 KV 前缀缓存。
+    """
+    _ = model
     if defer_tools is None:
         defer_tools = "auto"
     if isinstance(defer_tools, bool):
         return defer_tools
     normalized = str(defer_tools).strip().lower()
     if normalized == "auto":
-        return not _model_is_cache_sensitive(model)
+        return True
     if normalized == "on":
         return True
     if normalized == "off":
@@ -606,37 +616,48 @@ def _resolve_defer_tools(defer_tools: str | bool | None, model: BaseChatModel) -
 def _deferred_tools_summary(
     harness_tools: Sequence[Any],
     mcp_tools: Sequence[Any],
+    *,
+    context_window_tokens: int = 128_000,
+    force_defer_mcp: bool = False,
 ) -> str:
-    """生成 deferred 工具摘要提示（D9-4：构图期一次生成，不随 reveal 变化）。
+    """生成受 2,000 token 预算保护的按 Server 分组延迟工具目录。
 
-    摘要只列内置低频工具（名字+描述）与 MCP 工具数量，不含参数 schema，
-    模型据此决定调用 tool_search 搜索什么。
+    基于 ``plan_tool_disclosure`` 确定实际被延迟的工具子集（若 MCP 工具量较小且未开启
+    强制延迟，仅内置低频工具处于延迟目录），按服务器分组渲染以覆盖全部可用 Server。
     """
-    from harness_agent.runtime.deferred_tools import DEFERRED_BUILTIN_TOOL_NAMES
-
-    deferred_builtin = [
-        tool
-        for tool in harness_tools
-        if str(getattr(tool, "name", "")) in DEFERRED_BUILTIN_TOOL_NAMES
-    ]
-    mcp_count = sum(
-        1
-        for tool in mcp_tools
-        if str(getattr(tool, "name", ""))
-        and str(getattr(tool, "name", "")) not in DEFERRED_BUILTIN_TOOL_NAMES
+    from harness_agent.runtime.deferred_tools import (
+        DEFERRED_BUILTIN_TOOL_NAMES,
+        plan_tool_disclosure,
     )
-    if not deferred_builtin and not mcp_count:
+    from harness_agent.tools.tools_intelligence import render_deferred_tool_catalog
+
+    mcp_id_set = {id(t) for t in mcp_tools}
+    mcp_name_set = {str(getattr(t, "name", "")) for t in mcp_tools if str(getattr(t, "name", ""))}
+    combined = [*harness_tools, *mcp_tools]
+    _inline, deferred_tools = plan_tool_disclosure(
+        combined,
+        deferred_builtin=DEFERRED_BUILTIN_TOOL_NAMES,
+        context_window_tokens=context_window_tokens,
+        force_defer_mcp=force_defer_mcp,
+    )
+    if not deferred_tools:
         return ""
-    lines = [
-        "以下工具默认未加载，需要时用 tool_search 按关键词或 select:name 搜索，命中后即可直接调用："
-    ]
-    for tool in sorted(deferred_builtin, key=lambda t: str(getattr(t, "name", ""))):
-        lines.append(
-            f"- {tool.name}：{str(getattr(tool, 'description', '') or '').strip()}"
+    entries: list[dict[str, object]] = []
+    for tool in deferred_tools:
+        tname = str(getattr(tool, "name", "") or "")
+        if not tname:
+            continue
+        is_mcp = id(tool) in mcp_id_set or (
+            tname not in DEFERRED_BUILTIN_TOOL_NAMES and tname in mcp_name_set
         )
-    if mcp_count:
-        lines.append(f"- {mcp_count} 个已连接的 MCP 外部工具（可用 tool_search 按服务器名或关键词搜索）")
-    return "\n".join(lines)
+        server = (mcp_server_name_of(tool) or tname.split("_", 1)[0]) if is_mcp else ""
+        entries.append({
+            "name": tname,
+            "description": str(getattr(tool, "description", "") or "").strip(),
+            "server": server,
+            "is_mcp": is_mcp,
+        })
+    return render_deferred_tool_catalog(entries)
 
 
 def _make_approval_preflight(
@@ -660,10 +681,11 @@ def _make_approval_preflight(
     def decide(request: ToolCallRequest) -> bool:
         # HITL 上下文中 request.tool 为 None，只能从 tool_call 提取工具名和参数。
         tool_call = request.tool_call
-        tool_name = str(tool_call.get("name", ""))
-        tool_args = tool_call.get("args") or {}
-        if not isinstance(tool_args, dict):
-            tool_args = {}
+        raw_tool_name = str(tool_call.get("name", ""))
+        raw_tool_args = tool_call.get("args") or {}
+        if not isinstance(raw_tool_args, dict):
+            raw_tool_args = {}
+        tool_name, tool_args, unwrap_err = unwrap_mcp_invoke(raw_tool_name, raw_tool_args)
 
         from harness_agent.runtime.run_context import current_approval_mode
 
@@ -680,7 +702,7 @@ def _make_approval_preflight(
         def finish(show: bool, decision: str, layer: str) -> bool:
             """记录父代理这次预检决定。True 表示弹窗。"""
             emit_policy_decision(
-                tool=tool_name,
+                tool=tool_name or raw_tool_name,
                 tool_args=tool_args,
                 approval_mode=str(mode),
                 decision=decision,
@@ -688,6 +710,9 @@ def _make_approval_preflight(
                 call_id=str(tool_call.get("id") or "") or None,
             )
             return show
+
+        if unwrap_err is not None:
+            return finish(False, "deny", "L1")
 
         if (mode == "plan" or runtime_plan_active) and tool_name == "execute":
             rules = rules_provider() if rules_provider is not None else []
@@ -736,7 +761,16 @@ def _make_approval_preflight(
             return finish(False, "deny", "L2")
 
         # 只读工具在工作区内不弹窗（仅目录信任需要审批）。
-        if tool_name in {"ls", "read_file", "glob", "grep", "lsp"}:
+        if tool_name in {
+            "ls",
+            "read_file",
+            "glob",
+            "grep",
+            "lsp",
+            "web_search",
+            "memory_search",
+            "history_search",
+        }:
             return finish(False, "allow", "L3")
 
         # 文件 mutation 只有在 Snapshot、唯一匹配和 proposed content 全部可
@@ -1172,9 +1206,15 @@ def create_harness_agent(
     # MCP 等外部工具的副本：摘要只统计外部工具，不含 Harness 常驻内置。
     external_tool_list = list(all_tools)
 
-    # 延迟加载（Phase 2，路线 C）：低频内置与 MCP 工具不绑定模型，经
-    # tool_search 命中后 reveal；middleware 只控制模型可见性，执行入口
-    # （ToolNode）保持全量注册，审批与能力视图校验不受影响。
+    # 延迟加载（P0-1）：按双阈值门控与压缩窗口冻结工具绑定，经 tool_search + mcp_invoke
+    # 发现并执行延迟工具；middleware 只控制模型可见性，审批与能力视图校验同样解包目标工具。
+    profile = getattr(resolved_model, "profile", None)
+    profile_window = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+    window = context_window_tokens or (profile_window if isinstance(profile_window, int) else 128_000)
+    force_defer_mcp = (defer_tools is True) or (
+        isinstance(defer_tools, str) and defer_tools.strip().lower() == "on"
+    )
+
     defer_middleware: DeferredToolMiddleware | None = None
     if _resolve_defer_tools(defer_tools, resolved_model):
         from harness_agent.runtime.deferred_tools import (
@@ -1183,7 +1223,11 @@ def create_harness_agent(
             DeferredToolMiddleware,
         )
 
-        defer_middleware = DeferredToolMiddleware(resident=RESIDENT_TOOL_NAMES)
+        defer_middleware = DeferredToolMiddleware(
+            resident=RESIDENT_TOOL_NAMES,
+            context_window_tokens=window,
+            force_defer_mcp=force_defer_mcp,
+        )
         agent_middleware.append(defer_middleware)
 
     # 注入 Harness 扩展工具（web_search/web_fetch、LSP 等）。delete_file 与
@@ -1197,6 +1241,7 @@ def create_harness_agent(
         # tool_search 闭包，否则 Harness 内置工具会被误投影为 MCP 候选。
         mcp_tools=external_tool_list,
         mcp_unavailable_servers=mcp_unavailable_servers,
+        thread_persistence=thread_persistence,
         deferred_builtin_names=(
             frozenset(
                 name
@@ -1220,15 +1265,24 @@ def create_harness_agent(
         if str(getattr(tool, "name", "")) not in BUILTIN_FILE_TOOL_NAMES
     )
     if defer_middleware is not None and prompt is not None:
-        # 摘要与候选同样受能力视图约束：被策略隐藏的内置工具不列出、
+        # 摘要与候选同样受能力视图约束：被策略隐藏的内置和外部工具不列出、
         # 不可搜索到（与 MCP 候选共用同一收敛逻辑）。
-        if capability_view is not None:
-            harness_tool_list = [
-                tool
-                for tool in harness_tool_list
-                if capability_view.allows_tool(tool.name)
-            ]
-        deferred_summary = _deferred_tools_summary(harness_tool_list, external_tool_list)
+        summary_harness = (
+            [tool for tool in harness_tool_list if capability_view.allows_tool(tool.name)]
+            if capability_view is not None
+            else harness_tool_list
+        )
+        summary_external = (
+            [tool for tool in external_tool_list if capability_view.allows_tool(str(getattr(tool, "name", "")))]
+            if capability_view is not None
+            else external_tool_list
+        )
+        deferred_summary = _deferred_tools_summary(
+            summary_harness,
+            summary_external,
+            context_window_tokens=window,
+            force_defer_mcp=force_defer_mcp,
+        )
         if deferred_summary:
             prompt = f"{prompt.rstrip()}\n\n{deferred_summary}"
     if capability_view is not None:
@@ -1412,14 +1466,17 @@ def create_harness_agent(
         for name in _directory_trust_tools:
             descriptions[name] = approval_description
 
+    extra_interrupt: frozenset[str] = frozenset()
+    if tools and mcp_server_info:
+        extra_interrupt = (
+            frozenset(t.name for t in tools if hasattr(t, "name"))
+            | frozenset({"mcp_invoke"})
+        )
+
     interrupt_on = interrupt_on_for_approval_mode(
         approval_mode,
         preflight=composite_preflight,
-        extra_interrupt_tools=(
-            frozenset(t.name for t in tools if hasattr(t, "name"))
-            if tools and mcp_server_info
-            else None
-        ),
+        extra_interrupt_tools=extra_interrupt or None,
         approval_descriptions=descriptions,
         dynamic=shared_engine,
     )
@@ -1445,9 +1502,6 @@ def create_harness_agent(
     # 6. 上下文窗口中间件在模型调用前管理工具结果和摘要；不暴露模型可调用压缩工具。
     from harness_agent.threads.context_window import ContextWindowMiddleware
 
-    profile = getattr(resolved_model, "profile", None)
-    profile_window = profile.get("max_input_tokens") if isinstance(profile, dict) else None
-    window = context_window_tokens or (profile_window if isinstance(profile_window, int) else 128_000)
     if context_middleware is None:
         context_middleware = ContextWindowMiddleware(
             resolved_model,

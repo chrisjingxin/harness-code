@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
@@ -45,7 +47,10 @@ from harness_agent.threads.prompting import (
 )
 from harness_agent.runtime.execution_binding import ExecutionMode
 from harness_agent.runtime.run_context import RunContext, thread_id_for_runtime
+from harness_agent.threads.prefix_window import ThreadPrefixWindowStore
 from harness_agent.threads.thread_persistence import ContextState, ThreadPersistence
+
+_logger = logging.getLogger(__name__)
 
 
 def _is_child_execution(runtime: object) -> bool:
@@ -129,6 +134,8 @@ class ContextWindowMiddleware(AgentMiddleware):
         pressure_policy: ContextPressurePolicy | None = None,
         runtime_state_provider: Callable[..., Any] | None = None,
         provider_retry: Any | None = None,
+        async_compaction: bool = True,
+        prefix_window_store: ThreadPrefixWindowStore | None = None,
     ) -> None:
         """绑定模型窗口、project-scoped persistence 和运行态读取器。"""
         super().__init__()
@@ -138,6 +145,10 @@ class ContextWindowMiddleware(AgentMiddleware):
         self._thread_persistence = thread_persistence
         self._updates = updates if updates is not None else {}
         self._pressure_policy = pressure_policy or ContextPressurePolicy()
+        self._async_compaction = bool(async_compaction)
+        self._prefix_window_store = prefix_window_store
+        self._bg_tasks: dict[str, asyncio.Task[None]] = {}
+        self._ready_compactions: dict[str, tuple[CompressionResult, int]] = {}
         self._compactor = (
             ContextCompactor(
                 model,
@@ -150,6 +161,35 @@ class ContextWindowMiddleware(AgentMiddleware):
             if thread_persistence is not None
             else None
         )
+
+    def _invalidate_prefix_window(self, thread_id: str, run_context: object | None) -> None:
+        """压缩提交或接管后清除前缀冻结窗口，使下一轮按新检查点重建基线。"""
+        if self._prefix_window_store is not None:
+            self._prefix_window_store.invalidate(thread_id)
+        ctx_store = getattr(run_context, "prefix_window_store", None) if run_context is not None else None
+        if isinstance(ctx_store, ThreadPrefixWindowStore) and ctx_store is not self._prefix_window_store:
+            ctx_store.invalidate(thread_id)
+
+    async def _cancel_bg_compaction(self, thread_id: str) -> None:
+        """同步硬线/溢出压缩前取消同一 Thread 的后台异步任务，避免并发抢写 SQLite。"""
+        task = self._bg_tasks.pop(thread_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def aclose(self) -> None:
+        """关闭中间件时清理全部未完成后台压缩任务，避免悬挂 Task 泄露。"""
+        pending = list(self._bg_tasks.values())
+        self._bg_tasks.clear()
+        self._ready_compactions.clear()
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     @property
     def compactor(self) -> ContextCompactor | None:
@@ -213,29 +253,101 @@ class ContextWindowMiddleware(AgentMiddleware):
 
         prepared = list(request.messages)
         rewrite = False
+        run_context_obj = _run_context(request.runtime)
+        ready = self._ready_compactions.pop(thread_id, None)
+        if ready is not None:
+            ready_result, baseline_len = ready
+            tail = list(request.messages[baseline_len:]) if baseline_len <= len(request.messages) else []
+            prepared = [*ready_result.projected_messages, *tail]
+            rewrite = True
+            estimated = _estimate_request_tokens(
+                request.override(messages=prepared, tools=ordered_tools),
+                ordered_tools,
+            )
+            self._invalidate_prefix_window(thread_id, run_context_obj)
+
         projection = (
             None
             if _is_child_execution(request.runtime)
             else await self._canonical_projection(
                 thread_id,
-                request.messages,
-                allow_legacy=not isinstance(_run_context(request.runtime), RunContext),
+                prepared,
+                allow_legacy=not isinstance(run_context_obj, RunContext),
             )
         )
         if projection is not None and self._compactor is not None:
             pressure = self._measure_pressure(
-                request.messages,
+                prepared,
                 estimated,
                 idle_duration_ms=idle_duration_ms,
             )
             decision = self._pressure_policy.decide(pressure, call_type=call_type)
-            if decision.action in {"micro", "full"}:
+            hard_ratio = self._pressure_policy.config.hard_ratio
+            soft_ratio = self._pressure_policy.config.soft_async_full_ratio
+
+            if pressure.occupancy_ratio >= hard_ratio or (
+                not self._async_compaction and decision.action in {"micro", "full"}
+            ):
+                await self._cancel_bg_compaction(thread_id)
+                self._ready_compactions.pop(thread_id, None)
                 typed_request = CompressionRequest(
                     thread_id=thread_id,
                     trigger="auto",
                     projection=projection,
                     run_context_snapshot=_run_context_snapshot(request.runtime),
-                    run_context=_run_context(request.runtime),
+                    run_context=run_context_obj,
+                    pressure_before=pressure,
+                    estimated_tokens=estimated,
+                    call_type=call_type,
+                    force_full=pressure.occupancy_ratio >= hard_ratio,
+                )
+                compression_result = await self._compactor.compress(typed_request)
+                self._publish_result(thread_id, compression_result)
+                if compression_result.compressed:
+                    prepared = list(compression_result.projected_messages)
+                    rewrite = True
+                    self._invalidate_prefix_window(thread_id, run_context_obj)
+            elif self._async_compaction and pressure.occupancy_ratio >= soft_ratio:
+                existing_task = self._bg_tasks.get(thread_id)
+                if existing_task is None or existing_task.done():
+                    baseline_len_snapshot = len(prepared)
+                    bg_request = CompressionRequest(
+                        thread_id=thread_id,
+                        trigger="auto",
+                        projection=projection,
+                        run_context_snapshot=_run_context_snapshot(request.runtime),
+                        run_context=run_context_obj,
+                        pressure_before=pressure,
+                        estimated_tokens=estimated,
+                        call_type=call_type,
+                        force_full=True,
+                    )
+                    compactor = self._compactor
+
+                    async def _run_background_compaction() -> None:
+                        try:
+                            bg_result = await compactor.compress(bg_request)
+                            self._publish_result(thread_id, bg_result)
+                            if bg_result.compressed:
+                                self._ready_compactions[thread_id] = (bg_result, baseline_len_snapshot)
+                                self._invalidate_prefix_window(thread_id, run_context_obj)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            _logger.debug("后台上下文压缩异常（不阻塞当前轮次）", exc_info=True)
+                        finally:
+                            current_task = self._bg_tasks.get(thread_id)
+                            if current_task is asyncio.current_task():
+                                self._bg_tasks.pop(thread_id, None)
+
+                    self._bg_tasks[thread_id] = asyncio.create_task(_run_background_compaction())
+            elif decision.action == "micro":
+                typed_request = CompressionRequest(
+                    thread_id=thread_id,
+                    trigger="auto",
+                    projection=projection,
+                    run_context_snapshot=_run_context_snapshot(request.runtime),
+                    run_context=run_context_obj,
                     pressure_before=pressure,
                     estimated_tokens=estimated,
                     call_type=call_type,
@@ -245,6 +357,7 @@ class ContextWindowMiddleware(AgentMiddleware):
                 if compression_result.compressed:
                     prepared = list(compression_result.projected_messages)
                     rewrite = True
+                    self._invalidate_prefix_window(thread_id, run_context_obj)
             elif decision.action == "report":
                 self._publish(thread_id, "report", estimated)
 

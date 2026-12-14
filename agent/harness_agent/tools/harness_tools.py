@@ -13,12 +13,16 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
 
 from harness_agent.tools.tools_web import web_fetch as _web_fetch_impl
 from harness_agent.tools.tools_web import web_search as _web_search_impl
 from harness_agent.extensions.mcp import mcp_server_name_of
 from harness_agent.tools.tools_intelligence import lsp as _lsp_impl
+from harness_agent.tools.tools_intelligence import repair_tool_arguments
 from harness_agent.tools.tools_intelligence import tool_search as _tool_search_impl
 from harness_agent.tools.tools_intelligence import _MAX_SEARCH_RESULTS
 from harness_agent.tools.tools_memory import memory_save as _memory_save_impl
@@ -47,6 +51,39 @@ def _tool_input_schema(tool: Any) -> dict[str, object] | None:
     return None
 
 
+class _McpInvokeInput(BaseModel):
+    tool_name: str = Field(..., description="要调用的延迟工具名称（可从 catalog 或 tool_search 获取）。")
+    arguments: dict[str, Any] | None = Field(default=None, description="结构化工具入参字典。")
+    arguments_json: str | None = Field(default=None, description="可选的 JSON 对象字符串形式入参。")
+
+
+class _HistorySearchInput(BaseModel):
+    query: str = Field(..., description="要检索的历史关键词、错误码、约束或符号名。")
+    limit: int = Field(default=5, ge=1, le=20, description="返回的最相关历史片段条数（1-20）。")
+
+
+def _resolve_thread_id_from_config(config: Mapping[str, Any] | None) -> str:
+    """从 RunnableConfig / ContextVar 提取当前对话所属的 thread_id。"""
+    cfg = config or var_child_runnable_config.get() or {}
+    if isinstance(cfg, Mapping):
+        configurable = cfg.get("configurable")
+        if isinstance(configurable, Mapping):
+            tid = configurable.get("thread_id")
+            if tid:
+                return str(tid)
+            pregel_rt = configurable.get("__pregel_runtime")
+            rt_ctx = getattr(pregel_rt, "context", None)
+            ctx_tid = getattr(rt_ctx, "thread_id", None)
+            if ctx_tid:
+                return str(ctx_tid)
+        metadata = cfg.get("metadata")
+        if isinstance(metadata, Mapping):
+            meta_tid = metadata.get("thread_id")
+            if meta_tid:
+                return str(meta_tid)
+    return ""
+
+
 def create_harness_tools(
     workspace_root: str,
     *,
@@ -54,6 +91,7 @@ def create_harness_tools(
     mcp_tools: Sequence[Any] | None = None,
     deferred_builtin_names: frozenset[str] | None = None,
     mcp_unavailable_servers: Callable[[], Mapping[str, str]] | None = None,
+    thread_persistence: Any | None = None,
 ) -> list[StructuredTool]:
     """创建所有 Harness 扩展工具的 BaseTool 实例列表。
 
@@ -272,5 +310,116 @@ def create_harness_tools(
         deferred_builtin = [
             tool for tool in tools if tool.name in deferred_builtin_names
         ]
+
+    # --- mcp_invoke: 唯一延迟工具执行网关（保持模型工具声明窗口冻结不变） ---
+    invoke_targets: dict[str, Any] = {}
+    for builtin_tool in tools:
+        if builtin_tool.name not in {"tool_search", "enter_plan_mode", "exit_plan_mode"}:
+            invoke_targets[builtin_tool.name] = builtin_tool
+    for ext_tool in mcp_tools or ():
+        ext_name = str(getattr(ext_tool, "name", "") or "")
+        if ext_name:
+            invoke_targets[ext_name] = ext_tool
+
+    def _prepare_invoke_payload(
+        tool_name: str,
+        arguments: dict[str, Any] | None,
+        arguments_json: str | None,
+    ) -> tuple[Any | None, dict[str, Any] | None, str | None]:
+        target = invoke_targets.get(tool_name)
+        if target is None:
+            return None, None, json.dumps(
+                {"error": f"未找到可调用的工具 `{tool_name}`，请先用 tool_search 确认完整工具名。", "tool_name": tool_name},
+                ensure_ascii=False,
+            )
+        parsed_args: dict[str, Any] = {}
+        if arguments is not None:
+            if not isinstance(arguments, Mapping):
+                return None, None, json.dumps({"error": "arguments 必须是对象。", "tool_name": tool_name}, ensure_ascii=False)
+            parsed_args = dict(arguments)
+        elif arguments_json is not None:
+            try:
+                loaded = json.loads(arguments_json)
+            except ValueError as exc:
+                return None, None, json.dumps({"error": f"arguments_json 不是合法 JSON: {exc}", "tool_name": tool_name}, ensure_ascii=False)
+            if not isinstance(loaded, dict):
+                return None, None, json.dumps({"error": "arguments_json 必须是 JSON 对象。", "tool_name": tool_name}, ensure_ascii=False)
+            parsed_args = loaded
+        repaired, _ = repair_tool_arguments(_tool_input_schema(target), parsed_args)
+        return target, repaired, None
+
+    def _mcp_invoke_sync(
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        arguments_json: str | None = None,
+    ) -> str:
+        target, repaired, err = _prepare_invoke_payload(tool_name, arguments, arguments_json)
+        if err is not None:
+            return err
+        try:
+            result = target.invoke(repaired)
+            return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as exc:
+            return json.dumps({"error": f"工具执行失败: {exc}", "tool_name": tool_name}, ensure_ascii=False)
+
+    async def _mcp_invoke_async(
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        arguments_json: str | None = None,
+    ) -> str:
+        target, repaired, err = _prepare_invoke_payload(tool_name, arguments, arguments_json)
+        if err is not None:
+            return err
+        try:
+            if hasattr(target, "ainvoke"):
+                result = await target.ainvoke(repaired)
+            else:
+                result = target.invoke(repaired)
+            return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as exc:
+            return json.dumps({"error": f"工具执行失败: {exc}", "tool_name": tool_name}, ensure_ascii=False)
+
+    tools.append(
+        StructuredTool.from_function(
+            func=_mcp_invoke_sync,
+            coroutine=_mcp_invoke_async,
+            name="mcp_invoke",
+            description=(
+                "调用延迟加载的外部 MCP 工具或低频内置工具。先用 `tool_search` 查得工具名与参数 Schema，"
+                "再传入 `tool_name` 与 `arguments`（或 `arguments_json`）执行。"
+            ),
+            args_schema=_McpInvokeInput,
+        )
+    )
+
+    # --- history_search: 按当前 Thread 作用域检索已压缩归档的会话历史 ---
+    async def _history_search_async(query: str, limit: int = 5) -> str:
+        thread_id = _resolve_thread_id_from_config(None)
+        if thread_persistence is None or not hasattr(thread_persistence, "search_context_history"):
+            return json.dumps(
+                {"available": False, "query": query, "results": [], "error": "当前运行环境未挂载会话归档索引。"},
+                ensure_ascii=False,
+            )
+        if not thread_id:
+            return json.dumps(
+                {"available": False, "query": query, "results": [], "error": "缺少当前对话 thread_id，拒绝检索。"},
+                ensure_ascii=False,
+            )
+        hits = await thread_persistence.search_context_history(
+            thread_id, query, limit=max(1, min(int(limit), 20))
+        )
+        return json.dumps({"available": True, "query": query, "results": hits}, ensure_ascii=False)
+
+    tools.append(
+        StructuredTool.from_function(
+            coroutine=_history_search_async,
+            name="history_search",
+            description=(
+                "按关键词检索当前对话被上下文压缩归档的历史消息片段（仅限当前对话，支持误差/符号/约束查找）；"
+                "命中后可再用 read_file 分页读取对应 /.harness/history/<artifact_id>.md。"
+            ),
+            args_schema=_HistorySearchInput,
+        )
+    )
 
     return tools

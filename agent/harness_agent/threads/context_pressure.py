@@ -45,6 +45,7 @@ class ContextPressurePolicyConfig:
     idle_threshold_ms: int = 15 * 60 * 1000
     keep_recent: int = 1
     idle_enabled: bool = True
+    soft_async_full_ratio: float = 0.60
 
     def __post_init__(self) -> None:
         """拒绝无序水位和无法产生确定行为的负配置。"""
@@ -63,6 +64,12 @@ class ContextPressurePolicyConfig:
             < self.hard_ratio
         ):
             raise ValueError("CONTEXT_PRESSURE_THRESHOLDS_UNORDERED")
+        if (
+            not math.isfinite(self.soft_async_full_ratio)
+            or self.soft_async_full_ratio <= 0
+            or self.soft_async_full_ratio > self.full_ratio
+        ):
+            raise ValueError("CONTEXT_PRESSURE_SOFT_ASYNC_RATIO_INVALID")
         if self.tool_pressure_tokens < 1 or self.tool_pressure_count < 1:
             raise ValueError("CONTEXT_PRESSURE_TOOL_THRESHOLD_INVALID")
         if self.idle_threshold_ms < 1 or self.keep_recent < 1:

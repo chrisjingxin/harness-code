@@ -193,9 +193,10 @@ async def test_subagent_budget_middleware_warns_blocks_tools_and_wraps_up() -> N
     assert res["messages"][-1].content == "SUBAGENT_WRAPPED_UP_SUMMARY"
     # 前两轮 ping 执行，第 3 轮达限后被拦截不执行
     assert tool_calls_executed == 2
-    # 第 2 轮应含预算提示，第 3 轮应含强制停止指令
-    assert "预算提示" in str(model.received[1][0].content)
-    assert "预算已达上限" in str(model.received[2][0].content)
+    # 全程 SystemMessage 保持字节一致，预算提醒与强制收束以尾部 <system-reminder> 注入
+    assert model.received[0][0].content == model.received[1][0].content == model.received[2][0].content
+    assert "预算提示" in str(model.received[1][-1].content)
+    assert "预算已达上限" in str(model.received[2][-1].content)
 
 
 @pytest.mark.asyncio

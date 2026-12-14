@@ -40,6 +40,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
@@ -102,10 +103,45 @@ _PLAN_ALLOWED_TOOLS = frozenset(
         "lsp",
         "tool_search",
         "memory_search",
+        "history_search",
         "enter_plan_mode",
         "exit_plan_mode",
     }
 )
+
+
+def unwrap_mcp_invoke(
+    tool_name: str,
+    tool_args: Mapping[str, Any],
+) -> tuple[str, dict[str, Any], str | None]:
+    """将 ``mcp_invoke`` 网关调用解包为底层目标工具名与参数字典。
+
+    若入参缺失或格式非法，返回错误信息并由各安全策略层 fail closed 拒绝执行，
+    防止模型通过网关绕过计划模式、deny 规则或自动模式破坏性守卫。
+    """
+    if tool_name != "mcp_invoke":
+        return tool_name, dict(tool_args), None
+    target_name = tool_args.get("tool_name")
+    if not isinstance(target_name, str) or not target_name.strip():
+        return "", {}, "mcp_invoke 缺少有效的 tool_name"
+    target_name = target_name.strip()
+    raw_arguments = tool_args.get("arguments")
+    if raw_arguments is not None:
+        if not isinstance(raw_arguments, Mapping):
+            return target_name, {}, "mcp_invoke 的 arguments 必须是对象"
+        return target_name, dict(raw_arguments), None
+    raw_json = tool_args.get("arguments_json")
+    if raw_json is not None:
+        if not isinstance(raw_json, str):
+            return target_name, {}, "mcp_invoke 的 arguments_json 必须是字符串"
+        try:
+            loaded = json.loads(raw_json)
+        except ValueError as exc:
+            return target_name, {}, f"mcp_invoke 的 arguments_json 不是合法 JSON: {exc}"
+        if not isinstance(loaded, dict):
+            return target_name, {}, "mcp_invoke 的 arguments_json 必须是 JSON 对象"
+        return target_name, loaded, None
+    return target_name, {}, None
 
 PlanShellDecision = Literal["allow", "ask", "deny"]
 """Plan 约束下 Shell 命令的三态处置结果。"""
@@ -367,6 +403,16 @@ class PlanModeMiddleware(AgentMiddleware[dict[str, Any], ContextT, ResponseT]):
     def _is_allowed(self, request: ToolCallRequest) -> bool:
         """白名单、会话计划文件写入、以及声明只读的 MCP 可以放行。"""
         tool_name = str(request.tool_call.get("name", ""))
+        if tool_name == "mcp_invoke":
+            args = request.tool_call.get("args") or {}
+            if not isinstance(args, Mapping):
+                return False
+            target_name, _target_args, unwrap_err = unwrap_mcp_invoke(tool_name, args)
+            if unwrap_err is not None:
+                return False
+            return target_name in _PLAN_ALLOWED_TOOLS or _declared_read_only_tool(
+                request, target_name
+            )
         if tool_name in _PLAN_ALLOWED_TOOLS:
             return True
         if tool_name == "execute":
@@ -480,20 +526,34 @@ class DenyRulesMiddleware(AgentMiddleware[dict[str, Any], ContextT, ResponseT]):
         if not isinstance(tool_args, dict):
             tool_args = {}
 
+        target_name, target_args, unwrap_err = unwrap_mcp_invoke(tool_name, tool_args)
+        if unwrap_err is not None:
+            logger.info("approval_deny source=mcp_invoke_invalid tool=%s reason=%s", tool_name, unwrap_err)
+            return ToolMessage(
+                content=f"权限规则拒绝 {tool_name}：{unwrap_err}",
+                name=tool_name,
+                tool_call_id=str(tool_call.get("id") or "deny-rule"),
+                status="error",
+            )
+
         rules = self._rules_provider()
         if not rules:
             return None
 
         effect = evaluate_tool_rules(tool_name, tool_args, rules)
+        if effect != "deny" and target_name != tool_name:
+            effect = evaluate_tool_rules(target_name, target_args, rules)
         if effect == "deny":
             # L2 deny 硬拦截审计：记录拒绝原因，任何模式（包括 yolo）不可覆盖。
+            matched_name = target_name if target_name != tool_name and evaluate_tool_rules(tool_name, tool_args, rules) != "deny" else tool_name
+            matched_args = target_args if matched_name == target_name else tool_args
             logger.info(
                 "approval_deny source=rule tool=%s resource=%s",
-                tool_name,
-                extract_tool_resource(tool_name, tool_args),
+                matched_name,
+                extract_tool_resource(matched_name, matched_args),
             )
             return ToolMessage(
-                content=f"权限规则拒绝 {tool_name}：该操作已被 deny 规则禁止，不可覆盖。",
+                content=f"权限规则拒绝 {matched_name}：该操作已被 deny 规则禁止，不可覆盖。",
                 name=tool_name,
                 tool_call_id=str(tool_call.get("id") or "deny-rule"),
                 status="error",
@@ -578,9 +638,15 @@ class AutoDestructiveGuardMiddleware(AgentMiddleware[dict[str, Any], ContextT, R
         if not isinstance(tool_args, dict):
             tool_args = {}
 
+        eval_name, eval_args, unwrap_err = unwrap_mcp_invoke(tool_name, tool_args)
+        if unwrap_err is not None:
+            return self._rejection(tool_call, tool_name, unwrap_err, source="mcp_invoke_invalid")
+
         rules = self._rules_provider() if self._rules_provider is not None else []
         if rules:
             effect = evaluate_tool_rules(tool_name, tool_args, rules)
+            if effect is None and eval_name != tool_name:
+                effect = evaluate_tool_rules(eval_name, eval_args, rules)
             # deny 由 DenyRulesMiddleware 统一硬拒绝；allow 规则按设计优先于
             # AUTO 过滤器（用户明确批准的操作不再进入过滤器判断）。
             if effect in ("allow", "deny"):
@@ -601,7 +667,7 @@ class AutoDestructiveGuardMiddleware(AgentMiddleware[dict[str, Any], ContextT, R
                     return self._rejection(tool_call, tool_name, reason, source="classifier")
                 return None
 
-        decision, reason = evaluate_auto_mode(tool_name, tool_args, self._workspace_root)
+        decision, reason = evaluate_auto_mode(eval_name, eval_args, self._workspace_root)
         if decision == "deny":
             return self._rejection(
                 tool_call, tool_name, reason, source="auto_destructive_guard"

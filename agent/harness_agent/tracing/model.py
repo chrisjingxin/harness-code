@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from langchain.agents.middleware.types import AgentMiddleware
 
+from harness_agent.threads.prompting import fingerprint_assembly
 from harness_agent.tracing.context import _bind_span, _reset_span, current_span, current_trace
 from harness_agent.tracing.recorder import TraceStatus
 
@@ -138,21 +139,29 @@ class TraceModelMiddleware(AgentMiddleware):
             return response
 
     def _start_attributes(self, request: Any) -> dict[str, object]:
-        """写入模型参数，并把消息、系统提示词和工具 schema 收成载荷引用。"""
+        """写入模型参数，并把消息、系统提示词和工具 schema 收成载荷引用与前缀指纹。"""
         context = current_trace()
         attributes = _request_attributes(request)
+        messages = list(getattr(request, "messages", None) or [])
+        system = getattr(request, "system_message", None) or getattr(request, "system_prompt", None)
+        tools = getattr(request, "tools", None)
+        sys_text = ""
+        if isinstance(system, str):
+            sys_text = system
+        elif system is not None:
+            content = getattr(system, "content", "")
+            sys_text = content if isinstance(content, str) else str(content)
+        fp = fingerprint_assembly(sys_text, tools or ())
+        attributes["assembly_system_fp"] = fp.system_prompt
+        attributes["assembly_tools_fp"] = fp.tools
         if context is None or context.recorder._capture != "full":
-            messages = getattr(request, "messages", None) or []
             attributes["message_count"] = len(messages)
             return attributes
         recorder = context.recorder
-        messages = list(getattr(request, "messages", None) or [])
-        system = getattr(request, "system_message", None) or getattr(request, "system_prompt", None)
         if system is not None:
             attributes["system_ref"] = recorder.payload("system", _message_body(system) if not isinstance(system, str) else {"role": "system", "content": system})
         attributes["message_refs"] = [recorder.payload("message", _message_body(message)) for message in messages]
         attributes["message_count"] = len(messages)
-        tools = getattr(request, "tools", None)
         if tools:
             attributes["tools_ref"] = recorder.payload(
                 "tools",

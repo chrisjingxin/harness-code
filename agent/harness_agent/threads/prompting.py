@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 
@@ -31,6 +32,24 @@ def estimate_tokens(value: str | bytes) -> int:
     """按 UTF-8 字节保守估算 token，统一用于预算而不伪装成厂商 tokenization。"""
     data = value if isinstance(value, bytes) else value.encode("utf-8")
     return max(1, math.ceil(len(data) / 4))
+
+
+def estimate_tokens_cjk(value: str) -> int:
+    """按 MiniMax 口径估算混合文本 token：ASCII 按 4 字符/token，非 ASCII 按 1 字符/token。
+
+    避免纯按字符数除 4 对中文说明产生约 4 倍低估，从而保证目录和延迟预算严格受控。
+    """
+    if not value:
+        return 0
+    ascii_chars = 0
+    non_ascii_chars = 0
+    for ch in value:
+        code = ord(ch)
+        if code < 0x80:
+            ascii_chars += 1
+        else:
+            non_ascii_chars += 1
+    return math.ceil(ascii_chars / 4) + non_ascii_chars
 
 
 def output_reserve_tokens(context_window_tokens: int) -> int:
@@ -73,3 +92,25 @@ def normalized_tool_schemas(tools: Iterable[object]) -> tuple[dict[str, object],
 def tool_schema_fingerprint(tools: Iterable[object]) -> str:
     """对规范化后的工具参数形状取指纹，不记录厂商专用缓存字段。"""
     return sha256_text(canonical_json(normalized_tool_schemas(tools)))
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyFingerprint:
+    """发往供应商的前缀关键表面指纹，用于观测与断言前缀缓存稳定性。"""
+
+    system_prompt: str
+    tools: str
+
+
+def fingerprint_assembly(
+    system_prompt: str,
+    tools: Iterable[object] = (),
+) -> AssemblyFingerprint:
+    """对模型可见的 system_prompt（严格保留空白）和 tools 列表生成 16 位十六进制指纹。
+
+    刻意排除历史消息，从而把“前缀意外抖动”与正常的对话轮次增长区分开来。
+    """
+    return AssemblyFingerprint(
+        system_prompt=sha256_text(system_prompt)[:16],
+        tools=tool_schema_fingerprint(tools)[:16],
+    )

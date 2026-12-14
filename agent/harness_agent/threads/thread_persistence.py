@@ -26,7 +26,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
+import re
 import stat
 import sqlite3
 import subprocess
@@ -34,6 +36,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Literal, Mapping
@@ -4915,6 +4918,126 @@ class ThreadPersistence:
             )
         except aiosqlite.Error as exc:
             raise ThreadPersistenceError(f"CONTEXT_ARTIFACT_READ_FAILED: {exc}") from exc
+
+    async def search_context_history(
+        self,
+        thread_id: str,
+        query: str,
+        *,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """在当前 ``(project_fingerprint, thread_id)`` 作用域内做 BM25 归档历史检索。
+
+        绝不跨 Project 或跨 Thread 读取任何 Artifact，且保持 ``/.harness/`` 虚拟目录
+        继续对 ``ls`` / ``glob`` / ``grep`` 不可枚举。
+        """
+        self._ensure_open()
+        cleaned_query = (query or "").strip()
+        if not cleaned_query:
+            return []
+        safe_limit = max(1, min(int(limit), 20))
+        try:
+            async with self._lock:
+                cursor = await self._connection.execute(
+                    """
+                    SELECT artifact_id, kind, content, created_at_ms
+                    FROM harness_context_artifacts
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    ORDER BY created_at_ms DESC, artifact_id ASC
+                    """,
+                    (self._project_fingerprint, thread_id),
+                )
+                rows = await cursor.fetchall()
+                await cursor.close()
+        except aiosqlite.Error as exc:
+            raise ThreadPersistenceError(f"CONTEXT_ARTIFACT_SEARCH_FAILED: {exc}") from exc
+
+        if not rows:
+            return []
+
+        from harness_agent.tools.tools_intelligence import tokenize_bilingual
+
+        q_tokens = list(dict.fromkeys(tokenize_bilingual(cleaned_query, expand_zh_query=True)))
+        q_lower = cleaned_query.lower()
+        q_literals = [tok.lower() for tok in re.findall(r"[A-Za-z0-9_:\-./]{3,}", cleaned_query)]
+
+        # 按自然段与单行边界切块，长行按 240 步长/340 窗口滑动切分，保证命中词始终落在 360 字符 snippet 内。
+        chunks: list[dict[str, Any]] = []
+        df: Counter[str] = Counter()
+        for row in rows:
+            artifact_id = str(row["artifact_id"])
+            kind = str(row["kind"])
+            content = str(row["content"] or "")
+            raw_parts = [ln.strip() for ln in content.splitlines() if ln.strip()]
+            for part_idx, part in enumerate(raw_parts):
+                step = 240
+                win = 340
+                slices = (
+                    [part]
+                    if len(part) <= win
+                    else [part[i:i + win] for i in range(0, len(part), step)]
+                )
+                for sub_idx, text_chunk in enumerate(slices):
+                    toks = tokenize_bilingual(text_chunk)
+                    tf = Counter(toks)
+                    for tok in tf:
+                        df[tok] += 1
+                    chunks.append({
+                        "artifact_id": artifact_id,
+                        "kind": kind,
+                        "chunk_key": (artifact_id, part_idx, sub_idx),
+                        "text": text_chunk,
+                        "text_lower": text_chunk.lower(),
+                        "tf": tf,
+                        "len": len(toks) or 1,
+                    })
+
+        if not chunks:
+            return []
+
+        n_docs = len(chunks)
+        avgdl = sum(c["len"] for c in chunks) / n_docs or 1.0
+        k1, b = 1.5, 0.75
+
+        def _idf(tok: str) -> float:
+            n_hit = df.get(tok, 0)
+            return math.log(1.0 + (n_docs - n_hit + 0.5) / (n_hit + 0.5))
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for chunk in chunks:
+            score = 0.0
+            tf = chunk["tf"]
+            doc_len = chunk["len"]
+            for qt in q_tokens:
+                freq = tf.get(qt, 0)
+                if freq == 0:
+                    continue
+                denom = freq + k1 * (1.0 - b + b * doc_len / avgdl)
+                score += _idf(qt) * ((freq * (k1 + 1.0)) / denom)
+            # 对精确子串 / 错误码 / 键前缀强加权（如 PAY_GATEWAY_TIMEOUT_4500、lock:settlement:v3）
+            t_lower = chunk["text_lower"]
+            if q_lower in t_lower:
+                score += 10.0
+            for lit in q_literals:
+                if lit in t_lower:
+                    score += 5.0
+            if score > 0:
+                scored.append((score, chunk))
+
+        scored.sort(key=lambda item: (-item[0], item[1]["artifact_id"], item[1]["chunk_key"]))
+        results: list[dict[str, Any]] = []
+        for score, chunk in scored[:safe_limit]:
+            snippet = " ".join(chunk["text"].split())[:360]
+            aid = chunk["artifact_id"]
+            results.append({
+                "artifact_id": aid,
+                "path": f"/.harness/history/{aid}.md",
+                "kind": chunk["kind"],
+                "score": round(score, 4),
+                "snippet": snippet,
+            })
+        return results
 
     async def _load_context_state(self, thread_id: str) -> ContextState:
         """返回压缩熔断和结构化运行态；缺失记录按空状态初始化。"""

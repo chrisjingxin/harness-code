@@ -1,21 +1,25 @@
-"""DeferredToolMiddleware：deferred 工具按需 reveal 的模型可见性控制测试。"""
+"""DeferredToolMiddleware：双阈值门控与压缩窗口工具绑定冻结测试（P0-1）。"""
 
 from __future__ import annotations
 
 import json
-from typing import Any, Sequence
+from typing import Sequence
 
 import pytest
 from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.runnables import Runnable
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
 from harness_agent.runtime.deferred_tools import (
     DEFERRED_BUILTIN_TOOL_NAMES,
+    MAX_INLINE_EXTENSION_TOOLS,
+    MAX_INLINE_EXTENSION_TOOLS_LARGE_WINDOW,
     RESIDENT_TOOL_NAMES,
     DeferredToolMiddleware,
+    plan_tool_disclosure,
+    resolve_defer_budget_tokens,
+    resolve_max_inline_extension_tools,
 )
 from harness_agent.runtime.run_context import RunContext
 from harness_agent.threads.context_lifecycle import (
@@ -26,61 +30,47 @@ from harness_agent.threads.context_lifecycle import (
     _snapshot_id,
     sha256_text,
 )
-from harness_agent.threads.deferred_store import ThreadDeferredToolStore
+from harness_agent.threads.prefix_window import ThreadPrefixWindowStore
+from harness_agent.threads.prompting import canonical_json, normalized_tool_schemas
 
 
-def _tool(name: str) -> StructuredTool:
-    def _impl(x: str) -> str:
-        return x
+def _tool(name: str, desc: str | None = None) -> StructuredTool:
+    def _impl(x: str = "") -> str:
+        return f"{name}:{x}"
 
-    return StructuredTool.from_function(func=_impl, name=name, description=name)
-
-
-RESIDENT = {"read_file", "tool_search"}
-DEFERRED = {"lsp", "web_search"}
-MCP = {"server_a_tool", "server_b_tool"}
+    return StructuredTool.from_function(func=_impl, name=name, description=desc or name)
 
 
-def _make_request(tools: Sequence[object], runtime: object = None) -> ModelRequest:
+RESIDENT = frozenset({"read_file", "tool_search", "mcp_invoke", "history_search"})
+DEFERRED = frozenset({"lsp", "web_search"})
+MCP = ("server_a_tool", "server_b_tool")
+
+
+def _make_request(
+    tools: Sequence[object],
+    runtime: object = None,
+    messages: Sequence[object] = (),
+) -> ModelRequest:
     model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
-    return ModelRequest(model=model, messages=[], tools=list(tools), runtime=runtime)
+    return ModelRequest(model=model, messages=list(messages), tools=list(tools), runtime=runtime)
 
 
-def _through_middleware(middleware: DeferredToolMiddleware, request: ModelRequest) -> list[str]:
-    """执行 wrap_model_call 链，返回 handler 实际收到的工具名。"""
-    captured: dict[str, list[str]] = {}
+def _through_middleware(
+    middleware: DeferredToolMiddleware,
+    request: ModelRequest,
+) -> tuple[list[str], bytes, list[Any]]:
+    """执行 wrap_model_call 链，返回绑定工具名、规范化字节与实际消息列表。"""
+    captured: dict[str, Any] = {}
 
     def _handler(req: ModelRequest) -> ModelResponse:
-        captured["tools"] = [getattr(t, "name", str(t)) for t in req.tools]
+        tools_list = list(req.tools)
+        captured["tools"] = [getattr(t, "name", str(t)) for t in tools_list]
+        captured["bytes"] = canonical_json(normalized_tool_schemas(tools_list)).encode("utf-8")
+        captured["messages"] = list(req.messages)
         return ModelResponse(result=[AIMessage(content="ok")])
 
     middleware.wrap_model_call(request, _handler)
-    return captured["tools"]
-
-
-def test_initial_visible_is_resident_only():
-    """初始模型绑定只含常驻工具，deferred 与 MCP 工具隐藏。"""
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
-
-    visible = _through_middleware(middleware, _make_request(tools))
-
-    assert sorted(visible) == sorted(RESIDENT)
-
-
-@pytest.mark.asyncio
-async def test_async_wrap_uses_same_visibility():
-    """异步模型调用与同步入口使用同一可见集合。"""
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED)]
-    captured: dict[str, list[str]] = {}
-
-    async def _handler(req: ModelRequest) -> ModelResponse:
-        captured["tools"] = [getattr(t, "name", str(t)) for t in req.tools]
-        return ModelResponse(result=[AIMessage(content="ok")])
-
-    await middleware.awrap_model_call(_make_request(tools), _handler)
-    assert sorted(captured["tools"]) == sorted(RESIDENT)
+    return captured["tools"], captured["bytes"], captured["messages"]
 
 
 def _make_test_snapshot(thread_id: str) -> RunContextSnapshot:
@@ -110,279 +100,184 @@ def _make_test_snapshot(thread_id: str) -> RunContextSnapshot:
     )
 
 
-def test_wrap_tool_call_intercepts_tool_search_and_reveals():
-    """wrap_tool_call 自动拦截 tool_search 结果并登记至当前 Thread。"""
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-
-    snapshot = _make_test_snapshot("thread-test")
-    context = RunContext(
-        thread_id="thread-test",
-        run_id="run-1",
-        approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
-    )
-    runtime = type("Runtime", (), {"context": context})()
-
-    request = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "server_a"}, "id": "tc1"},
-        tool=_tool("tool_search"),
-        runtime=runtime,
-        state={},
-    )
-
-    search_result_json = json.dumps({
-        "results": [{"name": "server_a_tool", "description": "A tool"}],
-        "mode": "select",
-        "reveal": ["server_a_tool"],
-    })
-
-    def _handler(req: ToolCallRequest) -> ToolMessage:
-        return ToolMessage(content=search_result_json, tool_call_id="tc1")
-
-    middleware.wrap_tool_call(request, _handler)
-
-    # 验证 store 中登记了目标工具
-    assert store.get_revealed("thread-test") == frozenset({"server_a_tool"})
-
-    # 验证下一轮模型请求可见性
+def test_force_defer_exposes_only_resident_tools():
+    """强制延迟时初始只暴露常驻工具，deferred 内置与 MCP 工具隐藏。"""
+    middleware = DeferredToolMiddleware(resident=RESIDENT, force_defer_mcp=True)
     tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
-    model_req = _make_request(tools, runtime=runtime)
-    visible = _through_middleware(middleware, model_req)
-    assert "server_a_tool" in visible
-    assert "server_b_tool" not in visible
+
+    visible, _bytes, _msgs = _through_middleware(middleware, _make_request(tools))
+    assert sorted(visible) == sorted(RESIDENT)
 
 
-def test_keyword_search_reveals_only_names_listed_in_reveal():
-    """关键词搜索只 reveal `reveal` 字段列出的名字，不看 results 里有没有 schema。
+@pytest.mark.asyncio
+async def test_async_wrap_uses_same_visibility():
+    """异步模型调用与同步入口使用同一可见集合。"""
+    middleware = DeferredToolMiddleware(resident=RESIDENT, force_defer_mcp=True)
+    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
+    captured: dict[str, list[str]] = {}
 
-    搜索模块决定"谁算头部强匹配"（规则只在 tools_intelligence 一处），reveal 只照单执行：
-    若仍把全部命中 reveal，每个工具的完整 schema 会在之后每轮 bind_tools 时带进请求，
-    省下的 token 会被后续轮次吃回。
-    """
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
+    async def _handler(req: ModelRequest) -> ModelResponse:
+        captured["tools"] = [getattr(t, "name", str(t)) for t in req.tools]
+        return ModelResponse(result=[AIMessage(content="ok")])
 
-    snapshot = _make_test_snapshot("thread-test")
+    await middleware.awrap_model_call(_make_request(tools), _handler)
+    assert sorted(captured["tools"]) == sorted(RESIDENT)
+
+
+def test_tool_search_never_mutates_request_tools_within_window():
+    """P0-1a：调用 tool_search 后同一压缩窗口内的绑定工具字节 100% 不变。"""
+    prefix_store = ThreadPrefixWindowStore()
+    middleware = DeferredToolMiddleware(
+        resident=RESIDENT,
+        force_defer_mcp=True,
+        prefix_window_store=prefix_store,
+    )
     context = RunContext(
-        thread_id="thread-test",
+        thread_id="thread-freeze",
         run_id="run-1",
         approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
+        context_snapshot=_make_test_snapshot("thread-freeze"),
+        prefix_window_store=prefix_store,
     )
     runtime = type("Runtime", (), {"context": context})()
+    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
 
-    request = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "server"}, "id": "tc1"},
+    v1, b1, _ = _through_middleware(middleware, _make_request(tools, runtime=runtime))
+
+    # 模拟一次返回 reveal=["server_a_tool"] 的 tool_search 调用
+    tc_req = ToolCallRequest(
+        tool_call={"name": "tool_search", "args": {"query": "select:server_a_tool"}, "id": "tc1"},
         tool=_tool("tool_search"),
         runtime=runtime,
         state={},
     )
+    search_json = json.dumps({"results": [{"name": "server_a_tool"}], "mode": "select", "reveal": ["server_a_tool"]})
+    middleware.wrap_tool_call(tc_req, lambda r: ToolMessage(content=search_json, tool_call_id="tc1"))
 
-    # 两条都带 schema，但 reveal 只列了 a：reveal 不得从 schema 反推。
-    search_result_json = json.dumps({
-        "results": [
-            {"name": "server_a_tool", "description": "A", "input_schema": {"type": "object"}},
-            {"name": "server_b_tool", "description": "B", "input_schema": {"type": "object"}},
-        ],
-        "mode": "keyword",
-        "reveal": ["server_a_tool"],
-        "total": 2,
-        "hasMore": False,
-        "nextOffset": None,
-    })
+    v2, b2, _ = _through_middleware(middleware, _make_request(tools, runtime=runtime))
+    assert v1 == v2
+    assert b1 == b2
+    assert "server_a_tool" not in v2
 
-    middleware.wrap_tool_call(
-        request,
-        lambda r: ToolMessage(content=search_result_json, tool_call_id="tc1"),
+
+def test_dual_threshold_gate_count_and_token_budget():
+    """P0-1c：128k 窗口 <=16 且 <=5% (6,400) 内联，>128k 上限 <=32 且 <=10,000；超出任一即全量延迟。"""
+    assert MAX_INLINE_EXTENSION_TOOLS == 16
+    assert MAX_INLINE_EXTENSION_TOOLS_LARGE_WINDOW == 32
+    assert resolve_max_inline_extension_tools(64_000) == 16
+    assert resolve_defer_budget_tokens(64_000) == 3_200
+    assert resolve_max_inline_extension_tools(128_000) == 16
+    assert resolve_defer_budget_tokens(128_000) == 6_400
+    assert resolve_max_inline_extension_tools(200_000) == 32
+    assert resolve_defer_budget_tokens(200_000) == 10_000
+
+    resident_tools = [_tool(n) for n in RESIDENT]
+
+    # 128k 窗口：16 个精简 MCP 工具全部内联，17 个全部延迟
+    mcp_16 = [_tool(f"mcp__srv__op_{i}") for i in range(16)]
+    inline_16, deferred_16 = plan_tool_disclosure(
+        [*resident_tools, *mcp_16],
+        resident=RESIDENT,
+        context_window_tokens=128_000,
     )
+    assert len(deferred_16) == 0
+    assert sum(1 for t in inline_16 if t.name.startswith("mcp__")) == 16
 
-    assert store.get_revealed("thread-test") == frozenset({"server_a_tool"})
+    mcp_17 = [_tool(f"mcp__srv__op_{i}") for i in range(17)]
+    inline_17, deferred_17 = plan_tool_disclosure(
+        [*resident_tools, *mcp_17],
+        resident=RESIDENT,
+        context_window_tokens=128_000,
+    )
+    assert len(deferred_17) == 17
+    assert [t.name for t in inline_17] == [t.name for t in resident_tools]
+
+    # >128k 窗口（200k）：放宽至 32 个全部内联，33 个全部延迟
+    mcp_32 = [_tool(f"mcp__srv__op_{i}") for i in range(32)]
+    inline_32, deferred_32 = plan_tool_disclosure(
+        [*resident_tools, *mcp_32],
+        resident=RESIDENT,
+        context_window_tokens=200_000,
+    )
+    assert len(deferred_32) == 0
+    assert sum(1 for t in inline_32 if t.name.startswith("mcp__")) == 32
+
+    mcp_33 = [_tool(f"mcp__srv__op_{i}") for i in range(33)]
+    inline_33, deferred_33 = plan_tool_disclosure(
+        [*resident_tools, *mcp_33],
+        resident=RESIDENT,
+        context_window_tokens=200_000,
+    )
+    assert len(deferred_33) == 33
+    assert [t.name for t in inline_33] == [t.name for t in resident_tools]
+
+    # 数量虽只有 10 个（<=16），但 128k 窗口 5% 预算（6,400 tokens）超限时 -> 全部延迟
+    heavy_mcp = [_tool(f"mcp__srv__heavy_{i}", desc="detailed schema description " * 110) for i in range(10)]
+    inline_heavy, deferred_heavy = plan_tool_disclosure(
+        [*resident_tools, *heavy_mcp],
+        resident=RESIDENT,
+        context_window_tokens=128_000,
+    )
+    assert len(deferred_heavy) == 10
+    assert [t.name for t in inline_heavy] == [t.name for t in resident_tools]
 
 
-def test_search_response_without_reveal_field_reveals_nothing():
-    """返回体没有 reveal 字段（如“未找到”提示、旧格式）时不登记任何工具。"""
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-
-    snapshot = _make_test_snapshot("thread-test")
+def test_mid_window_tool_removal_freezes_binding_and_appends_reminder():
+    """同窗口内即便有内联 MCP 下线，仍保持 request.tools 不变并改发尾部 <tool-availability-update>。"""
+    prefix_store = ThreadPrefixWindowStore()
+    middleware = DeferredToolMiddleware(
+        resident=RESIDENT,
+        context_window_tokens=200_000,
+        prefix_window_store=prefix_store,
+    )
     context = RunContext(
-        thread_id="thread-test",
+        thread_id="thread-mid-change",
         run_id="run-1",
         approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
-    )
-    runtime = type("Runtime", (), {"context": context})()
-    request = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "x"}, "id": "tc1"},
-        tool=_tool("tool_search"),
-        runtime=runtime,
-        state={},
-    )
-
-    middleware.wrap_tool_call(
-        request,
-        lambda r: ToolMessage(
-            content=json.dumps({"results": [{"name": "server_a_tool", "input_schema": {}}]}),
-            tool_call_id="tc1",
-        ),
-    )
-
-    assert store.get_revealed("thread-test") == frozenset()
-
-
-def test_select_search_reveals_all_named_hits():
-    """select:/裸名模式由搜索模块把全部点名命中列入 reveal——模型点名要的。"""
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-
-    snapshot = _make_test_snapshot("thread-test")
-    context = RunContext(
-        thread_id="thread-test",
-        run_id="run-1",
-        approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
-    )
-    runtime = type("Runtime", (), {"context": context})()
-
-    request = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "select:server_a_tool,server_b_tool"}, "id": "tc1"},
-        tool=_tool("tool_search"),
-        runtime=runtime,
-        state={},
-    )
-
-    search_result_json = json.dumps({
-        "results": [
-            {"name": "server_a_tool", "description": "A", "input_schema": {"type": "object"}},
-            {"name": "server_b_tool", "description": "B", "input_schema": {"type": "object"}},
-        ],
-        "mode": "select",
-        "reveal": ["server_a_tool", "server_b_tool"],
-    })
-
-    middleware.wrap_tool_call(
-        request,
-        lambda r: ToolMessage(content=search_result_json, tool_call_id="tc1"),
-    )
-
-    assert store.get_revealed("thread-test") == frozenset({"server_a_tool", "server_b_tool"})
-
-
-def test_tool_search_reveal_ignores_empty_names_and_persists_across_runs():
-    """空工具名不登记；同一 Thread 的 reveal 跨 Run（新 RunContext）保持可见。"""
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-
-    snapshot = _make_test_snapshot("thread-test")
-    context = RunContext(
-        thread_id="thread-test",
-        run_id="run-1",
-        approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
+        context_snapshot=_make_test_snapshot("thread-mid-change"),
+        prefix_window_store=prefix_store,
     )
     runtime = type("Runtime", (), {"context": context})()
 
-    request = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "server_a"}, "id": "tc1"},
-        tool=_tool("tool_search"),
-        runtime=runtime,
-        state={},
-    )
-    middleware.wrap_tool_call(
-        request,
-        lambda r: ToolMessage(
-            content=json.dumps({
-                "results": [{"name": "server_a_tool"}, {"name": ""}],
-                "reveal": ["server_a_tool", ""],
-            }),
-            tool_call_id="tc1",
-        ),
-    )
+    t_res = [_tool(n) for n in RESIDENT]
+    mcp_a = _tool("mcp__a__ping")
+    mcp_b = _tool("mcp__b__ping")
 
-    # 空名被过滤，只登记真实命中的工具。
-    assert store.get_revealed("thread-test") == frozenset({"server_a_tool"})
+    v1, b1, msgs1 = _through_middleware(
+        middleware,
+        _make_request([*t_res, mcp_a, mcp_b], runtime=runtime, messages=[HumanMessage(content="hi")]),
+    )
+    assert "mcp__b__ping" in v1
 
-    # 模拟同 Thread 的下一个 Run：RunContext 更新，store 不变。
-    next_context = RunContext(
-        thread_id="thread-test",
+    # Turn 2: mcp_b 下线
+    v2, b2, msgs2 = _through_middleware(
+        middleware,
+        _make_request([*t_res, mcp_a], runtime=runtime, messages=[HumanMessage(content="next")]),
+    )
+    assert v2 == v1
+    assert b2 == b1
+    assert "<tool-availability-update>" in str(msgs2[-1].content)
+    assert "mcp__b__ping" in str(msgs2[-1].content)
+
+    # 压缩窗口推进（compaction_checkpoint_id 变化）后重新冻结新视图
+    context2 = RunContext(
+        thread_id="thread-mid-change",
         run_id="run-2",
         approval_mode="auto",
-        context_snapshot=snapshot,
-        deferred_tool_store=store,
+        context_snapshot=_make_test_snapshot("thread-mid-change"),
+        prefix_window_store=prefix_store,
+        compaction_checkpoint_id="ckpt-1",
     )
-    next_runtime = type("Runtime", (), {"context": next_context})()
-    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
-    visible = _through_middleware(middleware, _make_request(tools, runtime=next_runtime))
-    assert "server_a_tool" in visible
-    assert "server_b_tool" not in visible
-
-
-def test_deferred_tools_isolation_across_threads():
-    """共享同一个 DeferredToolMiddleware 实例时，不同 Thread 的 reveal 严格隔离。"""
-    store = ThreadDeferredToolStore()
-    middleware = DeferredToolMiddleware(resident=RESIDENT)
-
-    snapshot_a = _make_test_snapshot("thread-A")
-    context_a = RunContext(
-        thread_id="thread-A",
-        run_id="run-A",
-        approval_mode="auto",
-        context_snapshot=snapshot_a,
-        deferred_tool_store=store,
+    runtime2 = type("Runtime", (), {"context": context2})()
+    v3, _, msgs3 = _through_middleware(
+        middleware,
+        _make_request([*t_res, mcp_a], runtime=runtime2, messages=[HumanMessage(content="after compact")]),
     )
-    runtime_a = type("Runtime", (), {"context": context_a})()
-
-    snapshot_b = _make_test_snapshot("thread-B")
-    context_b = RunContext(
-        thread_id="thread-B",
-        run_id="run-B",
-        approval_mode="auto",
-        context_snapshot=snapshot_b,
-        deferred_tool_store=store,
-    )
-    runtime_b = type("Runtime", (), {"context": context_b})()
-
-    # Thread A 搜索并 reveal server_a_tool
-    req_a = ToolCallRequest(
-        tool_call={"name": "tool_search", "args": {"query": "server_a"}, "id": "tc_a"},
-        tool=_tool("tool_search"),
-        runtime=runtime_a,
-        state={},
-    )
-    middleware.wrap_tool_call(
-        req_a,
-        lambda r: ToolMessage(
-            content=json.dumps({
-                "results": [{"name": "server_a_tool"}],
-                "reveal": ["server_a_tool"],
-            }),
-            tool_call_id="tc_a",
-        ),
-    )
-
-    tools = [_tool(n) for n in (*RESIDENT, *DEFERRED, *MCP)]
-
-    # Thread A 能看到 server_a_tool
-    visible_a = _through_middleware(middleware, _make_request(tools, runtime=runtime_a))
-    assert "server_a_tool" in visible_a
-
-    # Thread B 绝对看不到 server_a_tool
-    visible_b = _through_middleware(middleware, _make_request(tools, runtime=runtime_b))
-    assert "server_a_tool" not in visible_b
-    assert sorted(visible_b) == sorted(RESIDENT)
+    assert "mcp__b__ping" not in v3
+    assert "<tool-availability-update>" not in str(msgs3[-1].content)
 
 
-def test_resident_and_deferred_lists_match_design():
-    """常驻与 deferred 名单互斥，且覆盖设计 D8 的全部内置工具。"""
-    assert not (RESIDENT_TOOL_NAMES & DEFERRED_BUILTIN_TOOL_NAMES)
-    assert "tool_search" in RESIDENT_TOOL_NAMES
-    assert "apply_patch" not in RESIDENT_TOOL_NAMES | DEFERRED_BUILTIN_TOOL_NAMES
-    assert {"lsp", "web_search", "web_fetch",
-            "memory_save", "memory_search"} <= DEFERRED_BUILTIN_TOOL_NAMES
-    assert {"monitor", "task_output", "task_stop"}.isdisjoint(DEFERRED_BUILTIN_TOOL_NAMES)
+def test_resident_and_deferred_builtin_names_disjoint():
+    assert RESIDENT_TOOL_NAMES & DEFERRED_BUILTIN_TOOL_NAMES == frozenset()
+    assert "mcp_invoke" in RESIDENT_TOOL_NAMES
+    assert "history_search" in RESIDENT_TOOL_NAMES
