@@ -39,6 +39,7 @@
     "server:contracts": "node scripts/workbench/server.mjs contracts",
     "contracts:smoke": "node scripts/workbench/check-contracts.mjs",
     "package:agent": "node scripts/packaging/package-agent.mjs",
+    "package:agent:npm": "node scripts/packaging/package-agent.mjs --npm --no-archive",
     "package:web": "node scripts/packaging/package-web.mjs",
     "package:desktop": "node scripts/packaging/package-desktop.mjs",
     "package:all": "node scripts/packaging/package-agent.mjs && node scripts/packaging/package-web.mjs && node scripts/packaging/package-desktop.mjs",

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * 【功能定义】可重定位 Harness Python Agent 打包脚本：
- * 1. 基于 `uv` 托管的独立 Python（`python-build-standalone`）与锁文件 `agent/uv.lock`，
+ * 1. 基于 `uv` 托管的独立 Python（`python-build-standalone`）或离线指定的 `--python-root` 与锁文件 `agent/uv.lock`，
  *    在临时虚拟环境中执行冻结、非可编辑安装（`--frozen --no-dev --no-editable`）。
  * 2. 对安装后的 `deepagents` 应用并校验 Harness 无 Anthropic 补丁。
  * 3. 组装不依赖原仓库和宿主 Python 的独立运行包（`<stageDir>/{python,bin,bundle-manifest.json}`），
- *    清理 `__pycache__`、检查 `.pth` 无逃逸路径、执行真实 ACP `initialize` 冒烟，并生成压缩包与 `.sha256`。
+ *    清理 `__pycache__`、可选裁剪无关 GUI/开发文件、检查 `.pth` 无逃逸路径、执行真实 ACP `initialize` 冒烟，
+ *    并可输出 `.zip`/`.tar.gz` 压缩包或按平台拆分的 npm 包目录（如 `@za38.03/harness-agent-win32-x64`）。
  *
- * 【协作边界】同时服务于 Electron 一体包（`extraResources/harness-agent`）与 Web 内网一键安装包。
+ * 【协作边界】同时服务于 Electron 一体包（`extraResources/harness-agent`）、Web 内网一键安装包与 Creator npm 平台子包。
  */
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -15,11 +16,13 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -30,11 +33,21 @@ import { fileURLToPath } from "node:url"
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     outDir: resolve(REPO_ROOT, "release/agent"),
     stageDir: "",
     pythonVersion: "",
+    pythonRoot: process.env.HARNESS_STANDALONE_PYTHON_ROOT?.trim()
+      ? resolve(process.env.HARNESS_STANDALONE_PYTHON_ROOT.trim())
+      : "",
+    trim: false,
+    npm: false,
+    npmOutDir: "",
+    npmScope: "@za38.03",
+    npmName: "",
+    npmVersion: "",
+    npmPack: false,
     noArchive: false,
     noSmoke: false,
   }
@@ -42,19 +55,40 @@ function parseArgs(argv) {
     const token = argv[i]
     if (token === "--no-archive") opts.noArchive = true
     else if (token === "--no-smoke") opts.noSmoke = true
+    else if (token === "--trim") opts.trim = true
+    else if (token === "--npm") opts.npm = true
+    else if (token === "--npm-pack") { opts.npm = true; opts.npmPack = true }
     else if (token === "--out-dir" && argv[i + 1]) opts.outDir = resolve(argv[++i])
     else if (token.startsWith("--out-dir=")) opts.outDir = resolve(token.slice(10))
     else if (token === "--stage-dir" && argv[i + 1]) opts.stageDir = resolve(argv[++i])
     else if (token.startsWith("--stage-dir=")) opts.stageDir = resolve(token.slice(12))
     else if (token === "--python" && argv[i + 1]) opts.pythonVersion = argv[++i]
     else if (token.startsWith("--python=")) opts.pythonVersion = token.slice(9)
+    else if (token === "--python-root" && argv[i + 1]) opts.pythonRoot = resolve(argv[++i])
+    else if (token.startsWith("--python-root=")) opts.pythonRoot = resolve(token.slice(14))
+    else if (token === "--npm-out-dir" && argv[i + 1]) { opts.npm = true; opts.npmOutDir = resolve(argv[++i]) }
+    else if (token.startsWith("--npm-out-dir=")) { opts.npm = true; opts.npmOutDir = resolve(token.slice(14)) }
+    else if (token === "--npm-scope" && argv[i + 1]) opts.npmScope = argv[++i]
+    else if (token.startsWith("--npm-scope=")) opts.npmScope = token.slice(12)
+    else if (token === "--npm-name" && argv[i + 1]) opts.npmName = argv[++i]
+    else if (token.startsWith("--npm-name=")) opts.npmName = token.slice(11)
+    else if (token === "--npm-version" && argv[i + 1]) opts.npmVersion = argv[++i]
+    else if (token.startsWith("--npm-version=")) opts.npmVersion = token.slice(14)
     else if (token === "--help" || token === "-h") {
       console.log(`用法: node scripts/packaging/package-agent.mjs [选项]
-  --out-dir <dir>     输出目录（默认 release/agent）
-  --stage-dir <dir>   展开产物目录（默认 tmp/package/harness-agent-<platform>-<arch>）
-  --python <ver>      指定 Python 版本（默认复用 agent/.venv 或 uv 托管 >=3.11 Python）
-  --no-archive        仅生成展开目录，不打压缩包
-  --no-smoke          跳过打包后 ACP initialize 冒烟测试`)
+  --out-dir <dir>       压缩包输出目录（默认 release/agent）
+  --stage-dir <dir>     展开产物目录（默认 tmp/package/harness-agent-<platform>-<arch>）
+  --python <ver>        指定 Python 版本（默认复用 agent/.venv 或 uv 托管 >=3.11 Python）
+  --python-root <dir>   离线指定本地独立 Python 根目录（亦可用环境变量 HARNESS_STANDALONE_PYTHON_ROOT）
+  --trim                裁剪头文件/GUI/测试套件等无用文件以减小体积（启用 --npm 时默认开启）
+  --npm                 输出可直接 npm publish 的平台包目录（默认 release/npm/harness-agent-<platform>-<arch>）
+  --npm-out-dir <dir>   自定义 npm 平台包输出目录（隐含 --npm）
+  --npm-scope <scope>   npm 作用域前缀（默认 @za38.03，传空字符串可去掉作用域）
+  --npm-name <name>     覆盖生成的 npm 包名（默认 <scope>/harness-agent-<platform>-<arch>）
+  --npm-version <ver>   覆盖生成的 npm 包版本（默认读取仓库 VERSION）
+  --npm-pack            额外执行 npm pack 并在 --out-dir 生成 .tgz 与 .sha256（隐含 --npm）
+  --no-archive          仅生成展开目录/npm 目录，不打 .zip/.tar.gz 压缩包
+  --no-smoke            跳过打包后 ACP initialize 冒烟测试`)
       process.exit(0)
     }
   }
@@ -74,6 +108,25 @@ function detectPreferredPythonSpec(explicitSpec) {
     if (match?.[1]) return match[1]
   }
   return ">=3.11"
+}
+
+export function findPythonInRoot(pythonRoot, platform = process.platform) {
+  const resolvedRoot = resolve(pythonRoot)
+  if (!existsSync(resolvedRoot)) {
+    throw new Error(`指定的离线 Python 根目录不存在：${resolvedRoot}`)
+  }
+  const candidates = platform === "win32"
+    ? [join(resolvedRoot, "python.exe"), join(resolvedRoot, "install", "python.exe")]
+    : [
+      join(resolvedRoot, "bin", "python3"),
+      join(resolvedRoot, "bin", "python"),
+      join(resolvedRoot, "install", "bin", "python3"),
+      join(resolvedRoot, "install", "bin", "python"),
+    ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  throw new Error(`在指定的 --python-root 中未找到 Python 解释器：${resolvedRoot}`)
 }
 
 function findManagedStandalonePython(spec) {
@@ -132,6 +185,118 @@ function stripBytecodeCaches(dir) {
   }
 }
 
+/**
+ * 裁剪独立 Python 运行时中 Agent 永不使用的头文件、GUI（Tcl/Tk/IDLE）与标准库测试套件，
+ * 降低 npm 平台包体积与解压文件数；裁剪后仍由 ACP initialize 冒烟做真实验证。
+ */
+export function trimStandalonePython(stagedPythonRoot, platform = process.platform) {
+  const isWin = platform === "win32"
+  for (const rel of ["include", "share", "BUILD", "Doc", "Tools", "tcl"]) {
+    rmSync(join(stagedPythonRoot, rel), { recursive: true, force: true })
+  }
+
+  const stdlibCandidates = []
+  if (isWin) {
+    stdlibCandidates.push(join(stagedPythonRoot, "Lib"))
+    const dllsDir = join(stagedPythonRoot, "DLLs")
+    if (existsSync(dllsDir)) {
+      for (const entry of readdirSync(dllsDir)) {
+        if (/^(?:tcl|tk|zlib_?tk|_tkinter)/i.test(entry)) {
+          rmSync(join(dllsDir, entry), { force: true })
+        }
+      }
+    }
+  } else {
+    const libDir = join(stagedPythonRoot, "lib")
+    if (existsSync(libDir)) {
+      for (const entry of readdirSync(libDir, { withFileTypes: true })) {
+        const fullPath = join(libDir, entry.name)
+        if (/^(?:pkgconfig|tcl|tk|itcl|tdbc|thread)/i.test(entry.name)
+          || /^lib(?:tcl|tk).*\.(?:dylib|so(?:\..*)?)$/i.test(entry.name)
+          || /^libpython.*\.a$/i.test(entry.name)) {
+          rmSync(fullPath, { recursive: true, force: true })
+          continue
+        }
+        if (entry.isDirectory() && /^python\d+\.\d+$/.test(entry.name)) {
+          stdlibCandidates.push(fullPath)
+        }
+      }
+    }
+  }
+
+  for (const stdlib of stdlibCandidates) {
+    if (!existsSync(stdlib)) continue
+    for (const unused of ["test", "idlelib", "tkinter", "turtledemo", "ensurepip"]) {
+      rmSync(join(stdlib, unused), { recursive: true, force: true })
+    }
+  }
+}
+
+/**
+ * npm tarball 默认会丢弃或拒绝符号链接；在 POSIX 平台生成 npm 包目录时，
+ * 清理多余 CLI 软链并将 `python/bin/python3` 实体化，保证解包后可直接执行且不重复拷贝解释器。
+ */
+export function materializePosixNpmBinaries(stagedPythonRoot) {
+  const binDir = join(stagedPythonRoot, "bin")
+  if (!existsSync(binDir)) return
+  const python3Path = join(binDir, "python3")
+  if (existsSync(python3Path) && lstatSync(python3Path).isSymbolicLink()) {
+    const targetPath = realpathSync(python3Path)
+    rmSync(python3Path, { force: true })
+    if (dirname(targetPath) === realpathSync(binDir)) {
+      renameSync(targetPath, python3Path)
+    } else {
+      cpSync(targetPath, python3Path, { force: true })
+    }
+    chmodSync(python3Path, 0o755)
+  }
+  for (const entry of readdirSync(binDir, { withFileTypes: true })) {
+    const fullPath = join(binDir, entry.name)
+    if (entry.isSymbolicLink() || /^(?:2to3|idle3|pydoc3|python3(?:\.\d+)?-config)/.test(entry.name)) {
+      rmSync(fullPath, { force: true })
+    }
+  }
+}
+
+export function buildNpmPackageManifest({ platform, arch, version, scope = "@za38.03", name = "" }) {
+  const trimmedScope = scope.trim().replace(/\/+$/, "")
+  const pkgName = name.trim() || (trimmedScope
+    ? `${trimmedScope}/harness-agent-${platform}-${arch}`
+    : `harness-agent-${platform}-${arch}`)
+  return {
+    name: pkgName,
+    version,
+    description: `Standalone Harness Agent ACP runtime for ${platform}-${arch} (bundled Python, zero host Python required)`,
+    license: "UNLICENSED",
+    private: false,
+    os: [platform],
+    cpu: [arch],
+    preferUnplugged: true,
+    main: "./bundle-manifest.json",
+    exports: {
+      "./bundle-manifest.json": "./bundle-manifest.json",
+      "./package.json": "./package.json",
+    },
+    files: [
+      "bundle-manifest.json",
+      "python/**",
+      "bin/**",
+    ],
+    engines: {
+      node: ">=20.0.0",
+    },
+  }
+}
+
+export function writeNpmPackageFiles(npmOutDir, manifest) {
+  writeFileSync(join(npmOutDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8")
+  writeFileSync(
+    join(npmOutDir, "README.md"),
+    `# ${manifest.name}\n\nStandalone Harness Agent ACP runtime bundle for \`${manifest.os[0]}-${manifest.cpu[0]}\`.\nContains an isolated Python runtime and frozen \`harness_agent\` dependencies; no host Python installation is required.\n`,
+    "utf8",
+  )
+}
+
 function copySitePackagesClean(srcDir, dstDir) {
   mkdirSync(dstDir, { recursive: true })
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
@@ -183,7 +348,7 @@ function assertCleanRelocatableBundle(stageDir, targetSitePackages) {
   }
 }
 
-function writeLaunchers(stageDir, meta) {
+export function writeLaunchers(stageDir, meta, platform = process.platform) {
   const binDir = join(stageDir, "bin")
   mkdirSync(binDir, { recursive: true })
 
@@ -212,16 +377,17 @@ DIR="$(CDPATH= cd -- "$_bin_dir/.." && pwd)"
 export PATH="$_saved_path"
 export PYTHONNOUSERSITE=1
 export PYTHONUTF8=1
-exec "$DIR/python/bin/python3" -I -m harness_agent "$@"
+export PYTHONDONTWRITEBYTECODE=1
+exec "$DIR/python/bin/python3" -I -B -X utf8 -m harness_agent "$@"
 `,
     "utf8",
   )
-  if (process.platform !== "win32") chmodSync(posixLauncher, 0o755)
+  if (platform !== "win32") chmodSync(posixLauncher, 0o755)
 
   const winLauncher = join(binDir, "harness-agent.cmd")
   writeFileSync(
     winLauncher,
-    `@echo off\r\nsetlocal\r\nset "DIR=%~dp0.."\r\nset "PYTHONNOUSERSITE=1"\r\nset "PYTHONUTF8=1"\r\n"%DIR%\\python\\python.exe" -I -m harness_agent %*\r\n`,
+    `@echo off\r\nsetlocal\r\nset "DIR=%~dp0.."\r\nset "PYTHONNOUSERSITE=1"\r\nset "PYTHONUTF8=1"\r\nset "PYTHONDONTWRITEBYTECODE=1"\r\n"%DIR%\\python\\python.exe" -I -B -X utf8 -m harness_agent %*\r\n`,
     "utf8",
   )
 
@@ -345,16 +511,26 @@ export function createArchiveFromDir(sourceDir, archivePath) {
 }
 
 export async function packageAgent(rawOptions = {}) {
-  const version = readRepoVersion()
+  const version = rawOptions.npmVersion?.trim() || readRepoVersion()
   const platform = process.platform
   const arch = process.arch
+  const enableNpm = Boolean(rawOptions.npm || rawOptions.npmOutDir || rawOptions.npmPack)
+  const npmOutDir = enableNpm
+    ? resolve(rawOptions.npmOutDir || join(REPO_ROOT, "release", "npm", `harness-agent-${platform}-${arch}`))
+    : ""
+  const shouldTrim = Boolean(rawOptions.trim || enableNpm)
   const stageDir = resolve(
     rawOptions.stageDir || join(REPO_ROOT, "tmp", "package", `harness-agent-${platform}-${arch}`),
   )
   const outDir = resolve(rawOptions.outDir || join(REPO_ROOT, "release", "agent"))
-  const spec = detectPreferredPythonSpec(rawOptions.pythonVersion)
-  const standalonePython = findManagedStandalonePython(spec)
+  const standalonePython = rawOptions.pythonRoot?.trim()
+    ? findPythonInRoot(rawOptions.pythonRoot.trim(), platform)
+    : findManagedStandalonePython(detectPreferredPythonSpec(rawOptions.pythonVersion))
   const standaloneInfo = inspectPython(standalonePython)
+  const [pyMajor, pyMinor] = standaloneInfo.version.split(".").map(Number)
+  if (pyMajor < 3 || (pyMajor === 3 && pyMinor < 11)) {
+    throw new Error(`Harness Agent 需要 Python >= 3.11，当前为 ${standaloneInfo.version} (${standalonePython})`)
+  }
   const pythonRoot = realpathSync(standaloneInfo.prefix)
 
   console.log(`[package-agent] 使用独立 Python ${standaloneInfo.version}: ${pythonRoot}`)
@@ -402,6 +578,10 @@ export async function packageAgent(rawOptions = {}) {
       copySitePackagesClean(venvInfo.platlib, targetPlatlib)
     }
 
+    if (shouldTrim) {
+      console.log(`[package-agent] 裁剪头文件、Tcl/Tk、IDLE 与标准库测试套件...`)
+      trimStandalonePython(stagedPythonRoot, platform)
+    }
     stripBytecodeCaches(stagedPythonRoot)
     assertCleanRelocatableBundle(stageDir, targetPurelib)
 
@@ -413,21 +593,90 @@ export async function packageAgent(rawOptions = {}) {
       pythonVersion: standaloneInfo.version,
       builtAt: new Date().toISOString(),
     }
-    writeLaunchers(stageDir, manifest)
+    writeLaunchers(stageDir, manifest, platform)
 
     if (!rawOptions.noSmoke) {
       console.log(`[package-agent] 验证可重定位包在 PATH='' 与隔离 HOME 下的 ACP initialize 握手...`)
       const smokePython = isWin
         ? join(stageDir, "python", "python.exe")
         : join(stageDir, "python", "bin", "python3")
-      await runAcpSmoke(smokePython, ["-I", "-m", "harness_agent", "acp"], {
+      await runAcpSmoke(smokePython, ["-I", "-B", "-X", "utf8", "-m", "harness_agent", "acp"], {
         PYTHONNOUSERSITE: "1",
         PYTHONUTF8: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
       })
       if (!isWin) {
         await runAcpSmoke(join(stageDir, "bin", "harness-agent"), ["acp"], {})
       }
       console.log(`[package-agent] ACP 隔离冒烟通过。`)
+    }
+
+    let npmPackage
+    let npmTarballPath
+    let npmTarballSha256
+    if (npmOutDir) {
+      rmSync(npmOutDir, { recursive: true, force: true })
+      mkdirSync(npmOutDir, { recursive: true })
+      cpSync(stageDir, npmOutDir, { recursive: true, verbatimSymlinks: true })
+      if (!isWin) {
+        materializePosixNpmBinaries(join(npmOutDir, "python"))
+      }
+      stripBytecodeCaches(join(npmOutDir, "python"))
+      npmPackage = buildNpmPackageManifest({
+        platform,
+        arch,
+        version,
+        scope: rawOptions.npmScope ?? "@za38.03",
+        name: rawOptions.npmName ?? "",
+      })
+      writeNpmPackageFiles(npmOutDir, npmPackage)
+      if (!rawOptions.noSmoke) {
+        const npmSmokePython = isWin
+          ? join(npmOutDir, "python", "python.exe")
+          : join(npmOutDir, "python", "bin", "python3")
+        await runAcpSmoke(npmSmokePython, ["-I", "-B", "-X", "utf8", "-m", "harness_agent", "acp"], {
+          PYTHONNOUSERSITE: "1",
+          PYTHONUTF8: "1",
+          PYTHONDONTWRITEBYTECODE: "1",
+        })
+      }
+      console.log(`[package-agent] 已生成 npm 平台包目录：${npmOutDir} (${npmPackage.name}@${npmPackage.version})`)
+
+      if (rawOptions.npmPack) {
+        mkdirSync(outDir, { recursive: true })
+        const npmExecPath = process.env.npm_execpath
+        const packOptions = {
+          cwd: npmOutDir,
+          encoding: "utf8",
+          // 包含数千个 Python 文件时，npm pack --json 会输出超过默认 1 MiB 的文件清单。
+          maxBuffer: 64 * 1024 * 1024,
+        }
+        let packedRaw
+        if (npmExecPath && /\.[cm]?js$/i.test(npmExecPath) && existsSync(npmExecPath)) {
+          packedRaw = execFileSync(process.execPath, [npmExecPath, "pack", "--json"], packOptions)
+        } else {
+          // Windows 上不经 shell 传递带空格/中文的路径参数，先在 npmOutDir 本地 pack 再移入 outDir。
+          packedRaw = execFileSync(isWin ? "npm.cmd" : "npm", ["pack", "--json"], {
+            ...packOptions,
+            shell: isWin,
+          })
+        }
+        const parsedPack = JSON.parse(packedRaw)
+        const packedName = Array.isArray(parsedPack) ? parsedPack[0]?.filename : undefined
+        if (!packedName) {
+          throw new Error("npm pack --json 未返回 tarball 文件名。")
+        }
+        const stagedTarball = join(npmOutDir, packedName)
+        npmTarballPath = join(outDir, packedName)
+        if (resolve(stagedTarball) !== resolve(npmTarballPath)) {
+          cpSync(stagedTarball, npmTarballPath, { force: true })
+          rmSync(stagedTarball, { force: true })
+        }
+        const result = writeSha256File(npmTarballPath)
+        npmTarballSha256 = result.hash
+        const sizeMiB = (statSync(npmTarballPath).size / (1024 * 1024)).toFixed(1)
+        console.log(`[package-agent] 已输出 npm tarball：${npmTarballPath} (${sizeMiB} MiB, sha256=${npmTarballSha256.slice(0, 12)}...)`)
+      }
     }
 
     let archivePath
@@ -449,6 +698,10 @@ export async function packageAgent(rawOptions = {}) {
       stageDir,
       archivePath,
       sha256,
+      npmOutDir: npmOutDir || undefined,
+      npmPackage,
+      npmTarballPath,
+      npmTarballSha256,
     }
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
