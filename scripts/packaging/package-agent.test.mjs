@@ -5,9 +5,12 @@ import { join } from "node:path"
 import { describe, it } from "node:test"
 import {
   buildNpmPackageManifest,
+  buildSmokeEnv,
   findPythonInRoot,
   materializePosixNpmBinaries,
   parseArgs,
+  resolveNpmPackInvocation,
+  runAcpSmoke,
   trimStandalonePython,
   writeLaunchers,
   writeNpmPackageFiles,
@@ -130,5 +133,120 @@ describe("package-agent npm platform packaging helpers", () => {
       assert.equal(existsSync(join(binDir, "python")), false)
       assert.equal(existsSync(join(binDir, "idle3")), false)
     })
+  })
+
+  it("isolates Windows and POSIX smoke environment variables without leaking host temp/profile paths", () => {
+    const winEnv = buildSmokeEnv({
+      homeDir: "C:\\scratch\\home",
+      scratchDir: "C:\\scratch",
+      platform: "win32",
+      parentEnv: {
+        SYSTEMROOT: "C:\\Windows",
+        systemdrive: "C:",
+        pathext: ".COM;.EXE;.BAT;.CMD",
+        TEMP: "C:\\Users\\real\\AppData\\Local\\Temp",
+        APPDATA: "C:\\Users\\real\\AppData\\Roaming",
+      },
+      envOverrides: { PYTHONUTF8: "1" },
+    })
+    assert.equal(winEnv.PATH, "")
+    assert.equal(winEnv.HOME, "C:\\scratch\\home")
+    assert.equal(winEnv.USERPROFILE, "C:\\scratch\\home")
+    assert.equal(winEnv.TEMP, "C:\\scratch")
+    assert.equal(winEnv.TMP, "C:\\scratch")
+    assert.equal(winEnv.LOCALAPPDATA, "C:\\scratch\\home")
+    assert.equal(winEnv.APPDATA, "C:\\scratch\\home")
+    assert.equal(winEnv.SystemRoot, "C:\\Windows")
+    assert.equal(winEnv.SystemDrive, "C:")
+    assert.equal(winEnv.PATHEXT, ".COM;.EXE;.BAT;.CMD")
+    assert.equal(winEnv.PYTHONUTF8, "1")
+
+    const posixEnv = buildSmokeEnv({
+      homeDir: "/tmp/smoke/home",
+      scratchDir: "/tmp/smoke",
+      platform: "darwin",
+      parentEnv: { SystemRoot: "C:\\Windows" },
+      envOverrides: {},
+    })
+    assert.equal(posixEnv.PATH, "")
+    assert.equal(posixEnv.TMPDIR, "/tmp/smoke")
+    assert.equal("SystemRoot" in posixEnv, false)
+    assert.equal("LOCALAPPDATA" in posixEnv, false)
+  })
+
+  it("only reuses npm_execpath for npm-cli.js and falls back safely for pnpm or direct node runs", () => {
+    const winNpm = resolveNpmPackInvocation({
+      platform: "win32",
+      execPath: "C:\\nodejs\\node.exe",
+      env: { npm_execpath: "C:\\nodejs\\node_modules\\npm\\bin\\npm-cli.js" },
+      exists: () => true,
+    })
+    assert.deepEqual(winNpm, {
+      command: "C:\\nodejs\\node.exe",
+      args: ["C:\\nodejs\\node_modules\\npm\\bin\\npm-cli.js", "pack", "--json"],
+      shell: false,
+    })
+
+    const winPnpm = resolveNpmPackInvocation({
+      platform: "win32",
+      execPath: "C:\\nodejs\\node.exe",
+      env: { npm_execpath: "C:\\pnpm\\pnpm.cjs" },
+      exists: () => true,
+    })
+    assert.deepEqual(winPnpm, {
+      command: "npm.cmd",
+      args: ["pack", "--json"],
+      shell: true,
+    })
+
+    const posixDirect = resolveNpmPackInvocation({
+      platform: "darwin",
+      execPath: "/usr/local/bin/node",
+      env: {},
+      exists: () => false,
+    })
+    assert.deepEqual(posixDirect, {
+      command: "npm",
+      args: ["pack", "--json"],
+      shell: false,
+    })
+  })
+
+  it("waits for the ACP smoke child to exit before removing its scratch cwd", async () => {
+    const markerDir = mkdtempSync(join(tmpdir(), "harness-smoke-marker-"))
+    const markerFile = join(markerDir, "exited.txt")
+    const stubScript = join(markerDir, "stub-acp.mjs")
+    writeFileSync(
+      stubScript,
+      `import { existsSync, writeFileSync } from "node:fs"
+process.stdin.setEncoding("utf8")
+let buf = ""
+process.stdin.on("data", chunk => {
+  buf += chunk
+  if (!buf.includes("\\n")) return
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } }) + "\\n")
+})
+let exiting = false
+const finish = () => {
+  if (exiting) return
+  exiting = true
+  setTimeout(() => {
+    writeFileSync(${JSON.stringify(markerFile)}, existsSync(process.cwd()) ? "cwd-intact" : "cwd-removed", "utf8")
+    process.exit(0)
+  }, 150)
+}
+process.on("SIGTERM", finish)
+process.stdin.on("end", finish)
+`,
+      "utf8",
+    )
+
+    try {
+      await runAcpSmoke(process.execPath, [stubScript], {})
+      assert.equal(existsSync(markerFile), true, "runAcpSmoke 应在子进程完全退出后再返回")
+      assert.equal(readFileSync(markerFile, "utf8"), "cwd-intact", "退出前不应删除子进程正在占用的工作目录")
+    } finally {
+      rmSync(markerDir, { recursive: true, force: true })
+    }
   })
 })

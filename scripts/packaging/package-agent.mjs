@@ -394,21 +394,89 @@ exec "$DIR/python/bin/python3" -I -B -X utf8 -m harness_agent "$@"
   writeFileSync(join(stageDir, "bundle-manifest.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8")
 }
 
-async function runAcpSmoke(executable, args, envOverrides) {
+function readEnvInsensitive(env, targetName) {
+  if (!env) return undefined
+  if (env[targetName]) return env[targetName]
+  const upper = targetName.toUpperCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper && value) return value
+  }
+  return undefined
+}
+
+/**
+ * 构造隔离的 ACP 冒烟环境变量：
+ * 清空 PATH 并把 HOME、临时目录与 Windows AppData 全部收口到临时目录，
+ * 避免冒烟读写宿主机用户配置或在非管理员 Windows 机器上因系统 Temp 不可写而失败。
+ */
+export function buildSmokeEnv({
+  homeDir,
+  scratchDir,
+  platform = process.platform,
+  parentEnv = process.env,
+  envOverrides = {},
+}) {
+  const cleanEnv = {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    PATH: "",
+  }
+  if (platform === "win32") {
+    cleanEnv.TEMP = scratchDir
+    cleanEnv.TMP = scratchDir
+    cleanEnv.LOCALAPPDATA = homeDir
+    cleanEnv.APPDATA = homeDir
+    for (const key of ["SystemRoot", "SystemDrive", "PATHEXT"]) {
+      const value = readEnvInsensitive(parentEnv, key)
+      if (value) cleanEnv[key] = value
+    }
+  } else {
+    cleanEnv.TMPDIR = scratchDir
+  }
+  return {
+    ...cleanEnv,
+    ...envOverrides,
+  }
+}
+
+/**
+ * 解析 `npm pack --json` 的实际调用方式：
+ * 仅当 `npm_execpath` 明确指向 `npm-cli.js` 时通过当前 Node 直接执行（规避 Windows `cmd.exe` 传参问题）；
+ * 若用户经由 `pnpm` / `yarn` 触发或直接 `node` 运行，则回落到 `npm.cmd` / `npm`，避免误调不兼容的 pack CLI。
+ */
+export function resolveNpmPackInvocation({
+  platform = process.platform,
+  execPath = process.execPath,
+  env = process.env,
+  exists = existsSync,
+} = {}) {
+  const npmExecPath = env?.npm_execpath
+  const fileName = typeof npmExecPath === "string" ? (npmExecPath.split(/[\\/]/).pop() ?? "") : ""
+  if (npmExecPath && /^npm-cli\.[cm]?js$/i.test(fileName) && exists(npmExecPath)) {
+    return {
+      command: execPath,
+      args: [npmExecPath, "pack", "--json"],
+      shell: false,
+    }
+  }
+  const isWin = platform === "win32"
+  return {
+    command: isWin ? "npm.cmd" : "npm",
+    args: ["pack", "--json"],
+    shell: isWin,
+  }
+}
+
+export async function runAcpSmoke(executable, args, envOverrides = {}, options = {}) {
   const scratch = mkdtempSync(join(tmpdir(), "wb-agent-smoke-"))
   const homeDir = join(scratch, "home")
   const workspaceDir = join(scratch, "workspace")
   mkdirSync(homeDir, { recursive: true })
   mkdirSync(workspaceDir, { recursive: true })
 
-  const cleanEnv = {
-    HOME: homeDir,
-    USERPROFILE: homeDir,
-    PATH: "",
-    ...(process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-    ...(process.platform === "win32" && process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
-    ...envOverrides,
-  }
+  const cleanEnv = buildSmokeEnv({ homeDir, scratchDir: scratch, envOverrides })
+  const timeoutMs = options.timeoutMs ?? 30_000
+  const forceKillDelayMs = options.forceKillDelayMs ?? 500
 
   try {
     await new Promise((resolveSmoke, rejectSmoke) => {
@@ -419,20 +487,50 @@ async function runAcpSmoke(executable, args, envOverrides) {
       })
       let stdoutBuf = ""
       let stderrBuf = ""
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL")
-        rejectSmoke(new Error(`Agent ACP 冒烟超时 (30s)。stderr: ${stderrBuf}`))
-      }, 30_000)
+      let settled = false
+
+      // 必须先等子进程彻底退出释放 workspaceDir 句柄，再返回清理临时目录；
+      // 否则 Windows 上删除仍被进程占用的 cwd 会直接抛 EBUSY。
+      const terminateChild = () => new Promise((resolveExit) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolveExit()
+          return
+        }
+        let done = false
+        const onDone = () => {
+          if (done) return
+          done = true
+          clearTimeout(forceKillTimer)
+          clearTimeout(giveUpTimer)
+          resolveExit()
+        }
+        child.once("close", onDone)
+        child.once("error", onDone)
+        try { child.stdin?.end() } catch { /* ignore */ }
+        try { child.kill("SIGTERM") } catch { /* ignore */ }
+        const forceKillTimer = setTimeout(() => {
+          try {
+            if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+          } catch { /* ignore */ }
+        }, forceKillDelayMs)
+        forceKillTimer.unref()
+        const giveUpTimer = setTimeout(onDone, 3_000)
+        giveUpTimer.unref()
+      })
 
       const finish = (err) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
-        try { child.kill("SIGTERM") } catch { /* ignore */ }
-        setTimeout(() => {
-          try { if (child.exitCode === null) child.kill("SIGKILL") } catch { /* ignore */ }
-        }, 500)
-        if (err) rejectSmoke(err)
-        else resolveSmoke()
+        void terminateChild().finally(() => {
+          if (err) rejectSmoke(err)
+          else resolveSmoke()
+        })
       }
+
+      const timer = setTimeout(() => {
+        finish(new Error(`Agent ACP 冒烟超时 (${Math.round(timeoutMs / 1000)}s)。stderr: ${stderrBuf}`))
+      }, timeoutMs)
 
       child.on("error", err => finish(err))
       child.stderr.on("data", chunk => { stderrBuf += chunk.toString("utf8") })
@@ -465,6 +563,7 @@ async function runAcpSmoke(executable, args, envOverrides) {
         }
       })
       child.on("exit", (code) => {
+        if (settled) return
         if (code !== null && code !== 0) {
           finish(new Error(`Agent 进程异常退出 (${code})。stderr: ${stderrBuf}`))
         }
@@ -480,7 +579,7 @@ async function runAcpSmoke(executable, args, envOverrides) {
       )
     })
   } finally {
-    rmSync(scratch, { recursive: true, force: true })
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
   }
 }
 
@@ -644,23 +743,20 @@ export async function packageAgent(rawOptions = {}) {
 
       if (rawOptions.npmPack) {
         mkdirSync(outDir, { recursive: true })
-        const npmExecPath = process.env.npm_execpath
+        const packInvocation = resolveNpmPackInvocation({
+          platform,
+          execPath: process.execPath,
+          env: process.env,
+        })
         const packOptions = {
           cwd: npmOutDir,
           encoding: "utf8",
           // 包含数千个 Python 文件时，npm pack --json 会输出超过默认 1 MiB 的文件清单。
           maxBuffer: 64 * 1024 * 1024,
+          ...(packInvocation.shell ? { shell: true } : {}),
         }
-        let packedRaw
-        if (npmExecPath && /\.[cm]?js$/i.test(npmExecPath) && existsSync(npmExecPath)) {
-          packedRaw = execFileSync(process.execPath, [npmExecPath, "pack", "--json"], packOptions)
-        } else {
-          // Windows 上不经 shell 传递带空格/中文的路径参数，先在 npmOutDir 本地 pack 再移入 outDir。
-          packedRaw = execFileSync(isWin ? "npm.cmd" : "npm", ["pack", "--json"], {
-            ...packOptions,
-            shell: isWin,
-          })
-        }
+        // Windows 上不经 shell 传递带空格/中文的路径参数，先在 npmOutDir 本地 pack 再移入 outDir。
+        const packedRaw = execFileSync(packInvocation.command, packInvocation.args, packOptions)
         const parsedPack = JSON.parse(packedRaw)
         const packedName = Array.isArray(parsedPack) ? parsedPack[0]?.filename : undefined
         if (!packedName) {
@@ -704,7 +800,7 @@ export async function packageAgent(rawOptions = {}) {
       npmTarballSha256,
     }
   } finally {
-    rmSync(tmpRoot, { recursive: true, force: true })
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
   }
 }
 
