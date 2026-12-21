@@ -4,17 +4,30 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
 import {
+  assertCrossPlatformBinaryIntegrity,
   buildNpmPackageManifest,
   buildSmokeEnv,
   findPythonInRoot,
+  inspectTargetPythonOffline,
+  installHarnessAgentPackage,
   materializePosixNpmBinaries,
   parseArgs,
+  readAgentNpmManifest,
+  readPeMachine,
   resolveNpmPackInvocation,
+  resolveNpmPackageIdentity,
   runAcpSmoke,
   trimStandalonePython,
+  uvPythonPlatformFor,
   writeLaunchers,
   writeNpmPackageFiles,
 } from "./package-agent.mjs"
+import {
+  extractTrustedHost,
+  locateExtractedPythonRoot,
+  parseCiArgs,
+  verifyFileSha256,
+} from "./ci-build-agent.mjs"
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "harness-package-agent-test-"))
@@ -248,5 +261,189 @@ process.stdin.on("end", finish)
     } finally {
       rmSync(markerDir, { recursive: true, force: true })
     }
+  })
+
+  it("resolves npm package name and version from agent/package.json with CLI/env overrides and cross-platform fallback", () => {
+    const manifest = readAgentNpmManifest()
+    assert.ok(manifest, "agent/package.json 应存在")
+    assert.equal(manifest.name, "@za38.03/harness-agent-win32-x64")
+
+    const winDefault = resolveNpmPackageIdentity({
+      platform: "win32",
+      arch: "x64",
+      enableNpm: true,
+      opts: {},
+      agentManifest: { name: "@za38.03/harness-agent-win32-x64", version: "0.2.0-beta.1", os: ["win32"], cpu: ["x64"] },
+      repoVersion: "0.2.0",
+    })
+    assert.deepEqual(winDefault, { name: "@za38.03/harness-agent-win32-x64", version: "0.2.0-beta.1" })
+
+    const cliOverride = resolveNpmPackageIdentity({
+      platform: "win32",
+      arch: "x64",
+      enableNpm: true,
+      opts: { npmVersion: "0.2.0-beta.2", npmScope: "@custom", npmScopeExplicit: true },
+      agentManifest: { name: "@za38.03/harness-agent-win32-x64", version: "0.2.0-beta.1", os: ["win32"], cpu: ["x64"] },
+      repoVersion: "0.2.0",
+    })
+    assert.deepEqual(cliOverride, { name: "@custom/harness-agent-win32-x64", version: "0.2.0-beta.2" })
+
+    const macFallback = resolveNpmPackageIdentity({
+      platform: "darwin",
+      arch: "arm64",
+      enableNpm: true,
+      opts: {},
+      agentManifest: { name: "@za38.03/harness-agent-win32-x64", version: "0.2.0-beta.1", os: ["win32"], cpu: ["x64"] },
+      repoVersion: "0.2.0",
+    })
+    assert.deepEqual(macFallback, { name: "@za38.03/harness-agent-darwin-arm64", version: "0.2.0-beta.1" })
+  })
+
+  it("inspects offline Windows Python roots without executing python.exe and maps uv platforms", () => {
+    assert.equal(uvPythonPlatformFor("win32", "x64"), "x86_64-pc-windows-msvc")
+    assert.equal(uvPythonPlatformFor("linux", "x64"), "x86_64-unknown-linux-gnu")
+    assert.throws(() => uvPythonPlatformFor("freebsd", "x64"), /不支持/)
+
+    withTempDir(dir => {
+      const pyRoot = join(dir, "cpython-win")
+      mkdirSync(join(pyRoot, "include"), { recursive: true })
+      const pyExe = join(pyRoot, "python.exe")
+      writeFileSync(pyExe, "stub")
+      writeFileSync(join(pyRoot, "include", "patchlevel.h"), '#define PY_VERSION "3.12.13"\n', "utf8")
+
+      const info = inspectTargetPythonOffline(pyExe, "win32")
+      assert.equal(info.version, "3.12.13")
+      assert.equal(info.majorMinor, "3.12")
+      assert.ok(info.purelib.endsWith(join("Lib", "site-packages")))
+
+      assert.throws(() => inspectTargetPythonOffline(pyExe, "win32", "3.11"), /不一致/)
+
+      const dllOnlyRoot = join(dir, "cpython-dll-only")
+      mkdirSync(dllOnlyRoot, { recursive: true })
+      const dllPyExe = join(dllOnlyRoot, "python.exe")
+      writeFileSync(dllPyExe, "stub")
+      writeFileSync(join(dllOnlyRoot, "python312.dll"), "stub")
+      const dllInfo = inspectTargetPythonOffline(dllPyExe, "win32")
+      assert.equal(dllInfo.version, "3.12")
+      assert.equal(dllInfo.majorMinor, "3.12")
+    })
+  })
+
+  it("installs pure-Python harness_agent and generates standard .dist-info metadata without host Python 3.11+", () => {
+    withTempDir(dir => {
+      const targetSitePackages = join(dir, "site-packages")
+      const result = installHarnessAgentPackage(join(process.cwd(), "agent"), targetSitePackages)
+      assert.equal(result.version, "0.2.0")
+      assert.equal(existsSync(join(targetSitePackages, "harness_agent", "__main__.py")), true)
+      assert.equal(existsSync(join(targetSitePackages, "harness_agent", "protocol", "protocol_v3.json")), true)
+      assert.match(readFileSync(join(result.distInfoDir, "METADATA"), "utf8"), /Name: harness-agent/)
+      assert.match(readFileSync(join(result.distInfoDir, "entry_points.txt"), "utf8"), /harness-agent = harness_agent.__main__:main/)
+      const record = readFileSync(join(result.distInfoDir, "RECORD"), "utf8")
+      assert.match(record, /harness_agent\/__main__\.py,sha256=/)
+      assert.match(record, /harness_agent-0\.2\.0\.dist-info\/RECORD,,/)
+    })
+  })
+
+  it("validates Windows PE64 binary integrity and rejects Linux .so, wrong arch, wrong ABI, or unpatched deepagents", () => {
+    const makePeBuffer = (machine) => {
+      const buf = Buffer.alloc(0x100)
+      buf[0] = 0x4d
+      buf[1] = 0x5a
+      buf.writeUInt32LE(0x80, 0x3c)
+      buf[0x80] = 0x50
+      buf[0x81] = 0x45
+      buf[0x82] = 0x00
+      buf[0x83] = 0x00
+      buf.writeUInt16LE(machine, 0x84)
+      return buf
+    }
+
+    withTempDir(dir => {
+      const stageDir = join(dir, "stage")
+      const pyDir = join(stageDir, "python")
+      const sitePackages = join(pyDir, "Lib", "site-packages")
+      mkdirSync(join(sitePackages, "pydantic_core"), { recursive: true })
+      mkdirSync(join(sitePackages, "deepagents-0.7.3.dist-info"), { recursive: true })
+      mkdirSync(join(pyDir, "Scripts"), { recursive: true })
+
+      writeFileSync(join(pyDir, "python.exe"), makePeBuffer(0x8664))
+      writeFileSync(join(pyDir, "vcruntime140.dll"), makePeBuffer(0x8664))
+      writeFileSync(join(sitePackages, "pydantic_core", "_pydantic_core.cp312-win_amd64.pyd"), makePeBuffer(0x8664))
+      writeFileSync(
+        join(sitePackages, "deepagents-0.7.3.dist-info", "METADATA"),
+        "Name: deepagents\nVersion: 0.7.3\nX-Harness-Dependency-Patch: harness-deepagents-0.7.3-no-anthropic-1\n",
+        "utf8",
+      )
+
+      assert.equal(readPeMachine(join(pyDir, "python.exe")), 0x8664)
+      const report = assertCrossPlatformBinaryIntegrity(stageDir, sitePackages, {
+        targetPlatform: "win32",
+        targetArch: "x64",
+        pythonMajorMinor: "3.12",
+      })
+      assert.equal(report.pydCount, 1)
+      assert.equal(report.hasVcRuntime, true)
+
+      // Reject Linux .so leak
+      const straySo = join(sitePackages, "stray.cpython-312-x86_64-linux-gnu.so")
+      writeFileSync(straySo, "elf")
+      assert.throws(
+        () => assertCrossPlatformBinaryIntegrity(stageDir, sitePackages, { targetPlatform: "win32", targetArch: "x64", pythonMajorMinor: "3.12" }),
+        /非 Windows 共享库/,
+      )
+      rmSync(straySo)
+
+      // Reject wrong cp311 ABI tag on 3.12 build
+      const wrongAbi = join(sitePackages, "orjson.cp311-win_amd64.pyd")
+      writeFileSync(wrongAbi, makePeBuffer(0x8664))
+      assert.throws(
+        () => assertCrossPlatformBinaryIntegrity(stageDir, sitePackages, { targetPlatform: "win32", targetArch: "x64", pythonMajorMinor: "3.12" }),
+        /Python ABI 不匹配/,
+      )
+      rmSync(wrongAbi)
+
+      // Reject 32-bit x86 PE binary (0x014c) in x64 package
+      const wrongArch = join(sitePackages, "bad.cp312-win_amd64.pyd")
+      writeFileSync(wrongArch, makePeBuffer(0x014c))
+      assert.throws(
+        () => assertCrossPlatformBinaryIntegrity(stageDir, sitePackages, { targetPlatform: "win32", targetArch: "x64", pythonMajorMinor: "3.12" }),
+        /架构不匹配/,
+      )
+      rmSync(wrongArch)
+
+      // Reject uv.exe residue in python/Scripts
+      const strayUv = join(pyDir, "Scripts", "uv.exe")
+      writeFileSync(strayUv, makePeBuffer(0x8664))
+      assert.throws(
+        () => assertCrossPlatformBinaryIntegrity(stageDir, sitePackages, { targetPlatform: "win32", targetArch: "x64", pythonMajorMinor: "3.12" }),
+        /残留构建工具/,
+      )
+      rmSync(strayUv)
+    })
+  })
+
+  it("parses ci-build-agent args, validates SHA-256, extracts HTTP trusted host, and locates extracted Python roots", () => {
+    const ciOpts = parseCiArgs(
+      ["--target-platform", "win32", "--target-arch", "x64", "--pypi-index", "http://pypi.internal/simple", "--npm-version", "0.2.0-beta.1"],
+      {},
+    )
+    assert.equal(ciOpts.targetPlatform, "win32")
+    assert.equal(ciOpts.targetArch, "x64")
+    assert.equal(ciOpts.npmVersion, "0.2.0-beta.1")
+    assert.equal(extractTrustedHost("http://pypi.internal/simple"), "pypi.internal")
+    assert.equal(extractTrustedHost("https://pypi.internal/simple"), "")
+
+    withTempDir(dir => {
+      const sample = join(dir, "sample.bin")
+      writeFileSync(sample, "hello")
+      const validHash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+      assert.equal(verifyFileSha256(sample, validHash), validHash)
+      assert.throws(() => verifyFileSha256(sample, "0".repeat(64)), /SHA-256 校验失败/)
+
+      const wrapped = join(dir, "extract-wrapped")
+      mkdirSync(join(wrapped, "python"), { recursive: true })
+      writeFileSync(join(wrapped, "python", "python.exe"), "stub")
+      assert.equal(locateExtractedPythonRoot(wrapped, "win32"), join(wrapped, "python"))
+    })
   })
 })

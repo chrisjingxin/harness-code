@@ -361,9 +361,14 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", default=sys.executable, help="目标虚拟环境的 Python 可执行文件")
+    parser.add_argument(
+        "--site-packages",
+        help="直接指定目标 site-packages 目录（供 Linux 跨平台打包 Windows 制品使用，不调用目标解释器）",
+    )
     args = parser.parse_args(argv)
     try:
-        changed = patch_site_packages(_site_packages_for_python(args.python))
+        target = Path(args.site_packages).resolve() if args.site_packages else _site_packages_for_python(args.python)
+        changed = patch_site_packages(target)
     except (OSError, subprocess.CalledProcessError, PatchError) as exc:
         print(f"DeepAgents patch failed: {exc}", file=sys.stderr)
         return 1

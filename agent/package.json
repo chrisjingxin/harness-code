@@ -1,0 +1,27 @@
+{
+  "name": "@za38.03/harness-agent-win32-x64",
+  "version": "0.2.0",
+  "description": "Standalone Harness Agent ACP runtime for win32-x64 (bundled Python, zero host Python required)",
+  "license": "UNLICENSED",
+  "private": false,
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "preferUnplugged": true,
+  "main": "./bundle-manifest.json",
+  "exports": {
+    "./bundle-manifest.json": "./bundle-manifest.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bundle-manifest.json",
+    "python/**",
+    "bin/**"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

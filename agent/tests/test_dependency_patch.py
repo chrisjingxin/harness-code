@@ -165,3 +165,18 @@ def test_patch_applies_again_after_reinstallation(tmp_path: Path, monkeypatch: p
     second = create_installation(tmp_path / "second")
     configure_fixture_hashes(second, monkeypatch)
     assert PATCH.patch_site_packages(second) is True
+
+
+def test_patch_cli_supports_site_packages_without_invoking_target_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site_packages = create_installation(tmp_path)
+    configure_fixture_hashes(site_packages, monkeypatch)
+
+    def _forbid_python_probe(_python: str) -> Path:
+        raise AssertionError("--site-packages 模式不应调用目标 Python 解释器")
+
+    monkeypatch.setattr(PATCH, "_site_packages_for_python", _forbid_python_probe)
+    assert PATCH.main(["--site-packages", str(site_packages)]) == 0
+    assert PATCH.main(["--site-packages", str(site_packages)]) == 0
+    assert PATCH.PATCH_ID in (site_packages / "deepagents-0.7.3.dist-info/METADATA").read_text()
