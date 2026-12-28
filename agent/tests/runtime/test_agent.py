@@ -61,6 +61,28 @@ def test_create_harness_agent_returns_compiled_graph():
     assert hasattr(agent, "ainvoke")
 
 
+@pytest.mark.asyncio
+async def test_real_agent_graph_rejects_answer_without_text_or_tool_call() -> None:
+    """真实图里的 guard 必须把「只有思考、没有正文」的回答判成空回答。"""
+    from harness_agent.runtime.agent import create_harness_agent
+    from harness_agent.runtime.model_output_guard import EmptyModelResponseError
+
+    model = ToolCallingFakeChatModel(messages=iter([AIMessage(content="")]))
+    model.profile = {"max_input_tokens": 200000}
+    agent = create_harness_agent(
+        model=model,
+        enable_skills=False,
+        enable_memory=False,
+        enable_ask_user=False,
+    )
+
+    with pytest.raises(EmptyModelResponseError):
+        await agent.ainvoke(
+            {"messages": [HumanMessage(content="把主题色改为红色")]},
+            config={"configurable": {"thread_id": "empty-answer"}},
+        )
+
+
 def test_shared_engine_with_skills_builds_without_backend_factory(tmp_path: Path) -> None:
     """deepagents 0.7 拒绝 backend factory；共享图必须在构图时传入实例。"""
     from langgraph.checkpoint.memory import MemorySaver

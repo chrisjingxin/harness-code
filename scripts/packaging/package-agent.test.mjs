@@ -9,11 +9,15 @@ import {
   buildSmokeEnv,
   findPythonInRoot,
   inspectTargetPythonOffline,
+  inlineLangchainCoreVersion,
   installHarnessAgentPackage,
   materializePosixNpmBinaries,
   parseArgs,
+  pruneRedundantSitePackages,
+  pthHasAbsolutePath,
   readAgentNpmManifest,
   readPeMachine,
+  renameAcpTaskModule,
   resolveNpmPackInvocation,
   resolveNpmPackageIdentity,
   runAcpSmoke,
@@ -26,7 +30,10 @@ import {
   extractTrustedHost,
   locateExtractedPythonRoot,
   parseCiArgs,
+  selectUvWheelUrl,
+  stampRootPublishMetadata,
   verifyFileSha256,
+  writeAgentManifest,
 } from "./ci-build-agent.mjs"
 
 function withTempDir(fn) {
@@ -444,6 +451,231 @@ process.stdin.on("end", finish)
       mkdirSync(join(wrapped, "python"), { recursive: true })
       writeFileSync(join(wrapped, "python", "python.exe"), "stub")
       assert.equal(locateExtractedPythonRoot(wrapped, "win32"), join(wrapped, "python"))
+    })
+  })
+
+  it("writes the object-storage distribution manifest from the real tarball and agent package.json", () => {
+    withTempDir(dir => {
+      const repoRoot = join(dir, "repo")
+      mkdirSync(join(repoRoot, "agent"), { recursive: true })
+      writeFileSync(
+        join(repoRoot, "agent", "package.json"),
+        JSON.stringify({ name: "@za38.03/harness-agent-win32-x64", version: "0.2.0-beta.1" }),
+      )
+      const distDir = join(dir, "dist")
+      mkdirSync(distDir, { recursive: true })
+      const fileName = "harness-agent-win32-x64.tgz"
+      writeFileSync(join(distDir, fileName), "tarball-bytes")
+      const sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+      const { manifestPath, manifest } = writeAgentManifest({
+        distDir,
+        fileName,
+        sha256: sha256.toUpperCase(),
+        repoRoot,
+        targetPlatform: "win32",
+        targetArch: "x64",
+        builtAt: new Date("2026-12-23T00:00:00.000Z"),
+      })
+
+      assert.deepEqual(JSON.parse(readFileSync(manifestPath, "utf8")), {
+        schemaVersion: 1,
+        name: "@za38.03/harness-agent-win32-x64",
+        version: "0.2.0-beta.1",
+        platform: "win32",
+        arch: "x64",
+        file: fileName,
+        sha256,
+        size: 13,
+        builtAt: "2026-12-23T00:00:00.000Z",
+      })
+      assert.equal(manifestPath, join(distDir, "agent-manifest.json"))
+
+      assert.throws(
+        () => writeAgentManifest({ distDir, fileName: "missing.tgz", sha256, repoRoot, targetPlatform: "win32", targetArch: "x64" }),
+        /产物不存在/,
+      )
+    })
+  })
+
+  it("selects the host-matching uv wheel from the internal simple index page", () => {
+    const indexPageUrl = "https://pypi.example.internal/artifactory/api/pypi/group-pypi/simple/uv/"
+    const html = `<html><body>
+<a href="../../aa/uv-0.11.1-py3-none-macosx_11_0_arm64.whl#sha256=1" data-requires-python="&gt;=3.8">uv-0.11.1-py3-none-macosx_11_0_arm64.whl</a>
+<a href="../../bb/uv-0.11.1-py3-none-win_amd64.whl#sha256=2">uv-0.11.1-py3-none-win_amd64.whl</a>
+<a href="../../cc/uv-0.11.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl#sha256=3">uv-0.11.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl</a>
+<a href="../../dd/uv-0.11.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl#sha256=4">uv-0.11.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl</a>
+<a href="../../ee/uv-0.10.0-py3-none-manylinux_2_17_x86_64.whl#sha256=5">uv-0.10.0-py3-none-manylinux_2_17_x86_64.whl</a>
+</body></html>`
+    const base = "https://pypi.example.internal/artifactory/api/pypi/group-pypi"
+
+    assert.equal(
+      selectUvWheelUrl(html, { uvVersion: "0.11.1", platform: "linux", arch: "x64", indexPageUrl }),
+      `${base}/dd/uv-0.11.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl`,
+    )
+    assert.equal(
+      selectUvWheelUrl(html, { uvVersion: "0.11.1", platform: "linux", arch: "arm64", indexPageUrl }),
+      `${base}/cc/uv-0.11.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl`,
+    )
+    assert.equal(
+      selectUvWheelUrl(html, { uvVersion: "0.11.1", platform: "win32", arch: "x64", indexPageUrl }),
+      `${base}/bb/uv-0.11.1-py3-none-win_amd64.whl`,
+    )
+    assert.equal(selectUvWheelUrl(html, { uvVersion: "9.9.9", platform: "linux", arch: "x64", indexPageUrl }), "")
+  })
+
+  it("prunes dependency tests directories and unusable integration modules", () => {
+    withTempDir(dir => {
+      const sitePackages = join(dir, "site-packages")
+      mkdirSync(join(sitePackages, "google", "genai", "tests", "transformers"), { recursive: true })
+      writeFileSync(join(sitePackages, "google", "genai", "tests", "transformers", "__init__.py"), "")
+      mkdirSync(join(sitePackages, "langsmith", "integrations", "claude_agent_sdk"), { recursive: true })
+      writeFileSync(join(sitePackages, "langsmith", "integrations", "claude_agent_sdk", "__init__.py"), "")
+      writeFileSync(join(sitePackages, "langsmith", "integrations", "__init__.py"), "")
+      mkdirSync(join(sitePackages, "langgraph", "cache", "redis"), { recursive: true })
+      writeFileSync(join(sitePackages, "langgraph", "cache", "redis", "__init__.py"), "")
+      writeFileSync(join(sitePackages, "langgraph", "cache", "__init__.py"), "")
+      mkdirSync(join(sitePackages, "pydantic"), { recursive: true })
+      writeFileSync(join(sitePackages, "pydantic", "main.py"), "")
+
+      const removed = pruneRedundantSitePackages(sitePackages)
+
+      assert.deepEqual(removed.sort(), [
+        join("google", "genai", "tests"),
+        join("langgraph", "cache", "redis"),
+        join("langsmith", "integrations", "claude_agent_sdk"),
+      ].sort())
+      assert.equal(existsSync(join(sitePackages, "google", "genai", "tests")), false)
+      assert.equal(existsSync(join(sitePackages, "langsmith", "integrations", "claude_agent_sdk")), false)
+      assert.equal(existsSync(join(sitePackages, "langgraph", "cache", "redis")), false)
+      assert.equal(existsSync(join(sitePackages, "langsmith", "integrations", "__init__.py")), true)
+      assert.equal(existsSync(join(sitePackages, "langgraph", "cache", "__init__.py")), true)
+      assert.equal(existsSync(join(sitePackages, "pydantic", "main.py")), true)
+    })
+  })
+
+  it("distinguishes relative .pth entries from build-machine absolute paths", () => {
+    assert.equal(pthHasAbsolutePath("win32\nwin32\\lib\nPythonwin"), false)
+    assert.equal(pthHasAbsolutePath("import sys; sys.path.append('x')"), false)
+    assert.equal(pthHasAbsolutePath("C:\\Python312\\Lib"), true)
+    assert.equal(pthHasAbsolutePath("C:/Python312/Lib"), true)
+    assert.equal(pthHasAbsolutePath("/usr/lib/python3.12/site-packages"), true)
+    assert.equal(pthHasAbsolutePath("\\\\server\\share"), true)
+  })
+
+  it("renames the acp task subpackage and rewrites both importers and RECORD", () => {
+    withTempDir(dir => {
+      const sitePackages = join(dir, "site-packages")
+      const acpDir = join(sitePackages, "acp")
+      mkdirSync(join(acpDir, "task"), { recursive: true })
+      writeFileSync(
+        join(acpDir, "task", "__init__.py"),
+        "from .sender import MessageSender\nfrom .supervisor import TaskSupervisor\n",
+        "utf8",
+      )
+      writeFileSync(join(acpDir, "task", "sender.py"), "from .supervisor import TaskSupervisor\n", "utf8")
+      writeFileSync(join(acpDir, "task", "supervisor.py"), "class TaskSupervisor:\n    pass\n", "utf8")
+      writeFileSync(join(acpDir, "connection.py"), "from .task import MessageSender, TaskSupervisor\n", "utf8")
+      writeFileSync(join(acpDir, "_transport.py"), "if TYPE_CHECKING:\n    from .task import MessageSender\n", "utf8")
+      const distInfo = join(sitePackages, "agent_client_protocol-0.12.1.dist-info")
+      mkdirSync(distInfo, { recursive: true })
+      writeFileSync(
+        join(distInfo, "RECORD"),
+        "acp/task/__init__.py,sha256=x,1\nacp/connection.py,sha256=y,2\n",
+        "utf8",
+      )
+
+      const changes = renameAcpTaskModule(sitePackages)
+
+      assert.equal(existsSync(join(acpDir, "task")), false)
+      assert.equal(existsSync(join(acpDir, "_async_jobs", "__init__.py")), true)
+      assert.equal(readFileSync(join(acpDir, "connection.py"), "utf8").includes("from ._async_jobs import"), true)
+      assert.equal(readFileSync(join(acpDir, "_transport.py"), "utf8").includes("from ._async_jobs import"), true)
+      assert.equal(
+        readFileSync(join(distInfo, "RECORD"), "utf8").includes("acp/_async_jobs/__init__.py"),
+        true,
+      )
+      assert.deepEqual(changes.sort(), [
+        "acp/_transport.py",
+        "acp/connection.py",
+        "acp/task/ -> acp/_async_jobs/",
+        "agent_client_protocol-0.12.1.dist-info/RECORD",
+      ].sort())
+    })
+  })
+
+  it("returns no changes when the acp task subpackage is already absent", () => {
+    withTempDir(dir => {
+      const sitePackages = join(dir, "site-packages")
+      mkdirSync(join(sitePackages, "acp"), { recursive: true })
+      assert.deepEqual(renameAcpTaskModule(sitePackages), [])
+    })
+  })
+
+  it("inlines the langchain-core version literal so static scanners can read it", () => {
+    withTempDir(dir => {
+      const sitePackages = join(dir, "site-packages")
+      const pkgDir = join(sitePackages, "langchain_core")
+      mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(join(pkgDir, "version.py"), '"""Version information."""\n\nVERSION = "1.6.13"\n', "utf8")
+      writeFileSync(
+        join(pkgDir, "__init__.py"),
+        "from langchain_core.version import VERSION\n\n__version__ = VERSION\n",
+        "utf8",
+      )
+
+      assert.deepEqual(inlineLangchainCoreVersion(sitePackages), ["langchain_core/__init__.py -> 1.6.13"])
+      const initText = readFileSync(join(pkgDir, "__init__.py"), "utf8")
+      assert.equal(initText.includes('__version__ = "1.6.13"'), true)
+      assert.equal(initText.includes("__version__ = VERSION"), false)
+      assert.equal(initText.includes("from langchain_core.version import VERSION"), true)
+      assert.deepEqual(inlineLangchainCoreVersion(sitePackages), [])
+    })
+  })
+
+  it("leaves langchain-core untouched when the package is absent", () => {
+    withTempDir(dir => {
+      const sitePackages = join(dir, "site-packages")
+      mkdirSync(sitePackages, { recursive: true })
+      assert.deepEqual(inlineLangchainCoreVersion(sitePackages), [])
+    })
+  })
+
+  it("stamps the publishable package metadata into the root manifest only in CI", () => {
+    withTempDir(dir => {
+      mkdirSync(join(dir, "agent"), { recursive: true })
+      writeFileSync(
+        join(dir, "package.json"),
+        `${JSON.stringify({ name: "workbench", private: true, workspaces: ["web"] }, null, 2)}\n`,
+        "utf8",
+      )
+      writeFileSync(
+        join(dir, "agent", "package.json"),
+        `${JSON.stringify({
+          name: "@za38.03/harness-agent-win32-x64",
+          version: "0.2.0-beta.1",
+          license: "UNLICENSED",
+          os: ["win32"],
+          cpu: ["x64"],
+          files: ["bin/**"],
+        }, null, 2)}\n`,
+        "utf8",
+      )
+
+      assert.equal(stampRootPublishMetadata(dir, {}), null)
+      assert.equal(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name, "workbench")
+
+      assert.equal(stampRootPublishMetadata(dir, { CI: "true" }), "@za38.03/harness-agent-win32-x64@0.2.0-beta.1")
+      const stamped = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))
+      assert.equal(stamped.name, "@za38.03/harness-agent-win32-x64")
+      assert.equal(stamped.version, "0.2.0-beta.1")
+      assert.equal(stamped.private, false)
+      assert.equal(stamped.workspaces, undefined)
+      const backup = JSON.parse(readFileSync(join(dir, "package.json.ci-original"), "utf8"))
+      assert.equal(backup.name, "workbench")
+
+      assert.equal(stampRootPublishMetadata(dir, { HARNESS_CI_PUBLISH_METADATA: "1" }), "@za38.03/harness-agent-win32-x64@0.2.0-beta.1")
+      assert.equal(JSON.parse(readFileSync(join(dir, "package.json.ci-original"), "utf8")).name, "workbench")
     })
   })
 })

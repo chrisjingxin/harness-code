@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -13,7 +14,11 @@ from langchain_core.messages import HumanMessage
 
 from harness_agent.runtime.agent import create_harness_agent
 from harness_agent.config.config import ModelSettings
-from harness_agent.extensions.providers.harness_gateway import create_openai_compatible_model
+from harness_agent.extensions.providers import harness_gateway
+from harness_agent.extensions.providers.harness_gateway import (
+    ProviderFirstChunkTimeout,
+    create_openai_compatible_model,
+)
 
 
 class _OpenAIStreamingHandler(BaseHTTPRequestHandler):
@@ -153,3 +158,84 @@ async def test_openai_compatible_agent_streams_against_mock_gateway(monkeypatch:
 
     assert _OpenAIStreamingHandler.requests[0]["stream"] is True
     assert any("mocked response" in str(event) for event in events)
+
+
+class _HeartbeatOnlyHandler(BaseHTTPRequestHandler):
+    """只发 SSE 注释心跳、永远不给首个 chunk 的网关。"""
+
+    requests: list[dict[str, Any]] = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        self.requests.append(payload)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            for _ in range(200):
+                self.wfile.write(b": keep-alive\n\n")
+                self.wfile.flush()
+                threading.Event().wait(0.02)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_first_chunk_timeout_rejects_silent_gateway() -> None:
+    """网关只发心跳、迟迟不给首个 chunk 时必须报首包超时而不是无限等。"""
+
+    async def silent() -> Any:
+        await asyncio.Event().wait()
+        yield {}  # pragma: no cover - 永远不可达，只为声明异步生成器
+
+    with pytest.raises(ProviderFirstChunkTimeout) as error:
+        await harness_gateway._await_first_chunk(silent(), timeout_seconds=0.05)
+
+    assert error.value.code == "PROVIDER_FIRST_CHUNK_TIMEOUT"
+
+
+@pytest.mark.asyncio
+async def test_first_chunk_returns_immediately_when_gateway_answers() -> None:
+    """首包按时到达时不引入额外等待或改写 chunk。"""
+
+    async def immediate() -> Any:
+        yield {"choices": []}
+
+    assert await harness_gateway._await_first_chunk(immediate(), timeout_seconds=1.0) == {
+        "choices": []
+    }
+
+
+@pytest.mark.e2e
+async def test_streaming_model_raises_first_chunk_timeout_on_heartbeat_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """真实 SSE 连接上只收到心跳时，模型流必须以稳定错误结束。"""
+    if os.environ.get("HARNESS_RUN_LOOPBACK_E2E") != "1":
+        pytest.skip("Set HARNESS_RUN_LOOPBACK_E2E=1 to run loopback gateway coverage")
+    _HeartbeatOnlyHandler.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HeartbeatOnlyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HARNESS_TEST_KEY", "test-key")
+    monkeypatch.setattr(harness_gateway, "FIRST_CHUNK_TIMEOUT_SECONDS", 0.3)
+    try:
+        model = create_openai_compatible_model(
+            ModelSettings(
+                name="mock",
+                base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                api_key_env="HARNESS_TEST_KEY",
+            )
+        )
+        with pytest.raises(ProviderFirstChunkTimeout):
+            async for _chunk in model.astream([HumanMessage(content="hi")]):
+                pass
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert _HeartbeatOnlyHandler.requests[0]["stream"] is True

@@ -10,6 +10,7 @@ from langchain.agents.middleware import ModelResponse
 from langchain_core.messages import AIMessage
 
 from harness_agent.runtime.model_output_guard import (
+    EmptyModelResponseError,
     MalformedToolCallError,
     ModelOutputGuardMiddleware,
 )
@@ -20,6 +21,7 @@ from harness_agent.runtime.provider_retry import (
     run_with_provider_retry,
     run_with_provider_retry_sync,
 )
+from harness_agent.extensions.providers.harness_gateway import ProviderFirstChunkTimeout
 
 
 def _response(message: AIMessage) -> ModelResponse:
@@ -114,6 +116,55 @@ async def test_guard_async_allows_literal_tool_call_text_without_tool_calls() ->
     assert response.result[0].content == message.content
 
 
+def test_guard_rejects_response_with_no_text_and_no_tool_call() -> None:
+    """只有思考内容、既无正文也无工具调用的响应必须报空回答。"""
+    middleware = ModelOutputGuardMiddleware()
+    message = AIMessage(
+        content="",
+        additional_kwargs={"reasoning_content": "想了很久但没有给出答案"},
+        response_metadata={"finish_reason": "stop"},
+    )
+
+    with pytest.raises(EmptyModelResponseError) as error:
+        middleware.wrap_model_call(
+            SimpleNamespace(),
+            lambda _request: _response(message),
+        )
+
+    assert error.value.code == "EMPTY_MODEL_RESPONSE"
+    assert "想了很久" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_guard_async_allows_tool_round_with_empty_text() -> None:
+    """工具轮可以没有正文，只要存在 tool_calls 就不算空回答。"""
+    middleware = ModelOutputGuardMiddleware()
+    message = AIMessage(
+        content="",
+        tool_calls=[{"id": "call-1", "name": "read_file", "args": {"file_path": "/a"}}],
+    )
+
+    async def handler(_request: object) -> ModelResponse:
+        return _response(message)
+
+    response = await middleware.awrap_model_call(SimpleNamespace(), handler)
+
+    assert response.result[0].tool_calls[0]["name"] == "read_file"
+
+
+def test_guard_allows_content_block_text_answer() -> None:
+    """正文以 content block 数组返回时同样视为有效回答。"""
+    middleware = ModelOutputGuardMiddleware()
+    message = AIMessage(content=[{"type": "text", "text": "主题色已改为红色"}])
+
+    response = middleware.wrap_model_call(
+        SimpleNamespace(),
+        lambda _request: _response(message),
+    )
+
+    assert response.result[0].content == message.content
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
@@ -122,6 +173,8 @@ async def test_guard_async_allows_literal_tool_call_text_without_tool_calls() ->
         (SimpleNamespace(status_code=429), True),
         (TimeoutError("gateway timeout"), True),
         (ConnectionError("connection reset"), True),
+        (EmptyModelResponseError(), True),
+        (ProviderFirstChunkTimeout(), True),
         (SimpleNamespace(status_code=400), False),
         (SimpleNamespace(status_code=401), False),
         (SimpleNamespace(status_code=403), False),
@@ -174,6 +227,29 @@ def test_provider_retry_backoff_scales_with_attempt_and_caps() -> None:
     assert policy.retry_delay_seconds(error, attempt=1) == 0.5
     assert policy.retry_delay_seconds(error, attempt=2) == 1.0
     assert policy.retry_delay_seconds(error, attempt=3) == 1.25
+
+
+def test_provider_retry_does_not_replay_empty_response() -> None:
+    """空回答不自动重试：整轮重跑会与已提交的 Transcript 记录冲突。"""
+    policy = BoundedProviderRetry(max_attempts=5, base_delay_seconds=0)
+    error = EmptyModelResponseError()
+
+    assert not policy.should_retry(1, error)
+
+
+def test_provider_retry_honors_smaller_budget_for_empty_response() -> None:
+    """配置本身只允许一次调用时，空回答也不能突破预算。"""
+    policy = BoundedProviderRetry(max_attempts=1)
+
+    assert not policy.should_retry(1, EmptyModelResponseError())
+
+
+def test_provider_retry_does_not_replay_first_chunk_timeout() -> None:
+    """首包超时不自动重试：再等一轮只会延长用户的无效等待。"""
+    policy = BoundedProviderRetry(max_attempts=5, base_delay_seconds=0)
+    error = ProviderFirstChunkTimeout()
+
+    assert not policy.should_retry(1, error)
 
 
 @pytest.mark.asyncio

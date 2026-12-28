@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 import httpx
 import openai
@@ -54,9 +54,16 @@ def is_provider_transient(error: BaseException) -> bool:
     # 取消必须原样传播，不能被重试逻辑当成"临时故障"吞掉。
     if isinstance(error, asyncio.CancelledError):
         return False
-    # 模型偶尔会吐出结构错误的 tool call；重问一次常能得到合法调用，
-    # 所以归为可重试而不是终态失败。
-    if getattr(error, "code", None) == "MALFORMED_TOOL_CALL":
+    # 模型偶尔会吐出结构错误的 tool call，或只想完不给正文；重问常能得到
+    # 合法调用/正常回答，所以归为“可恢复”而非不可挽回的终态失败。
+    # 但空回答与首包超时由 should_retry 显式排除自动重放：长回合末尾整轮
+    # 重跑会与已提交的 Transcript 记录冲突。首包超时本身继承 TimeoutError，
+    # 这里写明 code 让分类不依赖继承关系。
+    if getattr(error, "code", None) in {
+        "MALFORMED_TOOL_CALL",
+        "EMPTY_MODEL_RESPONSE",
+        "PROVIDER_FIRST_CHUNK_TIMEOUT",
+    }:
         return True
     status = provider_status_code(error)
     if isinstance(status, int) and (status == 429 or 500 <= status <= 599):
@@ -168,6 +175,36 @@ def _discard_attempt_trace(span: SpanHandle | None) -> None:
         _LOGGER.warning("模型 attempt trace 丢弃失败", exc_info=True)
 
 
+_RETRY_EXHAUSTED_ATTR = "provider_retry_exhausted"
+"""模型层用尽预算后打在异常上的标记属性名；外层据此禁止二次退避。"""
+
+
+def mark_provider_retry_exhausted(error: BaseException) -> None:
+    """标记该错误已在模型请求层用尽重试预算。"""
+    try:
+        setattr(error, _RETRY_EXHAUSTED_ATTR, True)
+    except (AttributeError, TypeError):
+        # 少数异常类型禁止动态属性；退化为外层复核预算，不影响正确性。
+        pass
+
+
+def provider_retry_exhausted(error: BaseException) -> bool:
+    """判断模型层是否已经为这次失败消耗完整重试预算。"""
+    return bool(getattr(error, _RETRY_EXHAUSTED_ATTR, False))
+
+
+class ProviderRetryPolicy(Protocol):
+    """模型适配器与 executor 共享的有界重试策略接口。"""
+
+    def should_retry(self, attempt: int, error: BaseException) -> bool:
+        """attempt 从 1 计数，返回是否允许再发一次请求。"""
+        ...
+
+    def retry_delay_seconds(self, error: BaseException, attempt: int) -> float:
+        """返回第 attempt 次失败后的等待秒数。"""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class BoundedProviderRetry:
     """所有模型调用方共享的线性、有上限 provider retry 策略。"""
@@ -184,7 +221,18 @@ class BoundedProviderRetry:
             raise ValueError("PROVIDER_RETRY_DELAY_INVALID")
 
     def should_retry(self, attempt: int, error: BaseException) -> bool:
-        """attempt 从 1 计数；只在预算内重试临时 provider 错误。"""
+        """attempt 从 1 计数；只在预算内重试临时 provider 错误。
+
+        executor 还会额外拒绝「本 attempt 已执行过工具」的重试，收敛为
+        `PROVIDER_RETRY_SKIPPED`，避免重放已落盘的工具记录。
+        """
+        code = getattr(error, "code", None)
+        if code in {"EMPTY_MODEL_RESPONSE", "PROVIDER_FIRST_CHUNK_TIMEOUT"}:
+            # 这两类失败可能出现在长回合末尾：Graph 已经执行过工具并落盘，
+            # 重跑整个 stream round 会与已提交的 Transcript 记录冲突
+            # （TRANSCRIPT_RECORD_CONFLICT）。因此不自动重试，直接给明确终态，
+            # 由用户重新发送；需求是“不要静默/不要无限等”，不是自动重放。
+            return False
         return attempt < self.max_attempts and is_provider_transient(error)
 
     def retry_delay_seconds(self, error: BaseException, attempt: int) -> float:

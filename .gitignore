@@ -31,6 +31,11 @@ tmp/
 log/
 release/
 
+# 内网流水线构建中间产物（scripts/packaging/ci-build-agent.mjs 生成，体积数十至数百 MB）
+offline-python/
+tools-venv/
+py.tar.gz
+
 # 本地工具运行状态
 .omo/
 .reasonix/
@@ -55,3 +60,6 @@ large_tool_results/
 
 # 唯一 contracts 规则在构建时同步，不维护第二份源。
 packages/collaboration-client/src/rules/
+
+# CI 构建为“发布依赖”步骤回填根 package.json 时保留的原文件
+package.json.ci-original

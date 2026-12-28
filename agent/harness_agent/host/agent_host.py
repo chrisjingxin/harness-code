@@ -6362,12 +6362,15 @@ class AgentHost:
                 *(await self._plugin_delegation_targets(spec)),
                 *(await self._bound_builtin_delegation_targets(spec)),
             )
+            provider_retry = BoundedProviderRetry(
+                max_attempts=max(1, int(getattr(model_settings, "max_retries", 0)) + 1)
+            )
             model = create_openai_compatible_model(
                 model_settings,
                 async_client=provider_lease.value,
-            )
-            provider_retry = BoundedProviderRetry(
-                max_attempts=max(1, int(getattr(model_settings, "max_retries", 0)) + 1)
+                # 首包前的 504/断流由模型层按同一预算重发，避免把已执行
+                # 工具的整轮 Graph 卷进外层重放；预算耗尽后外层不再二次退避。
+                stream_retry=provider_retry,
             )
 
             async def runtime_state_provider(

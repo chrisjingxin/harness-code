@@ -36,6 +36,7 @@ from harness_agent.runtime.provider_retry import (
     is_provider_error,
     is_provider_rate_limited,
     is_provider_transient,
+    provider_retry_exhausted,
     provider_status_code,
 )
 
@@ -611,6 +612,9 @@ class ManagedAgentExecutor:
                 raise
             except ExecutionStreamError as exc:
                 _record_partial_ledger_usage(request, runtime, session, usage_before)
+                started_in_attempt = _tools_started_in_attempt(session, attempt_snapshot)
+                tools_persisted = bool(getattr(exc, "tools_persisted", False))
+                retries_spent = provider_retry_exhausted(exc)
                 _restore_failed_attempt(session, attempt_snapshot, exc)
                 _log_model_failure(
                     request,
@@ -623,6 +627,21 @@ class ManagedAgentExecutor:
                     request.provider_retry is not None
                     and request.provider_retry.should_retry(attempt, exc)
                 ):
+                    if retries_spent:
+                        # 模型层已经用同一预算重发过；外层只收敛终态，避免 3×3 次请求。
+                        if is_provider_error(exc):
+                            raise _provider_terminal_error(exc) from exc
+                        raise
+                    if started_in_attempt or tools_persisted:
+                        _log_retry_skipped(
+                            request,
+                            model_round,
+                            attempt,
+                            exc,
+                            started_in_attempt,
+                            tools_persisted,
+                        )
+                        raise _provider_terminal_error(exc, retry_skipped=True) from exc
                     if request.timing is not None and active_started is not None:
                         request.timing.end_active(active_started)
                         active_started = None
@@ -640,6 +659,9 @@ class ManagedAgentExecutor:
                 ) from exc
             except Exception as exc:  # noqa: BLE001 - retry 边界需要判定任何错误
                 _record_partial_ledger_usage(request, runtime, session, usage_before)
+                started_in_attempt = _tools_started_in_attempt(session, attempt_snapshot)
+                tools_persisted = bool(getattr(exc, "tools_persisted", False))
+                retries_spent = provider_retry_exhausted(exc)
                 _restore_failed_attempt(session, attempt_snapshot, exc)
                 _log_model_failure(
                     request,
@@ -652,6 +674,21 @@ class ManagedAgentExecutor:
                     request.provider_retry is not None
                     and request.provider_retry.should_retry(attempt, exc)
                 ):
+                    if retries_spent:
+                        # 模型层已经用同一预算重发过；外层只收敛终态，避免 3×3 次请求。
+                        if is_provider_error(exc):
+                            raise _provider_terminal_error(exc) from exc
+                        raise
+                    if started_in_attempt or tools_persisted:
+                        _log_retry_skipped(
+                            request,
+                            model_round,
+                            attempt,
+                            exc,
+                            started_in_attempt,
+                            tools_persisted,
+                        )
+                        raise _provider_terminal_error(exc, retry_skipped=True) from exc
                     if request.timing is not None and active_started is not None:
                         request.timing.end_active(active_started)
                         active_started = None
@@ -735,6 +772,38 @@ def _duration_ms(clock: Callable[[], float], started_at: float) -> int:
     return max(0, round((clock() - started_at) * 1000))
 
 
+def _tools_started_in_attempt(
+    session: StreamSession,
+    snapshot: Mapping[str, object],
+) -> set[str]:
+    """返回本 attempt 新启动的 Tool ID；空集表示失败前没有任何工具活动。"""
+    started_before = snapshot.get("started_tool_ids")
+    if not isinstance(started_before, set):
+        return set()
+    return session.started_tool_ids - started_before
+
+
+def _log_retry_skipped(
+    request: ManagedAgentRequest,
+    model_round: int,
+    provider_attempt: int,
+    error: BaseException,
+    started_tool_ids: set[str],
+    tools_persisted: bool,
+) -> None:
+    """记录“本 attempt 已有工具活动，因此放弃自动重试”的诊断事件。"""
+    request.diagnostic_log.warn(
+        "model.retry_skipped",
+        {
+            "model_round": model_round,
+            "provider_attempt": provider_attempt,
+            "reason_code": _error_code(error),
+            "started_tool_count": len(started_tool_ids),
+            "tools_persisted": tools_persisted,
+        },
+    )
+
+
 def _restore_failed_attempt(
     session: StreamSession,
     snapshot: Mapping[str, object],
@@ -746,12 +815,7 @@ def _restore_failed_attempt(
     重试的模型回合必须沿用这些 ID 才能与 assistant 历史一一对齐，
     回滚反而会造成关联错乱。
     """
-    started_before = snapshot.get("started_tool_ids")
-    started_in_attempt = (
-        session.started_tool_ids - started_before
-        if isinstance(started_before, set)
-        else set()
-    )
+    started_in_attempt = _tools_started_in_attempt(session, snapshot)
     if _error_code(error) == "MALFORMED_TOOL_CALL" and started_in_attempt:
         return
     session.restore(snapshot)
@@ -762,12 +826,36 @@ def _error_code(error: BaseException) -> str:
     return str(code) if isinstance(code, str) and code else type(error).__name__
 
 
-def _provider_terminal_error(error: BaseException) -> ManagedAgentExecutionError:
+def _provider_terminal_error(
+    error: BaseException,
+    *,
+    retry_skipped: bool = False,
+) -> ManagedAgentExecutionError:
     """把临时 provider 故障收敛成不泄露上游正文的终态错误。"""
+    if retry_skipped:
+        # 本 attempt 已经启动过工具：重跑会重新发出同一批 tool_call，
+        # 与已落盘的 Transcript 记录（同 ID、不同结果）冲突。
+        return ManagedAgentExecutionError(
+            "PROVIDER_RETRY_SKIPPED",
+            "本轮已经执行过工具，未自动重试以避免与已落盘记录冲突，请重新发送。",
+            retryable=True,
+        )
     if _error_code(error) == "MALFORMED_TOOL_CALL":
         return ManagedAgentExecutionError(
             "MALFORMED_TOOL_CALL",
             "Model returned malformed tool call after retry budget was exhausted",
+            retryable=True,
+        )
+    if _error_code(error) == "EMPTY_MODEL_RESPONSE":
+        return ManagedAgentExecutionError(
+            "EMPTY_MODEL_RESPONSE",
+            "模型返回了空回答（只有思考内容，既无正文也无工具调用），请重试。",
+            retryable=True,
+        )
+    if _error_code(error) == "PROVIDER_FIRST_CHUNK_TIMEOUT":
+        return ManagedAgentExecutionError(
+            "PROVIDER_FIRST_CHUNK_TIMEOUT",
+            "模型网关长时间没有返回任何内容，请重试或检查网关连通性。",
             retryable=True,
         )
     if is_provider_rate_limited(error):

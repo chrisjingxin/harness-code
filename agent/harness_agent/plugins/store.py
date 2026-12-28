@@ -34,6 +34,12 @@ MAX_ZIP_COMPRESSION_RATIO = 200
 REGISTRY_VERSION = 3
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
+
+def _restrict_owner_mode(descriptor: int) -> None:
+    """把文件描述符权限收紧为仅属主可读写；Windows 无 POSIX mode，跳过。"""
+    if hasattr(os, "fchmod"):
+        os.fchmod(descriptor, 0o600)
+
 # 目录安装可以来自用户的 Git checkout；这些名称只依据目录项本身判断，
 # 不读取内容，避免把凭据、VCS 元数据或操作系统临时文件带入不可变 store。
 _EXCLUDED_DIRECTORY_NAMES = frozenset(
@@ -396,7 +402,7 @@ class PluginStore:
             temporary = Path(temporary_name)
             try:
                 with os.fdopen(descriptor, "wb") as handle:
-                    os.fchmod(handle.fileno(), 0o600)
+                    _restrict_owner_mode(handle.fileno())
                     handle.write(content)
                     handle.flush()
                     os.fsync(handle.fileno())
@@ -424,23 +430,47 @@ class PluginStore:
 
     @contextmanager
     def _exclusive_lock(self) -> Iterator[None]:
-        """使用 registry.lock 串行化跨进程 Plugin 状态更新。"""
-        try:
-            import fcntl
-        except ImportError as exc:  # pragma: no cover - 与配置写服务保持同一平台边界。
-            raise PluginError("PLUGIN_LOCK_UNAVAILABLE", "当前平台不支持安全 Plugin 锁") from exc
+        """使用 registry.lock 串行化跨进程 Plugin 状态更新。
+
+        Windows 没有 flock：改用 msvcrt 对锁文件首字节的阻塞区间锁，
+        与线程库迁移锁保持同一平台做法。
+        """
+        msvcrt = None
+        fcntl = None
+        if os.name == "nt":
+            import msvcrt
+        else:
+            try:
+                import fcntl
+            except ImportError as exc:  # pragma: no cover - POSIX 平台均提供 fcntl。
+                raise PluginError("PLUGIN_LOCK_UNAVAILABLE", "当前平台不支持安全 Plugin 锁") from exc
         try:
             self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
             descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         except OSError as exc:
             raise PluginError("PLUGIN_LOCK_UNAVAILABLE", "无法创建 Plugin registry 锁") from exc
         try:
-            os.fchmod(descriptor, 0o600)
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            _restrict_owner_mode(descriptor)
+            if fcntl is not None:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            else:
+                assert msvcrt is not None
+                # msvcrt.locking 按当前文件位置加锁，先回到首字节。
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
             yield
         finally:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                else:
+                    assert msvcrt is not None
+                    try:
+                        os.lseek(descriptor, 0, os.SEEK_SET)
+                        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        # 解锁失败不阻碍关闭；进程退出时系统会回收区间锁。
+                        pass
             finally:
                 os.close(descriptor)
 
@@ -487,7 +517,7 @@ class PluginStore:
             handle = os.fdopen(descriptor, "w", encoding="utf-8")
             descriptor = None
             with handle:
-                os.fchmod(handle.fileno(), 0o600)
+                _restrict_owner_mode(handle.fileno())
                 handle.write(serialized)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -553,7 +583,7 @@ class PluginStore:
             handle = os.fdopen(descriptor, "wb")
             descriptor = None
             with handle:
-                os.fchmod(handle.fileno(), 0o600)
+                _restrict_owner_mode(handle.fileno())
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -100,7 +100,14 @@ class StreamSession:
 
         usage 不能整个换成新 dict：外部（调用方）还引用着同一个字典对象，
         只能原地清空再写入，否则失败重试后统计会被拆到两个字典里。
+
+        Tool ID 的已分配集合与序号必须保持单调：它们已经出现在发给宿主的
+        事件里，倒退后再次分配会复用同一个 tool_id 并撞上已落盘的
+        Transcript 记录（TRANSCRIPT_RECORD_CONFLICT）。
         """
+        allocated_before = set(self.allocated_tool_ids)
+        seen_before = set(self.seen_tool_provider_ids)
+        ordinal_before = self.tool_call_ordinal
         for item in fields(self):
             # 请求用量是已发生的事实，provider 输出回滚不能抹去重试的消耗。
             if item.name == "usage_collector":
@@ -111,6 +118,9 @@ class StreamSession:
                 self.usage.update(value)
             else:
                 setattr(self, item.name, value)
+        self.allocated_tool_ids.update(allocated_before)
+        self.seen_tool_provider_ids.update(seen_before)
+        self.tool_call_ordinal = max(self.tool_call_ordinal, ordinal_before)
         self.usage.clear()
         self.usage.update(self.usage_collector.numeric_totals())
 
@@ -273,12 +283,18 @@ async def execute(
     model_output_token: object | None = None
     model_output_session_snapshot: dict[str, object] | None = None
     provider_activity_notified = False
+    # 只表示“当前这一次模型调用”是否已经实时发布过正文/思考；每次
+    # begin/commit 都会重置，避免上一步的已发布内容把下一步的 504 误判成
+    # PROVIDER_OUTPUT_INTERRUPTED。
     model_output_published = False
+    # 本轮 execute_stream 是否已经把工具结果写入 Transcript；一旦落盘，
+    # 外层就不能整轮回滚重放，否则会重放已存在的 tool_id。
+    tools_persisted_in_round = False
 
     async def begin_model_output() -> None:
         """开启当前 provider model call 的 session/observer 事务。"""
         nonlocal model_output_active, model_output_token
-        nonlocal model_output_session_snapshot
+        nonlocal model_output_session_snapshot, model_output_published
         if model_output_active:
             return
         model_output_session_snapshot = session.snapshot()
@@ -288,11 +304,12 @@ async def execute(
             token = await token
         model_output_token = token
         model_output_active = True
+        model_output_published = False
 
     async def commit_model_output() -> None:
         """提交完整 model call，并投影已确认的 tool signal。"""
         nonlocal model_output_active, model_output_token
-        nonlocal model_output_session_snapshot
+        nonlocal model_output_session_snapshot, model_output_published
         if not model_output_active:
             return
         commit = getattr(ports, "commit_model_output", None)
@@ -308,6 +325,7 @@ async def execute(
         model_output_active = False
         model_output_token = None
         model_output_session_snapshot = None
+        model_output_published = False
 
     async def rollback_model_output() -> None:
         """丢弃失败 model call 的 signal、observer capture 与 session 增量。"""
@@ -414,6 +432,7 @@ async def execute(
                 complete_tool = await ports.observe_message(chunk, session)
                 if complete_tool:
                     await ports.after_tool_boundary()
+                    tools_persisted_in_round = True
 
             signals = tuple(
                 translate_stream_event(
@@ -431,10 +450,13 @@ async def execute(
         published_before_failure = model_output_published
         await rollback_model_output()
         if published_before_failure and is_provider_transient(exc):
-            raise ExecutionStreamError(
+            interrupted = ExecutionStreamError(
                 "PROVIDER_OUTPUT_INTERRUPTED",
                 "Provider stream failed after output was published",
-            ) from exc
+            )
+            _attach_round_progress(interrupted, tools_persisted_in_round)
+            raise interrupted from exc
+        _attach_round_progress(exc, tools_persisted_in_round)
         raise
 
     finish_model_round(session)
@@ -1087,6 +1109,21 @@ def finish_model_round(session: StreamSession) -> None:
     session.last_captured_message = None
 
 
+
+
+def _attach_round_progress(error: BaseException, tools_persisted: bool) -> None:
+    """把“本轮是否已有工具结果落盘”带给 executor 的重试判定。
+
+    工具结果一旦写入 Transcript，同一条 Run 内整轮回滚重放就会让同一批
+    tool_id 再次落盘（同 ID、不同结果）并触发 `TRANSCRIPT_RECORD_CONFLICT`。
+    因此这个事实必须跟着异常一起交给外层，而不是靠猜。
+    """
+    if not tools_persisted:
+        return
+    try:
+        setattr(error, "tools_persisted", True)
+    except (AttributeError, TypeError):
+        pass
 
 
 def truncate_text(value: str) -> tuple[str, bool, int]:

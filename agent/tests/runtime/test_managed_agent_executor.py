@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from tests.support.usage_callbacks import model_request
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from harness_agent.runtime.execution_stream import ExecutionSignal, StreamSession
 from harness_agent.tracing import TraceRecorder, TraceStatus, use_trace
@@ -24,8 +24,12 @@ from harness_agent.runtime.managed_agent_executor import (
     _restore_failed_attempt,
     acquire_pooled_agent_runtime,
 )
-from harness_agent.runtime.model_output_guard import MalformedToolCallError
-from harness_agent.runtime.provider_retry import BoundedProviderRetry
+from harness_agent.runtime.model_output_guard import (
+    EmptyModelResponseError,
+    MalformedToolCallError,
+)
+from harness_agent.extensions.providers.harness_gateway import ProviderFirstChunkTimeout
+from harness_agent.runtime.provider_retry import BoundedProviderRetry, mark_provider_retry_exhausted
 
 
 class _FakeAgent:
@@ -360,6 +364,197 @@ async def test_executor_retries_malformed_model_output_and_discards_attempt_stat
     assert failed["error_code"] == "MALFORMED_TOOL_CALL"
     assert failed["retryable"] is True
     assert [event for _, event, _ in log.records].count("model.retry_scheduled") == 1
+
+
+@pytest.mark.asyncio
+async def test_executor_does_not_retry_after_a_tool_was_started() -> None:
+    """本 attempt 已执行过工具后失败：不整轮重跑，避免重放已落盘的工具记录。"""
+
+    class _GatewayFailure(RuntimeError):
+        status_code = 503
+
+    class _ToolThenFailAgent:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def astream(self, stream_input: object, **kwargs: object):
+            del stream_input, kwargs
+            self.calls += 1
+            if self.calls > 1:
+                yield ("messages", (AIMessageChunk(content="不应重跑"), {}))
+                return
+            yield (
+                "messages",
+                (
+                    AIMessageChunk(
+                        content="",
+                        tool_call_chunks=[
+                            {
+                                "index": 0,
+                                "id": "tool-1",
+                                "name": "execute",
+                                "args": "{}",
+                            }
+                        ],
+                    ),
+                    {},
+                ),
+            )
+            yield ("messages", (ToolMessage(content="ok", tool_call_id="tool-1"), {}))
+            # 工具结果之后进入下一个模型回合；此时 provider 失败必须放弃重试。
+            yield ("messages", (AIMessageChunk(content=""), {}))
+            raise _GatewayFailure("gateway reset the stream")
+
+    agent = _ToolThenFailAgent()
+    request = _request(_Runtime(agent))
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=3))
+
+    with pytest.raises(ManagedAgentExecutionError) as error:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            _Observer(),
+        )
+
+    assert error.value.code == "PROVIDER_RETRY_SKIPPED"
+    assert error.value.retryable is True
+    assert agent.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_published_text_in_earlier_round_does_not_become_output_interrupted() -> None:
+    """上一步发布过正文不算“本次调用已发布”：后续 503 按工具落盘护栏处理。"""
+
+    class _GatewayFailure(RuntimeError):
+        status_code = 503
+
+    class _TextThenToolThenFailAgent:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def astream(self, stream_input: object, **kwargs: object):
+            del stream_input, kwargs
+            self.calls += 1
+            yield ("messages", (AIMessageChunk(content="第一步"), {}))
+            yield (
+                "messages",
+                (
+                    AIMessageChunk(
+                        content="",
+                        tool_call_chunks=[
+                            {
+                                "index": 0,
+                                "id": "tool-1",
+                                "name": "execute",
+                                "args": "{}",
+                            }
+                        ],
+                    ),
+                    {},
+                ),
+            )
+            yield ("messages", (ToolMessage(content="ok", tool_call_id="tool-1"), {}))
+            yield ("messages", (AIMessageChunk(content=""), {}))
+            raise _GatewayFailure("gateway reset the stream")
+
+    agent = _TextThenToolThenFailAgent()
+    observer = _Observer()
+    request = _request(_Runtime(agent))
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=3))
+
+    with pytest.raises(ManagedAgentExecutionError) as error:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            observer,
+        )
+
+    assert error.value.code == "PROVIDER_RETRY_SKIPPED"
+    assert error.value.code != "PROVIDER_OUTPUT_INTERRUPTED"
+    assert agent.calls == 1
+    assert [signal.payload for signal in observer.signals if signal.type == "content.delta"] == [
+        {"text": "第一步"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_executor_does_not_retry_after_model_layer_budget_exhausted() -> None:
+    """模型层已用尽预算：外层直接收敛 504 终态，绝不二次退避。"""
+
+    class _GatewayFailure(RuntimeError):
+        status_code = 504
+
+    exhausted = _GatewayFailure("gateway timeout")
+    mark_provider_retry_exhausted(exhausted)
+    agent = _FakeAgent([exhausted, [("messages", (AIMessageChunk(content="不应重跑"), {}))]])
+    request = _request(_Runtime(agent))
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=3))
+
+    with pytest.raises(ManagedAgentExecutionError) as error:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            _Observer(),
+        )
+
+    assert len(agent.calls) == 1
+    assert error.value.code == "PROVIDER_RETRY_EXHAUSTED"
+    assert "HTTP 504" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_executor_reports_empty_answer_without_retrying() -> None:
+    """空回答不自动重跑整轮（会与已落盘的 Transcript 冲突），直接给稳定码。"""
+    runtime = _Runtime(
+        _FakeAgent(
+            [
+                EmptyModelResponseError(),
+                [("messages", (AIMessageChunk(content="主题色已改为红色"), {}))],
+            ]
+        )
+    )
+    observer = _Observer()
+    log = _RecordingLog()
+    request = _request(runtime, diagnostic_log=log)
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=3))
+
+    with pytest.raises(ManagedAgentExecutionError) as error:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            observer,
+        )
+
+    assert error.value.code == "EMPTY_MODEL_RESPONSE"
+    assert error.value.retryable is True
+    assert "空回答" in str(error.value)
+    failed = next(fields for _, event, fields in log.records if event == "model.failed")
+    assert failed["error_code"] == "EMPTY_MODEL_RESPONSE"
+    assert [event for _, event, _ in log.records].count("model.retry_scheduled") == 0
+
+
+@pytest.mark.asyncio
+async def test_executor_reports_first_chunk_timeout_without_retrying() -> None:
+    """首包超时直接给可重试的稳定码，不整轮重跑。"""
+    runtime = _Runtime(
+        _FakeAgent(
+            [
+                ProviderFirstChunkTimeout(),
+                [("messages", (AIMessageChunk(content="迟到"), {}))],
+            ]
+        )
+    )
+    log = _RecordingLog()
+    request = _request(runtime, diagnostic_log=log)
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=3))
+
+    with pytest.raises(ManagedAgentExecutionError) as error:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            _Observer(),
+        )
+
+    assert error.value.code == "PROVIDER_FIRST_CHUNK_TIMEOUT"
+    assert error.value.retryable is True
+    assert "网关" in str(error.value)
+    attempts = [fields for _, event, fields in log.records if event == "model.started"]
+    assert [item["provider_attempt"] for item in attempts] == [1]
 
 
 def test_malformed_retry_only_preserves_tools_started_in_failed_attempt() -> None:

@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
 import httpx
 import openai
+from pydantic import PrivateAttr
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk, BaseMessage, BaseMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -18,6 +19,7 @@ from langchain_openai.chat_models.base import (
     _handle_openai_api_error,
     _handle_openai_bad_request,
 )
+
 try:  # pragma: no cover - packaging guard
     from langchain_openai import ChatOpenAI
 except ImportError as exc:  # pragma: no cover - packaging guard
@@ -26,8 +28,17 @@ except ImportError as exc:  # pragma: no cover - packaging guard
         "Install the harness-agent runtime with its declared dependencies."
     ) from exc
 
+# 首个可解析 chunk 的等待上限。httpx 的读超时按“多久没收到字节”计时，
+# 网关只发 SSE 心跳时永远不会触发，所以这里单独看“有没有可用的首包”。
+FIRST_CHUNK_TIMEOUT_SECONDS = 120.0
+
 from harness_agent.config.config import ModelSettings
 from harness_agent.extensions.http_transport import is_loopback_endpoint
+from harness_agent.runtime.provider_retry import (
+    ProviderRetryPolicy,
+    is_provider_transient,
+    mark_provider_retry_exhausted,
+)
 from harness_agent.runtime.resource_lifecycle import (
     ResourceScope,
     ResourceState,
@@ -119,8 +130,15 @@ def create_openai_compatible_model(
     settings: ModelSettings,
     *,
     async_client: httpx.AsyncClient | None = None,
+    stream_retry: ProviderRetryPolicy | None = None,
 ) -> BaseChatModel:
-    """根据已解析的非秘密配置创建 v0.1 唯一支持的模型适配器。"""
+    """根据已解析的非秘密配置创建 v0.1 唯一支持的模型适配器。
+
+    `stream_retry` 只作用于流式 `_astream` 的“首包前”阶段：单次模型调用
+    还没向界面产出任何内容时，由模型层直接重发同一次请求，避免把整轮
+    Graph（含已落盘的工具结果）卷进外层重试。默认 `None` 保持其它调用方
+    （标题、分类器、goal proposal、上下文压缩）的既有行为不变。
+    """
     kwargs: dict[str, object] = {
         "model": settings.name,
         "base_url": settings.base_url,
@@ -151,10 +169,21 @@ def create_openai_compatible_model(
         # Responses 专属 reasoning/output_version，以免兼容网关改走 /responses。
         kwargs["reasoning_effort"] = settings.reasoning.effort
     model = _ReasoningAwareChatOpenAI(**kwargs)
+    model._stream_retry = stream_retry
     # LangChain/DeepAgents 的预算中间件读取 profile；企业网关不会可靠地返回
     # 模型窗口，因此使用经配置校验后的保守显式值。
     model.profile = {"max_input_tokens": settings.context_window_tokens}
     return model
+
+
+class ProviderFirstChunkTimeout(TimeoutError):
+    """网关在首个 chunk 之前长时间沉默时抛出的稳定错误。"""
+
+    code = "PROVIDER_FIRST_CHUNK_TIMEOUT"
+
+    def __init__(self, _message: str = "provider sent no chunk before timeout") -> None:
+        """只保留稳定摘要，不把上游正文、请求或凭据写入错误。"""
+        super().__init__("provider sent no chunk before timeout")
 
 
 class _ReasoningAwareChatOpenAI(ChatOpenAI):
@@ -166,7 +195,13 @@ class _ReasoningAwareChatOpenAI(ChatOpenAI):
     直接用 raw SSE 解析原始 chunk，把 ``reasoning_content`` 注入消息的
     ``additional_kwargs``，其余正文、工具调用、usage 转换全部复用父类逻辑。
     Responses API 与结构化输出路径保持父类原样。
+
+    ``_stream_retry`` 只负责“这一次模型调用还没产出任何 chunk”时的重发：
+    504/502/503/429、连接失败、读超时都能在模型层原地重试，不会把已执行
+    过工具的整轮 Graph 卷进外层重放。
     """
+
+    _stream_retry: Any = PrivateAttr(default=None)
 
     async def _astream(
         self,
@@ -183,42 +218,127 @@ class _ReasoningAwareChatOpenAI(ChatOpenAI):
             kwargs["stream_options"] = {"include_usage": stream_usage}
         payload = self._get_request_payload(messages, stop=stop, **kwargs)
         # 结构化输出或 Responses 模式没有可确认的 reasoning_content 语义，
-        # 保持父类原样，避免 raw 解析破坏这些路径。
+        # 保持父类原样，避免 raw 解析破坏这些路径；首包前重试仍然生效。
         if "response_format" in payload or self._use_responses_api(payload):
-            async for chunk in super()._astream(
-                messages, stop=stop, run_manager=run_manager,
-                stream_usage=stream_usage, **kwargs,
+            async for chunk in self._retry_before_first_chunk(
+                lambda: self._parent_stream(
+                    messages, stop, run_manager, stream_usage, kwargs
+                )
             ):
                 yield chunk
             return
         default_chunk_class: type[BaseMessageChunk] = AIMessageChunk
-        stream = await self.async_client.create(**payload)
+        async for chunk_dict in self._retry_before_first_chunk(
+            lambda: self._raw_sse_chunks(payload)
+        ):
+            generation_chunk = self._convert_chunk_to_generation_chunk(
+                chunk_dict,
+                default_chunk_class,
+                {},
+            )
+            if generation_chunk is None:
+                continue
+            default_chunk_class = generation_chunk.message.__class__
+            reasoning = _delta_reasoning_content(chunk_dict)
+            if reasoning:
+                generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
+            if run_manager:
+                await run_manager.on_llm_new_token(
+                    generation_chunk.text,
+                    chunk=generation_chunk,
+                    logprobs=(generation_chunk.generation_info or {}).get("logprobs"),
+                )
+            yield generation_chunk
+
+    def _parent_stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None,
+        run_manager: AsyncCallbackManagerForLLMRun | None,
+        stream_usage: bool | None,
+        kwargs: dict[str, Any],
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        """Responses/结构化路径保持父类实现，仅由首包前重试包装。"""
+        return super()._astream(
+            messages, stop=stop, run_manager=run_manager,
+            stream_usage=stream_usage, **kwargs,
+        )
+
+    async def _raw_sse_chunks(
+        self,
+        payload: dict[str, Any],
+    ) -> AsyncIterator[dict[str, Any]]:
+        """执行一次 raw SSE 请求；首包前的失败交给重试包装层。"""
+        stream = None
         try:
-            async for chunk_dict in _iter_sse_json(stream.response):
-                    generation_chunk = self._convert_chunk_to_generation_chunk(
-                        chunk_dict,
-                        default_chunk_class,
-                        {},
-                    )
-                    if generation_chunk is None:
-                        continue
-                    default_chunk_class = generation_chunk.message.__class__
-                    reasoning = _delta_reasoning_content(chunk_dict)
-                    if reasoning:
-                        generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
-                    if run_manager:
-                        await run_manager.on_llm_new_token(
-                            generation_chunk.text,
-                            chunk=generation_chunk,
-                            logprobs=(generation_chunk.generation_info or {}).get("logprobs"),
-                        )
-                    yield generation_chunk
+            stream = await self.async_client.create(**payload)
+            chunks = _iter_sse_json(stream.response)
+            try:
+                first_chunk = await _await_first_chunk(
+                    chunks, timeout_seconds=FIRST_CHUNK_TIMEOUT_SECONDS
+                )
+            except StopAsyncIteration:
+                # 网关正常结束但一个 chunk 都没给：交给上层按空回答处理。
+                return
+            yield first_chunk
+            async for chunk_dict in chunks:
+                yield chunk_dict
+        except ProviderFirstChunkTimeout:
+            raise
         except openai.BadRequestError as e:
             _handle_openai_bad_request(e)
         except openai.APIError as e:
             _handle_openai_api_error(e)
         finally:
-            await stream.close()
+            if stream is not None:
+                await stream.close()
+
+    async def _retry_before_first_chunk(
+        self,
+        open_stream: Callable[[], AsyncIterator[Any]],
+    ) -> AsyncIterator[Any]:
+        """首包产出前按同一预算重发；一旦向调用方产出就不再重放。
+
+        只有还没吐出任何内容时才允许重发，所以重试不会造成界面重复输出。
+        预算用尽时在异常上打 `provider_retry_exhausted` 标记，外层
+        executor 据此禁止二次退避，保证总请求数严格等于配置预算。
+        """
+        policy = self._stream_retry
+        attempt = 1
+        yielded_any = False
+        while True:
+            try:
+                async for item in open_stream():
+                    yielded_any = True
+                    yield item
+                return
+            except Exception as exc:  # noqa: BLE001 - 只有预算与首包状态决定是否重发
+                if yielded_any or policy is None:
+                    raise
+                if policy.should_retry(attempt, exc):
+                    delay = max(0.0, policy.retry_delay_seconds(exc, attempt))
+                    await asyncio.sleep(delay)
+                    attempt += 1
+                    continue
+                if is_provider_transient(exc):
+                    mark_provider_retry_exhausted(exc)
+                raise
+
+
+async def _await_first_chunk(
+    chunks: AsyncIterator[dict[str, Any]],
+    *,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    """等待首个 SSE chunk；超时抛出可重试的稳定错误。
+
+    网关常见的行为是连接不断、只发 SSE 注释心跳，此时 httpx 的读超时不会
+    触发，Run 会无限等待。这里只看“有没有可解析的 chunk”，把心跳排除在外。
+    """
+    try:
+        return await asyncio.wait_for(anext(chunks), timeout=timeout_seconds)
+    except TimeoutError as exc:
+        raise ProviderFirstChunkTimeout() from exc
 
 
 async def _iter_sse_json(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:

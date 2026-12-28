@@ -1,4 +1,4 @@
-"""模型输出保护：在 LangGraph ToolNode 前校验并规范化 tool_calls。"""
+"""模型输出保护：在 LangGraph ToolNode 前校验 tool_calls 并拒绝空回答。"""
 
 from __future__ import annotations
 
@@ -22,6 +22,19 @@ class MalformedToolCallError(RuntimeError):
     def __init__(self, _message: str = "model response contained malformed tool call") -> None:
         """只保留稳定摘要，不把 prompt、参数或上游正文写入错误。"""
         super().__init__("model response contained malformed tool call")
+
+
+class EmptyModelResponseError(RuntimeError):
+    """模型既没给正文也没发起工具调用时抛出的稳定错误。"""
+
+    code = "EMPTY_MODEL_RESPONSE"
+
+    def __init__(self, _message: str = "model response contained no text and no tool call") -> None:
+        """只保留稳定摘要，不把 prompt、思考内容或上游正文写入错误。"""
+        super().__init__("model response contained no text and no tool call")
+
+
+_TEXT_BLOCK_TYPES = frozenset({"text", "text_delta"})
 
 
 class ModelOutputGuardMiddleware(AgentMiddleware):
@@ -48,6 +61,7 @@ def _normalize_model_result(result: Any) -> Any:
     """保留 LangChain middleware 返回形状，同时替换规范化后的 AIMessage。"""
     if isinstance(result, ModelResponse):
         messages = _normalize_messages(result.result)
+        _reject_empty_model_response(messages)
         if messages == result.result:
             return result
         return ModelResponse(
@@ -57,6 +71,7 @@ def _normalize_model_result(result: Any) -> Any:
     if isinstance(result, ExtendedModelResponse):
         response = result.model_response
         messages = _normalize_messages(response.result)
+        _reject_empty_model_response(messages)
         if messages == response.result:
             return result
         return ExtendedModelResponse(
@@ -69,6 +84,42 @@ def _normalize_model_result(result: Any) -> Any:
     if isinstance(result, AIMessage):
         return _normalize_ai_message(result, message_index=0)
     return result
+
+
+def _reject_empty_model_response(messages: list[object]) -> None:
+    """整条响应既无正文也无工具调用时按空回答失败。
+
+    这种响应在会话里没有任何可见结果：没有正文可以投影，也没有 tool_calls
+    可以继续驱动图，Run 会「正常结束」却什么都不留下。因此在进入 transcript
+    之前显式失败，直接给用户明确终态；思考内容（reasoning）不算正文。
+    """
+    ai_messages = [message for message in messages if isinstance(message, AIMessage)]
+    if not ai_messages:
+        return
+    for message in ai_messages:
+        if getattr(message, "tool_calls", None):
+            return
+        if _visible_text(message.content):
+            return
+    raise EmptyModelResponseError()
+
+
+def _visible_text(content: object) -> str:
+    """提取用户可见正文；content block 数组里的 reasoning 块不计入。"""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, (list, tuple)):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, Mapping):
+                if block.get("type") in _TEXT_BLOCK_TYPES:
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+        return "".join(parts).strip()
+    return ""
 
 
 def _normalize_messages(messages: list[object]) -> list[object]:
