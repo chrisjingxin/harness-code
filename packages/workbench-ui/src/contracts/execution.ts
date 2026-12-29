@@ -32,7 +32,20 @@ export type ExecutionSessionState<State extends Record<"connected", boolean>> =
 
 export type ExecutionRunSummary = {
   readonly durationMs?: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
   readonly cachedTokens?: number
+  readonly usageIncomplete?: boolean
   readonly agentName?: string
   readonly completedAtMs?: number
+  readonly backendRunId?: string
+  readonly forkRecordId?: string
+}
+
+/** 控制工作台会话页面的可选能力开关（默认桌面端开启 git 与 checkpoints，按需启用 trace 与 fork）。 */
+export type WorkbenchSessionFeatures = {
+  readonly git?: boolean
+  readonly checkpoints?: boolean
+  readonly trace?: boolean
+  readonly fork?: boolean
 }

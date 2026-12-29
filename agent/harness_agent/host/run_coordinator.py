@@ -69,7 +69,15 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Literal, Protocol
 
 from harness_agent.compose.models import ThreadMode
+from harness_agent.runtime.run_usage import RunUsage, current_run_usage
 from harness_agent.diagnostic_log.runtime import DiagnosticLog, ensure_log, safe_context_value
+from harness_agent.tracing import (
+    SpanHandle,
+    TraceContext,
+    TraceStatus,
+    current_trace,
+    use_trace,
+)
 from harness_agent.runtime.delegation_usage import DelegationUsageLedger
 from harness_agent.goals.context import GoalRunBinding
 from harness_agent.host.run_execution import (
@@ -238,6 +246,82 @@ def _diagnostic_usage(usage: Mapping[str, int]) -> dict[str, int | None]:
         "output_tokens": usage.get("output_tokens"),
         "cached_input_tokens": cached,
     }
+
+
+_APPROVAL_CHOICES = frozenset({
+    "approve_once",
+    "approve_thread",
+    "approve_project",
+    "reject",
+    "reject_with_feedback",
+})
+_APPROVAL_RULE_SCOPE = {
+    "approve_once": "once",
+    "approve_thread": "thread",
+    "approve_project": "project",
+}
+
+
+def _begin_interaction_wait(
+    run: RunState,
+    spec: InteractionRequest,
+    *,
+    tool: str | None,
+) -> tuple[SpanHandle | None, float]:
+    """在这次 Run 的 trace 上打开等待。不读取当时碰巧存在的 contextvar。"""
+    started = time.perf_counter()
+    context = run.trace_context
+    if context is None:
+        return None, started
+    attributes: dict[str, object] = {
+        "request_id": spec.request_id,
+        "interaction_type": spec.type,
+    }
+    if tool:
+        attributes["tool"] = tool
+    span = context.recorder.start_span(
+        "interaction.wait",
+        kind="INTERACTION",
+        attributes=attributes,
+        idempotency_key=f"interaction:{spec.request_id}",
+    )
+    return span, started
+
+
+def _end_interaction_wait(
+    run: RunState,
+    span: SpanHandle | None,
+    started: float,
+    *,
+    result: InteractionResult | None,
+    error: BaseException | None,
+) -> None:
+    """补上等待时间、结果和用户选择。"""
+    context = run.trace_context
+    if context is None:
+        return
+    attributes: dict[str, object] = {
+        "wait_ms": max(0, round((time.perf_counter() - started) * 1000)),
+    }
+    if error is not None:
+        outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
+        status = (
+            TraceStatus.CANCELLED
+            if isinstance(error, asyncio.CancelledError)
+            else TraceStatus.FAILED
+        )
+    else:
+        outcome = _interaction_outcome(result) if result is not None else "failed"
+        status = TraceStatus.SUCCESS
+        value = result.value if result is not None and isinstance(result.value, Mapping) else {}
+        decision = value.get("decision") if isinstance(value, Mapping) else None
+        if isinstance(decision, str) and decision in _APPROVAL_CHOICES:
+            attributes["choice"] = decision
+            scope = _APPROVAL_RULE_SCOPE.get(decision)
+            if scope:
+                attributes["rule_scope"] = scope
+    attributes["outcome"] = outcome
+    context.recorder.end_span(span, status, attributes=attributes, error=error)
 
 
 def _interaction_outcome(result: InteractionResult) -> str:
@@ -639,6 +723,7 @@ class RunState:
     goal_terminal_reconciled: bool = False
     verification_registry: Any = None
     sequence: int = 0
+    usage_collector: RunUsage = field(default_factory=RunUsage)
     usage: dict[str, int] = field(
         default_factory=lambda: {"input_tokens": 0, "output_tokens": 0}
     )
@@ -664,6 +749,7 @@ class RunState:
     started_at: float = field(default_factory=time.monotonic)
     timing: RunTimingLedger | None = None
     diagnostic_log: DiagnosticLog | None = None
+    trace_context: TraceContext | None = None
     context_summary: dict[str, object] = field(default_factory=dict)
     cancellation_token: RunCancellationToken = field(default_factory=RunCancellationToken)
     run_context: RunContext | None = None
@@ -850,6 +936,9 @@ class _CoordinatorLifecyclePort:
             run.pending_interactions.add(spec.request_id)
         kind = safe_context_value(spec.type) or "interaction"
         run.diagnostic_log.info("interaction.started", {"kind": kind, "source": "host"})
+        wait_span, trace_started = _begin_interaction_wait(run, spec, tool=None)
+        interaction_error: BaseException | None = None
+        result: InteractionResult | None = None
         wait_started = run.timing.begin_wait() if run.timing is not None else None
         try:
             # GAP-35：事件扇出是独立任务，put 完事件同协程立刻发交互会乱序；
@@ -869,6 +958,9 @@ class _CoordinatorLifecyclePort:
             result = await self._coordinator._interaction_port.request(
                 run.owner, run.ref, spec
             )
+        except BaseException as exc:
+            interaction_error = exc
+            raise
         finally:
             if run.timing is not None and wait_started is not None:
                 run.timing.end_interaction_wait(wait_started)
@@ -876,6 +968,10 @@ class _CoordinatorLifecyclePort:
                 run.pending_interactions.discard(spec.request_id)
                 if run.completion is None and not run.cancel_requested:
                     run.status = "running"
+            _end_interaction_wait(
+                run, wait_span, trace_started, result=result, error=interaction_error
+            )
+        assert result is not None
         wait_ms = 0
         if run.timing is not None and wait_started is not None:
             wait_ms = max(0, round((run.timing.clock() - wait_started) * 1000))
@@ -1255,9 +1351,33 @@ class RunCoordinator:
 
         preparation: RunPreparation | None = None
         reservation_transferred = False
+        trace_context: TraceContext | None = None
+        accept_span: SpanHandle | None = None
+        preparation_token = None
+        trace_transferred = False
+        accept_attributes: dict[str, object] = {}
+        usage_collector = RunUsage()
+        usage_token = current_run_usage.set(usage_collector)
         try:
             persistence = await self._persistence_provider()
             preparation = await self._preparation_provider(command, persistence)
+            accept_attributes = {
+                "mode": command.mode,
+                # 只记录受理阶段确定的安全枚举，与 RunState 的初始审批模式一致。
+                "requested_approval_mode": (
+                    preparation.approval_mode
+                    or command.requested_approval_mode
+                    or DEFAULT_APPROVAL_MODE
+                ),
+            }
+            trace_context = current_trace()
+            if trace_context is not None:
+                from harness_agent.tracing.context import _bind_span
+
+                accept_span = trace_context.recorder.span_for_key(f"run.prepare:{command.run_id}")
+                if accept_span is not None:
+                    trace_context.recorder.annotate_span(accept_span, accept_attributes)
+                    preparation_token = _bind_span(accept_span)
 
             if persistence is not None:
                 binding = preparation.execution_binding
@@ -1289,6 +1409,13 @@ class RunCoordinator:
                 if not acceptance.created:
                     await self._release_snapshot_reservation(preparation)
                     reservation_transferred = True
+                    if trace_context is not None:
+                        trace_context.recorder.end_span(
+                            accept_span,
+                            attributes={**accept_attributes, "outcome": "duplicate"},
+                        )
+                        trace_context.recorder.end_trace(TraceStatus.SUCCESS)
+                        trace_transferred = True
                     return self._accepted_without_events(command.ref, owner)
 
             # preparation/persistence 仍属于受理过程；Run wall time 从真正受理完成后起算。
@@ -1300,6 +1427,7 @@ class RunCoordinator:
                 owner=owner,
                 persistence=persistence,
                 preparation=preparation,
+                usage_collector=usage_collector,
                 root_execution=root_execution,
                 started_at=accepted_at,
                 timing=RunTimingLedger(clock=self._clock, started_at=accepted_at),
@@ -1311,6 +1439,7 @@ class RunCoordinator:
                         "agent_id": root_execution.agent_id,
                     }
                 ),
+                trace_context=trace_context,
                 experimental_delegation=experimental,
                 usage_ledger=DelegationUsageLedger() if experimental else None,
             )
@@ -1318,13 +1447,39 @@ class RunCoordinator:
             await self._execution_registry.accept(root_execution)
             async with self._lock:
                 self._runs[command.thread_id] = run
+            if trace_context is not None:
+                trace_context.recorder.end_span(
+                    accept_span,
+                    attributes={**accept_attributes, "outcome": "accepted"},
+                )
             run.task = asyncio.create_task(
                 self._execute(run),
                 name=f"harness-run-{command.run_id}",
             )
             reservation_transferred = True
+            trace_transferred = True
             return RunExecution(command.ref, owner, True, self._read_events(run))
+        except BaseException as exc:
+            if trace_context is not None and not trace_transferred:
+                status = (
+                    TraceStatus.CANCELLED
+                    if isinstance(exc, asyncio.CancelledError)
+                    else TraceStatus.FAILED
+                )
+                trace_context.recorder.end_span(
+                    accept_span,
+                    status,
+                    attributes={**accept_attributes, "outcome": status.value.lower()},
+                    error=exc,
+                )
+                trace_context.recorder.end_trace(status, error=exc)
+            raise
         finally:
+            current_run_usage.reset(usage_token)
+            if preparation_token is not None:
+                from harness_agent.tracing.context import _reset_span
+
+                _reset_span(preparation_token)
             if preparation is not None and not reservation_transferred:
                 await self._release_snapshot_reservation(preparation)
             async with self._lock:
@@ -1652,6 +1807,18 @@ class RunCoordinator:
         return ComposeRunAdapter(services)
 
     async def _execute(self, run: RunState) -> None:
+        """执行阶段显式绑定这次 Run 的 trace 与用量收集器，不依赖 create_task 继承。"""
+        token = current_run_usage.set(run.usage_collector)
+        try:
+            if run.trace_context is None:
+                await self._execute_bound(run)
+                return
+            with use_trace(run.trace_context):
+                await self._execute_bound(run)
+        finally:
+            current_run_usage.reset(token)
+
+    async def _execute_bound(self, run: RunState) -> None:
         """后台异步驱动一次 AI 对话执行。
 
         【执行流程】：
@@ -1790,7 +1957,44 @@ class RunCoordinator:
             async with self._lock:
                 if self._runs.get(run.ref.thread_id) is run:
                     self._runs.pop(run.ref.thread_id, None)
+            self._complete_trace(run)
             run.events.put_nowait(None)
+
+    def _complete_trace(self, run: RunState) -> None:
+        """资源与持久化收尾后把终态并入根记录，不再创建记账节点。"""
+        context = run.trace_context
+        if context is None:
+            return
+        status = {
+            "completed": TraceStatus.SUCCESS,
+            "cancelled": TraceStatus.CANCELLED,
+        }.get(run.status, TraceStatus.FAILED)
+        attributes: dict[str, object] = {"status": run.status}
+        if run.completion is not None:
+            attributes["run_duration_ms"] = run.completion.duration_ms
+            # 根节点与回答共用已冻结用量，不再累计 Trace span 得出第二份总数。
+            usage: dict[str, object] = dict(run.completion.usage)
+            completion_context = getattr(run.completion, "context", None)
+            if isinstance(completion_context, Mapping):
+                usage_detail = completion_context.get("usage_detail")
+                if isinstance(usage_detail, Mapping):
+                    usage = dict(usage_detail)
+            attributes["usage"] = usage
+            input_tokens, cached_tokens = usage.get("input_tokens"), usage.get("cached_tokens")
+            attributes["cache_hit_ratio"] = (
+                cached_tokens / input_tokens
+                if usage.get("input_complete") is True
+                and type(input_tokens) is int
+                and input_tokens > 0
+                and type(cached_tokens) is int
+                else None
+            )
+        error = None
+        if status == TraceStatus.FAILED and run.completion is not None and run.completion.error:
+            error = RunError(str(run.completion.error.get("code") or "RUN_FAILED"))
+        # 显式绑定 RunState 中的上下文，避免依赖创建后台任务时的偶然继承。
+        with use_trace(context):
+            context.recorder.end_trace(status, attributes=attributes, error=error)
 
     async def _finish_after_goal_reconcile(
         self,
@@ -1805,9 +2009,29 @@ class RunCoordinator:
             run.goal_terminal_reconciled = True
             await self._goal_terminal_reconciler(run, self._lifecycle_port, status)
         if status == "completed":
+            stream_session = getattr(run, "stream_session", None)
+            collector = getattr(run, "usage_collector", None) or getattr(
+                stream_session, "usage_collector", None
+            )
+            frozen_detail: dict[str, object] | None = None
+            if collector is not None and getattr(collector, "_requests", None):
+                frozen_detail = dict(collector.freeze())
+            raw_run_usage = getattr(run, "usage", None)
+            usage_map = raw_run_usage if isinstance(raw_run_usage, Mapping) else {}
+            wire_usage: dict[str, int] = {
+                "input_tokens": int(usage_map.get("input_tokens") or 0),
+                "output_tokens": int(usage_map.get("output_tokens") or 0),
+            }
+            cached_val = usage_map.get("cached_tokens")
+            if isinstance(cached_val, int) and not isinstance(cached_val, bool) and cached_val >= 0:
+                wire_usage["cached_tokens"] = cached_val
+            context_payload: dict[str, object] = dict(getattr(run, "context_summary", None) or {})
+            if frozen_detail is not None:
+                context_payload["usage_detail"] = frozen_detail
             payload = {
                 **payload,
-                "context": dict(run.context_summary),
+                "usage": wire_usage,
+                "context": context_payload,
             }
         self._finish(run, status, payload)
 
@@ -2244,13 +2468,23 @@ class RunCoordinator:
                 async with self._lock:
                     run.status = "interacting"
                     run.pending_interactions.add(spec.request_id)
+                wait_span, trace_started = _begin_interaction_wait(run, spec, tool=tool_name)
+                trust_result: InteractionResult | None = None
+                trust_error: BaseException | None = None
                 try:
-                    result = await self._interaction_port.request(run.owner, run.ref, spec)
+                    trust_result = await self._interaction_port.request(run.owner, run.ref, spec)
+                except BaseException as exc:
+                    trust_error = exc
+                    raise
                 finally:
                     async with self._lock:
                         run.pending_interactions.discard(spec.request_id)
                         if run.completion is None and not run.cancel_requested:
                             run.status = "running"
+                    _end_interaction_wait(
+                        run, wait_span, trace_started, result=trust_result, error=trust_error
+                    )
+                result = trust_result
                 self._emit(
                     run,
                     INTERACTION_RESOLVED,
@@ -2313,13 +2547,27 @@ class RunCoordinator:
             async with self._lock:
                 run.status = "interacting"
                 run.pending_interactions.add(spec.request_id)
+            wait_span, trace_started = _begin_interaction_wait(run, spec, tool=tool_name)
+            approval_result: InteractionResult | None = None
+            approval_error: BaseException | None = None
             try:
-                result = await self._interaction_port.request(run.owner, run.ref, spec)
+                approval_result = await self._interaction_port.request(run.owner, run.ref, spec)
+            except BaseException as exc:
+                approval_error = exc
+                raise
             finally:
                 async with self._lock:
                     run.pending_interactions.discard(spec.request_id)
                     if run.completion is None and not run.cancel_requested:
                         run.status = "running"
+                _end_interaction_wait(
+                    run,
+                    wait_span,
+                    trace_started,
+                    result=approval_result,
+                    error=approval_error,
+                )
+            result = approval_result
             self._emit(
                 run,
                 INTERACTION_RESOLVED,

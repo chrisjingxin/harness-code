@@ -53,6 +53,14 @@ function deterministicAccountId(userNo: string): string {
   return createHash("sha256").update(`workbench-web:${userNo}`).digest("hex").slice(0, 32)
 }
 
+/** 未配置企业后端 `WORKBENCH_SERVICE_ORIGIN` 时自动生效的纯本地默认用户（满足 32 位十六进制账号存储约束）。 */
+export const DEFAULT_LOCAL_WEB_USER: PersonalAccountProfile = {
+  id: deterministicAccountId("local"),
+  userNo: "local",
+  userName: "本机用户",
+  photo: "",
+}
+
 function normalizeProfile(raw: Record<string, unknown>): PersonalAccountProfile | null {
   const id = typeof raw.id === "string" ? raw.id : null
   const userNo = typeof raw.userNo === "string" ? raw.userNo : null
@@ -101,18 +109,20 @@ export class WebPersonalAuthService implements PersonalAuthPort, LocalIdentityPr
       await this.refreshIdentity().catch(() => {})
       return
     }
+    let resolvedUser: PersonalAccountProfile = DEFAULT_LOCAL_WEB_USER
     try {
       const raw = await readFile(this.#authFilePath, "utf8")
       const parsed = JSON.parse(raw) as Partial<PersistedWebAuth>
       const profile = parsed.activeUser && typeof parsed.activeUser === "object"
         ? normalizeProfile(parsed.activeUser as unknown as Record<string, unknown>)
         : null
-      if (profile) {
-        this.#setState({ status: "signedIn", user: profile }, true)
+      if (profile && /^[0-9a-f]{32}$/.test(profile.id)) {
+        resolvedUser = profile
       }
     } catch {
-      // 首次启动尚无登录缓存，维持 signedOut。
+      // 纯本地单机模式首次启动无需人工登录，直接使用固定本机默认身份进入工作台。
     }
+    this.#setState({ status: "signedIn", user: resolvedUser, standaloneLocal: true }, true)
   }
 
   personalIdentity(): LocalIdentitySnapshot | null {
@@ -201,16 +211,18 @@ export class WebPersonalAuthService implements PersonalAuthPort, LocalIdentityPr
     }
 
     const matched = BUILTIN_ENTERPRISE_USERS.find(item => item.userNo === trimmed)
-    const user: PersonalAccountProfile = matched ?? {
-      id: deterministicAccountId(trimmed),
-      userNo: trimmed,
-      userName: trimmed,
-      photo: "",
-      orgId: "00000000000000000000000000000001",
-      orgNo: "enterprise",
-      orgName: "企业个人工作台",
-    }
-    this.#setState({ status: "signedIn", user }, true)
+    const user: PersonalAccountProfile = trimmed === DEFAULT_LOCAL_WEB_USER.userNo
+      ? DEFAULT_LOCAL_WEB_USER
+      : matched ?? {
+          id: deterministicAccountId(trimmed),
+          userNo: trimmed,
+          userName: trimmed,
+          photo: "",
+          orgId: "00000000000000000000000000000001",
+          orgNo: "enterprise",
+          orgName: "企业个人工作台",
+        }
+    this.#setState({ status: "signedIn", user, standaloneLocal: true }, true)
     await this.#persistStandaloneUser(user)
     return localOk(user)
   }
@@ -224,8 +236,8 @@ export class WebPersonalAuthService implements PersonalAuthPort, LocalIdentityPr
       return localOk(null)
     }
 
-    this.#setState({ status: "signedOut" }, true)
     await this.#persistStandaloneUser(null)
+    this.#setState({ status: "signedIn", user: DEFAULT_LOCAL_WEB_USER, standaloneLocal: true }, true)
     return localOk(null)
   }
 

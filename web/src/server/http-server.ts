@@ -10,7 +10,7 @@ import { readFile, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { extname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { harnessAcpDescriptor, harnessMetaAdapter } from "@workbench/harness-acp"
+import { harnessAcpDescriptor, harnessMetaAdapter, resolveHarnessTraceRootDir } from "@workbench/harness-acp"
 import {
   acquireDataDirLock,
   createLocalExecutionCoordinator,
@@ -22,6 +22,7 @@ import {
   LocalConversationStore,
   LocalDirectoryService,
   LocalImageStore,
+  LocalTraceService,
   PersonalStore,
   type PersonalRpcMethod,
   type PersonalServerEvent,
@@ -148,6 +149,11 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
     const localDirectory = new LocalDirectoryService(() => authService.personalIdentity()?.accountId ?? null)
     const images = new LocalImageStore(join(dataDir, "local-images"))
     const fsBrowser = createLocalFsBrowser()
+    const traceService = new LocalTraceService({
+      traceRootDir: resolveHarnessTraceRootDir(env),
+      identity: authService,
+      localConversations,
+    })
 
     const sseClients = new Set<ServerResponse>()
     const broadcastEvent = (event: PersonalServerEvent): void => {
@@ -196,6 +202,9 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
     const stopConvSub = localConversations.subscribeChanges(({ conversationId }) => {
       broadcastEvent({ event: "localConversations:changed", payload: { conversationId } })
     })
+    const stopTraceSub = traceService.subscribe(payload => {
+      broadcastEvent({ event: "trace:updated", payload })
+    })
 
     const dispatch = createPersonalRpcDispatcher({
       auth: authService,
@@ -205,6 +214,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
       localDirectory,
       personal,
       fsBrowser,
+      trace: traceService,
       revealPath: revealLocalDirectory,
     })
 
@@ -394,6 +404,8 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
         clearInterval(heartbeat)
         stopAuthSub()
         stopConvSub()
+        stopTraceSub()
+        traceService.close()
         for (const client of [...sseClients]) {
           try { client.end() } catch { /* ignore */ }
         }

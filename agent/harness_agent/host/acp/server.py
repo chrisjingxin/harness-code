@@ -929,31 +929,167 @@ class AcpServer:
                     self._elicitation.cancel_run(tracked)
             self._finish_request()
         self._log_request("session/prompt", started)
-        response = self._prompt_response(outcome, session)
+        final_run_id = tracked_runs[-1] if tracked_runs else None
+        response = self._prompt_response(outcome, session, run_id=final_run_id)
         if command_meta_payload is not None and self._ext.commands:
             merged = merge_harness_meta(response.field_meta, command_meta(command_meta_payload))
             response = response.model_copy(update={"field_meta": merged})
         return response
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """已协商的追发只可投递给发起请求时对应的活动轮次。"""
-        if method != "harnessCode/steer" or not self._ext.steering:
-            raise RequestError.method_not_found(method)
-        session_id, turn_id, request_id, text = (params.get(key) for key in ("sessionId", "turnId", "requestId", "text"))
-        if (not isinstance(session_id, str) or not isinstance(turn_id, str)
-            or not isinstance(request_id, str) or not _STEERING_ID.fullmatch(request_id)
-            or not isinstance(text, str) or len(text) > 16_384 or not text.strip()
-            or re.search(r"[\ud800-\udfff]", text)
-            or len(text.encode("utf-8")) > 32_768
-            or re.match(r"/[A-Za-z][A-Za-z0-9_-]*(?:\s|$)", text.lstrip())):
-            raise RequestError(-32602, "INVALID_STEERING_MESSAGE")
-        await self._ready()
-        session = self._sessions.get(session_id)
-        active = session.run if session is not None and not session.cancel_requested else None
-        steering = active.steering if active is not None else None
-        if steering is None or steering.turn_id != turn_id or not await steering.submit(request_id, text):
-            raise RequestError(-32002, "STEERING_TURN_UNAVAILABLE")
-        return {"requestId": request_id}
+        """分发已协商的 Harness 专有 ACP 扩展请求（追发、只读运行态快照、历史轮次分叉）。"""
+        if method == "harnessCode/steer" and self._ext.steering:
+            session_id, turn_id, request_id, text = (
+                params.get(key) for key in ("sessionId", "turnId", "requestId", "text")
+            )
+            if (
+                not isinstance(session_id, str)
+                or not isinstance(turn_id, str)
+                or not isinstance(request_id, str)
+                or not _STEERING_ID.fullmatch(request_id)
+                or not isinstance(text, str)
+                or len(text) > 16_384
+                or not text.strip()
+                or re.search(r"[\ud800-\udfff]", text)
+                or len(text.encode("utf-8")) > 32_768
+                or re.match(r"/[A-Za-z][A-Za-z0-9_-]*(?:\s|$)", text.lstrip())
+            ):
+                raise RequestError(-32602, "INVALID_STEERING_MESSAGE")
+            await self._ready()
+            session = self._sessions.get(session_id)
+            active = session.run if session is not None and not session.cancel_requested else None
+            steering = active.steering if active is not None else None
+            if steering is None or steering.turn_id != turn_id or not await steering.submit(request_id, text):
+                raise RequestError(-32002, "STEERING_TURN_UNAVAILABLE")
+            return {"requestId": request_id}
+
+        if method == "harnessCode/inspect" and self._ext.inspect:
+            started = time.monotonic()
+            await self._ready()
+            connection = self._require_connection()
+            if self._closing:
+                raise RequestError(-32603, "SHUTTING_DOWN", {"code": "SHUTTING_DOWN"})
+            raw_session_id = params.get("sessionId")
+            if raw_session_id is not None and (
+                not isinstance(raw_session_id, str) or not raw_session_id.strip()
+            ):
+                raise RequestError(
+                    -32602,
+                    "INVALID_INSPECT_PARAMS",
+                    {"code": "INVALID_INSPECT_PARAMS", "retryable": False},
+                )
+            session_id = raw_session_id.strip() if isinstance(raw_session_id, str) else None
+            try:
+                snapshot = await self._host.inspect_runtime(connection, session_id)
+            except BaseException as exc:
+                startup_error = await self._current_startup_error()
+                self._log_failure(
+                    "_harnessCode/inspect", started, "inspect_runtime", exc, "INSPECT_FAILED"
+                )
+                raise to_request_error(exc, startup_error=startup_error) from exc
+            session_state = self._sessions.get(session_id) if session_id else None
+            session_facts: dict[str, object] | None = None
+            if session_state is not None:
+                session_facts = {
+                    "session_id": session_state.session_id,
+                    "approval_mode": session_state.approval_mode,
+                    "workflow": session_state.workflow,
+                    "selected_model_id": session_state.model_id,
+                    "busy": session_state.busy,
+                }
+            self._log_request("_harnessCode/inspect", started)
+            return {
+                **snapshot,
+                "session": session_facts,
+            }
+
+        if method == "harnessCode/fork" and self._ext.fork:
+            started = time.monotonic()
+            await self._ready()
+            connection = self._require_connection()
+            if self._closing:
+                raise RequestError(-32603, "SHUTTING_DOWN", {"code": "SHUTTING_DOWN"})
+            source_session_id = params.get("sourceSessionId")
+            target_session_id = params.get("targetSessionId")
+            raw_cutoff = (
+                params.get("sourceRecordId")
+                or params.get("sourceRunId")
+                or params.get("sourceTurnId")
+            )
+            if (
+                not isinstance(source_session_id, str)
+                or not source_session_id.strip()
+                or not isinstance(target_session_id, str)
+                or not _STEERING_ID.fullmatch(target_session_id.strip())
+                or not isinstance(raw_cutoff, str)
+                or not raw_cutoff.strip()
+            ):
+                raise RequestError(
+                    -32602,
+                    "INVALID_FORK_PARAMS",
+                    {"code": "INVALID_FORK_PARAMS", "retryable": False},
+                )
+            src_id = source_session_id.strip()
+            dst_id = target_session_id.strip()
+            cutoff_id = raw_cutoff.strip()
+            if src_id == dst_id:
+                raise RequestError(
+                    -32603,
+                    "THREAD_FORK_TARGET_CONFLICT",
+                    {"code": "THREAD_FORK_TARGET_CONFLICT", "retryable": False},
+                )
+            active_session = self._sessions.get(src_id)
+            if active_session is not None and active_session.busy:
+                raise RequestError(
+                    -32603,
+                    "THREAD_BUSY",
+                    {"code": "THREAD_BUSY", "retryable": True},
+                )
+            try:
+                forked = await self._host.fork_thread(connection, src_id, cutoff_id, dst_id)
+            except ThreadPersistenceError as exc:
+                code = str(exc)
+                self._log_failure("_harnessCode/fork", started, "fork_thread", exc, code)
+                if code == "THREAD_NOT_FOUND":
+                    raise RequestError.resource_not_found(src_id) from exc
+                if code == "INVALID_FORK_POINT":
+                    raise RequestError(
+                        -32602,
+                        "INVALID_FORK_POINT",
+                        {"code": "INVALID_FORK_POINT", "retryable": False},
+                    ) from exc
+                if code in {"THREAD_FORK_TARGET_CONFLICT", "FORK_HISTORY_UNAVAILABLE"}:
+                    raise RequestError(
+                        -32603,
+                        code,
+                        {"code": code, "retryable": False},
+                    ) from exc
+                raise to_request_error(exc, startup_error=None) from exc
+            except RunError as exc:
+                self._log_failure("_harnessCode/fork", started, "fork_thread", exc, exc.code)
+                if exc.code == "THREAD_BUSY":
+                    raise RequestError(
+                        -32603,
+                        "THREAD_BUSY",
+                        {"code": "THREAD_BUSY", "retryable": True},
+                    ) from exc
+                raise to_request_error(exc, startup_error=None) from exc
+            except BaseException as exc:
+                startup_error = await self._current_startup_error()
+                self._log_failure("_harnessCode/fork", started, "fork_thread", exc, "FORK_FAILED")
+                raise to_request_error(exc, startup_error=startup_error) from exc
+
+            self._log_request("_harnessCode/fork", started)
+            return {
+                "sessionId": dst_id,
+                "created": bool(forked.get("created")),
+                "sourceSessionId": str(forked.get("source_thread_id") or src_id),
+                "sourceRunId": str(forked.get("source_run_id") or ""),
+                "sourceRecordId": str(forked.get("source_record_id") or ""),
+                "thread": forked.get("thread"),
+            }
+
+        raise RequestError.method_not_found(method)
 
     async def set_session_mode(
         self, session_id: str, mode_id: str, **kwargs: object
@@ -1937,16 +2073,31 @@ class AcpServer:
             **({"field_meta": response_meta} if response_meta else {}),
         )
 
-    def _prompt_response(self, outcome: RunOutcome, session: _Session) -> PromptResponse:
+    def _prompt_response(
+        self,
+        outcome: RunOutcome,
+        session: _Session,
+        *,
+        run_id: str | None = None,
+    ) -> PromptResponse:
         """把 Run 终态映射成 ACP 响应；失败时抛 `RequestError`。"""
         if outcome.kind == "completed":
             usage = _prompt_usage(outcome.summary)
             if self._ext.run_summary and outcome.summary:
-                # 只有声明了 runSummary 的客户端才拿得到运行摘要。标准 usage 始终带上。
+                # 只有声明了 runSummary 的客户端才拿得到运行摘要；带上权威 run_id 供历史轮次分叉定位。
+                summary_payload: dict[str, object] = dict(outcome.summary)
+                if run_id:
+                    summary_payload["run_id"] = run_id
                 return PromptResponse(
                     stop_reason="end_turn",
                     usage=usage,
-                    field_meta=run_meta(outcome.summary),
+                    field_meta=run_meta(summary_payload),
+                )
+            if self._ext.fork and run_id:
+                return PromptResponse(
+                    stop_reason="end_turn",
+                    usage=usage,
+                    field_meta=run_meta({"run_id": run_id}),
                 )
             return PromptResponse(stop_reason="end_turn", usage=usage)
         if outcome.kind == "cancelled" or session.cancel_requested:

@@ -446,6 +446,15 @@ def _migration_column_contracts(
             _MigrationColumnContract("tasks_json", "TEXT", 1, None, 0),
             _MigrationColumnContract("terminal_count", "INTEGER", 1, None, 0),
         ),
+        "harness_thread_forks": (
+            _MigrationColumnContract("project_fingerprint", "TEXT", 1, None, 1),
+            _MigrationColumnContract("target_thread_id", "TEXT", 1, None, 2),
+            _MigrationColumnContract("source_thread_id", "TEXT", 1, None, 0),
+            _MigrationColumnContract("source_run_id", "TEXT", 1, None, 0),
+            _MigrationColumnContract("source_record_id", "TEXT", 1, None, 0),
+            _MigrationColumnContract("cutoff_sequence", "INTEGER", 1, None, 0),
+            _MigrationColumnContract("created_at_ms", "INTEGER", 1, None, 0),
+        ),
     }
     if table_name == "harness_prompt_epochs":
         prompt_columns = (
@@ -735,6 +744,19 @@ def _migration_table_sql_contract(
                                  PRIMARY KEY (project_fingerprint, run_id)
                              )
                              """,
+        "harness_thread_forks": """
+                                CREATE TABLE harness_thread_forks
+                                (
+                                    project_fingerprint TEXT    NOT NULL,
+                                    target_thread_id    TEXT    NOT NULL,
+                                    source_thread_id    TEXT    NOT NULL,
+                                    source_run_id       TEXT    NOT NULL,
+                                    source_record_id    TEXT    NOT NULL,
+                                    cutoff_sequence     INTEGER NOT NULL,
+                                    created_at_ms       INTEGER NOT NULL,
+                                    PRIMARY KEY (project_fingerprint, target_thread_id)
+                                )
+                                """,
     }
     if table_name == "harness_prompt_epochs":
         prefix = (
@@ -892,6 +914,7 @@ def _migration_validate_legacy_source_schema_sync(
     # Team 状态表由 TeamStateStore 在较新的扩展分支中提前创建；它不改变
     # Thread schema 版本，但迁移时必须作为已知用户数据原样保留。
     allowed_tables.add("harness_team_runs")
+    allowed_tables.add("harness_thread_forks")
     # Compose 审计表由 v12 迁移创建；降级测试库或新版本库被误标旧版本时
     # 必须按已知扩展对象保留，而不是当成未知表拒绝。
     allowed_tables.add("harness_compose_runs")
@@ -937,6 +960,8 @@ def _migration_validate_legacy_source_schema_sync(
         _migration_validate_table_contract_sync(connection, "harness_prompt_epochs", prompt_version)
     if "harness_team_runs" in actual_tables:
         _migration_validate_table_contract_sync(connection, "harness_team_runs", source_version)
+    if "harness_thread_forks" in actual_tables:
+        _migration_validate_table_contract_sync(connection, "harness_thread_forks", source_version)
     for table_name in required:
         _migration_validate_table_contract_sync(connection, table_name, source_version)
 
@@ -4030,9 +4055,21 @@ class ThreadPersistence:
         self._ensure_open()
         if outcome not in {"completed", "failed", "cancelled"}:
             raise ThreadPersistenceError("RUN_SUMMARY_OUTCOME_INVALID")
-        from harness_agent.protocol.runtime import validate_ref
-        value = {"run_id": run_id, "outcome": outcome, "usage": dict(usage), "duration_ms": duration_ms}
-        validate_ref("#/$defs/runSummary", value)
+        if (
+            not isinstance(run_id, str)
+            or not run_id
+            or isinstance(duration_ms, bool)
+            or not isinstance(duration_ms, int)
+            or duration_ms < 0
+        ):
+            raise ThreadPersistenceError("RUN_SUMMARY_INVALID")
+        usage_dict = dict(usage)
+        for token_key in ("input_tokens", "output_tokens", "cached_tokens"):
+            if token_key in usage_dict and usage_dict[token_key] is not None:
+                val = usage_dict[token_key]
+                if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                    raise ThreadPersistenceError("RUN_SUMMARY_USAGE_INVALID")
+        value = {"run_id": run_id, "outcome": outcome, "usage": usage_dict, "duration_ms": duration_ms}
         summary = _strict_json(value)
         async with observe_transaction(self._lock, self._connection):
             try:
@@ -4080,6 +4117,715 @@ class ThreadPersistence:
             rows = await cursor.fetchall()
             await cursor.close()
         return [json.loads(row[0]) for row in rows]
+
+    async def _ensure_thread_forks_table_in_transaction(self) -> None:
+        """在当前写事务中按标准契约确保分叉溯源表存在。"""
+        await self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS harness_thread_forks
+            (
+                project_fingerprint TEXT    NOT NULL,
+                target_thread_id    TEXT    NOT NULL,
+                source_thread_id    TEXT    NOT NULL,
+                source_run_id       TEXT    NOT NULL,
+                source_record_id    TEXT    NOT NULL,
+                cutoff_sequence     INTEGER NOT NULL,
+                created_at_ms       INTEGER NOT NULL,
+                PRIMARY KEY (project_fingerprint, target_thread_id)
+            )
+            """
+        )
+
+    async def get_thread_fork_origin(self, thread_id: str) -> dict[str, object] | None:
+        """查询指定 Thread 的分叉来源元数据；普通新建会话返回 None。"""
+        self._ensure_open()
+        async with self._lock:
+            if not await self._table_exists("harness_thread_forks"):
+                return None
+            cursor = await self._connection.execute(
+                """
+                SELECT source_thread_id,
+                       source_run_id,
+                       source_record_id,
+                       cutoff_sequence,
+                       created_at_ms
+                FROM harness_thread_forks
+                WHERE project_fingerprint = ?
+                  AND target_thread_id = ?
+                """,
+                (self._project_fingerprint, thread_id),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        if row is None:
+            return None
+        return {
+            "source_thread_id": str(row["source_thread_id"]),
+            "source_run_id": str(row["source_run_id"]),
+            "source_record_id": str(row["source_record_id"]),
+            "cutoff_sequence": int(row["cutoff_sequence"]),
+            "created_at_ms": int(row["created_at_ms"]),
+        }
+
+    async def fork_thread(
+        self,
+        source_thread_id: str,
+        source_cutoff_id: str,
+        target_thread_id: str,
+    ) -> dict[str, object]:
+        """从已完成顶层历史轮次单事务幂等分叉出独立新 Thread。
+
+        【核心不变量】
+        1. 单事务原子性：新会话索引、截止点以内的规范 Transcript、引用的 Artifact 副本、
+           关联的 Run 终态/模型绑定以及分叉来源记录在同一个 IMMEDIATE 事务中提交。
+        2. 彻底隔离：不复制也不引用源会话的 LangGraph checkpoint、压缩检查点、上下文摘要、
+           `kind='context'` 压缩痕迹或截止点之后的任何轮次；Artifact 生成新会话作用域副本，
+           即使源会话后续被删除，分叉会话仍可独立打开与继续对话。
+        3. 幂等重试：相同 `(source_thread_id, source_cutoff_id, target_thread_id)` 重复请求
+           直接返回已建好的目标会话；不同来源或已存在的普通会话占用 `target_thread_id`
+           时拒绝并抛出 `THREAD_FORK_TARGET_CONFLICT`。
+        """
+        self._ensure_open()
+        src_id = source_thread_id.strip() if isinstance(source_thread_id, str) else ""
+        cutoff_key = source_cutoff_id.strip() if isinstance(source_cutoff_id, str) else ""
+        dst_id = target_thread_id.strip() if isinstance(target_thread_id, str) else ""
+        if not src_id or not cutoff_key or not dst_id:
+            raise ThreadPersistenceError("INVALID_FORK_POINT")
+        if src_id == dst_id:
+            raise ThreadPersistenceError("THREAD_FORK_TARGET_CONFLICT")
+
+        from harness_agent.threads.context_projection import validate_atomic_message_groups
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+        project = self._project_fingerprint
+        async with observe_transaction(self._lock, self._connection):
+            await self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                await self._ensure_thread_forks_table_in_transaction()
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT source_thread_id,
+                           source_run_id,
+                           source_record_id,
+                           cutoff_sequence,
+                           created_at_ms
+                    FROM harness_thread_forks
+                    WHERE project_fingerprint = ?
+                      AND target_thread_id = ?
+                    """,
+                    (project, dst_id),
+                )
+                existing_fork = await cursor.fetchone()
+                await cursor.close()
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT thread_id,
+                           created_at_ms,
+                           updated_at_ms,
+                           first_message,
+                           latest_message,
+                           message_count,
+                           title
+                    FROM harness_threads
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, dst_id),
+                )
+                existing_target = await cursor.fetchone()
+                await cursor.close()
+
+                if existing_fork is not None:
+                    matched_source = str(existing_fork["source_thread_id"]) == src_id
+                    matched_cutoff = cutoff_key in {
+                        str(existing_fork["source_record_id"]),
+                        str(existing_fork["source_run_id"]),
+                    }
+                    if matched_source and matched_cutoff and existing_target is not None:
+                        summary = _summary(existing_target)
+                        await self._connection.commit()
+                        return {
+                            "created": False,
+                            "thread": summary,
+                            "source_thread_id": src_id,
+                            "source_run_id": str(existing_fork["source_run_id"]),
+                            "source_record_id": str(existing_fork["source_record_id"]),
+                        }
+                    raise ThreadPersistenceError("THREAD_FORK_TARGET_CONFLICT")
+
+                if existing_target is not None:
+                    raise ThreadPersistenceError("THREAD_FORK_TARGET_CONFLICT")
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT thread_id,
+                           created_at_ms,
+                           updated_at_ms,
+                           first_message,
+                           latest_message,
+                           message_count,
+                           title
+                    FROM harness_threads
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, src_id),
+                )
+                source_row = await cursor.fetchone()
+                await cursor.close()
+                if source_row is None:
+                    raise ThreadPersistenceError("THREAD_NOT_FOUND")
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT legacy_incomplete_history
+                    FROM harness_thread_history_metadata
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, src_id),
+                )
+                history_meta = await cursor.fetchone()
+                await cursor.close()
+                if history_meta is not None and bool(history_meta["legacy_incomplete_history"]):
+                    raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+
+                all_records = await self._load_transcript_in_transaction(src_id)
+                if not all_records:
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                # 若源会话处于尚未落定的对话回退状态（非仅代码回退），被回退点之后的轮次不可作为分叉源。
+                visible_records = list(all_records)
+                cursor = await self._connection.execute(
+                    """
+                    SELECT reverted_turn_id, undo_mode
+                    FROM harness_thread_revert_state
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, src_id),
+                )
+                revert_row = await cursor.fetchone()
+                await cursor.close()
+                if revert_row is not None and str(revert_row["undo_mode"]) != "code":
+                    reverted_turn_id = str(revert_row["reverted_turn_id"])
+                    reverted_user = next(
+                        (rec for rec in visible_records if rec.record_id == reverted_turn_id),
+                        None,
+                    )
+                    if reverted_user is not None:
+                        if reverted_user.run_id:
+                            max_seq = max(
+                                rec.sequence
+                                for rec in visible_records
+                                if rec.run_id == reverted_user.run_id
+                            )
+                        else:
+                            max_seq = reverted_user.sequence
+                        visible_records = [
+                            rec for rec in visible_records if rec.sequence <= max_seq
+                        ]
+
+                cutoff_record = next(
+                    (rec for rec in visible_records if rec.record_id == cutoff_key),
+                    None,
+                )
+                if cutoff_record is None:
+                    matching_run_records = [
+                        rec
+                        for rec in visible_records
+                        if rec.run_id == cutoff_key and rec.kind != "context"
+                    ]
+                    if matching_run_records:
+                        cutoff_record = matching_run_records[-1]
+
+                if cutoff_record is None or not cutoff_record.run_id:
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                expected_root_exec = _root_execution_id(cutoff_record.run_id)
+                if cutoff_record.execution_id not in {None, expected_root_exec}:
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+                if cutoff_record.kind != "assistant":
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+                if cutoff_record.payload.get("tool_calls"):
+                    # 携带 tool_calls 的中间助手记录不是一轮对话的完成终态。
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                run_non_context = [
+                    rec
+                    for rec in visible_records
+                    if rec.run_id == cutoff_record.run_id and rec.kind != "context"
+                ]
+                if not run_non_context or run_non_context[-1].record_id != cutoff_record.record_id:
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT terminal_summary
+                    FROM harness_run_execution_bindings
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                      AND run_id = ?
+                    """,
+                    (project, src_id, cutoff_record.run_id),
+                )
+                cutoff_binding_row = await cursor.fetchone()
+                await cursor.close()
+                if cutoff_binding_row is not None and cutoff_binding_row["terminal_summary"] is not None:
+                    try:
+                        parsed_terminal = strict_json_loads(
+                            str(cutoff_binding_row["terminal_summary"])
+                        )
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE") from exc
+                    if (
+                        not isinstance(parsed_terminal, Mapping)
+                        or parsed_terminal.get("outcome") != "completed"
+                    ):
+                        raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                copied_records = [
+                    rec
+                    for rec in visible_records
+                    if rec.sequence <= cutoff_record.sequence and rec.kind != "context"
+                ]
+                if not copied_records or copied_records[0].kind != "user":
+                    raise ThreadPersistenceError("INVALID_FORK_POINT")
+
+                # 构造用于校验配对完整性的消息序列，并读取所有被引用的大型工具原文与虚拟历史归档。
+                validation_messages: list[Any] = []
+                prepared_rows: list[tuple[TranscriptRecord, dict[str, object], str | None]] = []
+                copied_virtual_artifacts: set[str] = set()
+
+                for rec in copied_records:
+                    payload_copy: dict[str, object] = dict(rec.payload)
+                    new_artifact_id: str | None = None
+                    full_text = _payload_content(payload_copy)
+
+                    if rec.artifact_id is not None:
+                        cursor = await self._connection.execute(
+                            """
+                            SELECT kind,
+                                   content,
+                                   source_start,
+                                   source_end,
+                                   content_sha256,
+                                   byte_length
+                            FROM harness_context_artifacts
+                            WHERE project_fingerprint = ?
+                              AND thread_id = ?
+                              AND artifact_id = ?
+                            """,
+                            (project, src_id, rec.artifact_id),
+                        )
+                        artifact_row = await cursor.fetchone()
+                        await cursor.close()
+                        if artifact_row is None:
+                            raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+                        full_text = str(artifact_row["content"])
+                        content_bytes = full_text.encode("utf-8")
+                        sha = (
+                            str(artifact_row["content_sha256"])
+                            if artifact_row["content_sha256"]
+                            else hashlib.sha256(content_bytes).hexdigest()
+                        )
+                        byte_len = (
+                            int(artifact_row["byte_length"])
+                            if artifact_row["byte_length"]
+                            else len(content_bytes)
+                        )
+                        new_artifact_id = _transcript_artifact_id(
+                            project,
+                            dst_id,
+                            rec.record_id,
+                        )
+                        await self._insert_transcript_artifact_in_transaction(
+                            thread_id=dst_id,
+                            artifact_id=new_artifact_id,
+                            kind=str(artifact_row["kind"] or "transcript-tool"),
+                            content=full_text,
+                            source_start=int(artifact_row["source_start"]),
+                            source_end=int(artifact_row["source_end"]),
+                            content_sha256=sha,
+                            byte_length=byte_len,
+                            project_fingerprint=project,
+                        )
+                        payload_copy["artifact_id"] = new_artifact_id
+
+                    if rec.kind == "user":
+                        validation_messages.append(
+                            HumanMessage(content=full_text, id=rec.record_id)
+                        )
+                    elif rec.kind == "assistant":
+                        raw_calls = payload_copy.get("tool_calls")
+                        normalized_calls: list[dict[str, Any]] = []
+                        if isinstance(raw_calls, (list, tuple)):
+                            for call in raw_calls:
+                                if not isinstance(call, Mapping):
+                                    raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+                                call_id = call.get("id")
+                                call_name = call.get("name")
+                                call_args = call.get("args")
+                                if (
+                                    not isinstance(call_id, str)
+                                    or not call_id
+                                    or not isinstance(call_name, str)
+                                    or not call_name
+                                    or not isinstance(call_args, Mapping)
+                                ):
+                                    raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+                                normalized_calls.append(
+                                    {
+                                        "id": call_id,
+                                        "name": call_name,
+                                        "args": dict(call_args),
+                                        "type": "tool_call",
+                                    }
+                                )
+                        validation_messages.append(
+                            AIMessage(
+                                content=full_text,
+                                tool_calls=normalized_calls,
+                                id=rec.record_id,
+                            )
+                        )
+                    elif rec.kind == "tool":
+                        tool_call_id = payload_copy.get("tool_call_id")
+                        tool_name = payload_copy.get("name")
+                        tool_status = payload_copy.get("status", "success")
+                        if (
+                            not isinstance(tool_call_id, str)
+                            or not tool_call_id
+                            or not isinstance(tool_name, str)
+                            or not tool_name
+                            or tool_status not in {"success", "error"}
+                        ):
+                            raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+                        validation_messages.append(
+                            ToolMessage(
+                                content=full_text,
+                                tool_call_id=tool_call_id,
+                                name=tool_name,
+                                status=tool_status,
+                                id=rec.record_id,
+                            )
+                        )
+                    else:
+                        raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+
+                    prepared_rows.append((rec, payload_copy, new_artifact_id))
+
+                try:
+                    validate_atomic_message_groups(validation_messages)
+                except ContextProjectionError as exc:
+                    raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE") from exc
+
+                # 复制消息正文中可能引用的 `/.harness/history/<id>.md` 虚拟归档（作用域隔离）。
+                for ref_artifact_id in artifact_references(validation_messages):
+                    if ref_artifact_id in copied_virtual_artifacts:
+                        continue
+                    cursor = await self._connection.execute(
+                        """
+                        SELECT kind,
+                               content,
+                               source_start,
+                               source_end,
+                               content_sha256,
+                               byte_length
+                        FROM harness_context_artifacts
+                        WHERE project_fingerprint = ?
+                          AND thread_id = ?
+                          AND artifact_id = ?
+                        """,
+                        (project, src_id, ref_artifact_id),
+                    )
+                    ref_row = await cursor.fetchone()
+                    await cursor.close()
+                    if ref_row is None:
+                        raise ThreadPersistenceError("FORK_HISTORY_UNAVAILABLE")
+                    ref_text = str(ref_row["content"])
+                    ref_bytes = ref_text.encode("utf-8")
+                    await self._insert_transcript_artifact_in_transaction(
+                        thread_id=dst_id,
+                        artifact_id=ref_artifact_id,
+                        kind=str(ref_row["kind"] or "context-history"),
+                        content=ref_text,
+                        source_start=int(ref_row["source_start"]),
+                        source_end=int(ref_row["source_end"]),
+                        content_sha256=(
+                            str(ref_row["content_sha256"])
+                            if ref_row["content_sha256"]
+                            else hashlib.sha256(ref_bytes).hexdigest()
+                        ),
+                        byte_length=(
+                            int(ref_row["byte_length"])
+                            if ref_row["byte_length"]
+                            else len(ref_bytes)
+                        ),
+                        project_fingerprint=project,
+                    )
+                    copied_virtual_artifacts.add(ref_artifact_id)
+
+                now = _now_ms()
+                raw_source_title = (
+                    str(source_row["title"])
+                    if source_row["title"] is not None and str(source_row["title"]).strip()
+                    else str(source_row["first_message"] or "新会话")
+                )
+                try:
+                    base_title = normalize_thread_title(raw_source_title)
+                except ThreadPersistenceError:
+                    base_title = "新会话"
+                if base_title.endswith("（分叉）"):
+                    fork_title = base_title
+                else:
+                    fork_title = normalize_thread_title(f"{base_title[:16]}（分叉）")
+
+                await self._connection.execute(
+                    """
+                    INSERT INTO harness_threads (
+                        project_fingerprint,
+                        thread_id,
+                        created_at_ms,
+                        updated_at_ms,
+                        first_message,
+                        latest_message,
+                        message_count,
+                        title,
+                        title_origin
+                    )
+                    VALUES (?, ?, ?, ?, '', '', 0, ?, 'user')
+                    """,
+                    (project, dst_id, now, now, fork_title),
+                )
+
+                # 继承工作流模式（默认 BUILD，不复制 Compose WorkItem 状态）。
+                cursor = await self._connection.execute(
+                    """
+                    SELECT mode
+                    FROM harness_thread_modes
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, src_id),
+                )
+                mode_row = await cursor.fetchone()
+                await cursor.close()
+                inherited_mode = (
+                    ThreadMode.COMPOSE
+                    if mode_row is not None and str(mode_row["mode"]) == ThreadMode.COMPOSE.value
+                    else ThreadMode.BUILD
+                )
+                await self._freeze_thread_mode_in_transaction(dst_id, inherited_mode, now)
+
+                copied_run_ids: list[str] = []
+                seen_run_ids: set[str] = set()
+                for next_seq, (rec, payload_copy, new_artifact_id) in enumerate(
+                    prepared_rows, start=1
+                ):
+                    if rec.run_id and rec.run_id not in seen_run_ids:
+                        seen_run_ids.add(rec.run_id)
+                        copied_run_ids.append(rec.run_id)
+                    await self._connection.execute(
+                        """
+                        INSERT INTO harness_thread_transcript (
+                            project_fingerprint,
+                            thread_id,
+                            record_id,
+                            run_id,
+                            execution_id,
+                            sequence,
+                            kind,
+                            payload,
+                            content_sha256,
+                            byte_length,
+                            artifact_id,
+                            created_at_ms
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            project,
+                            dst_id,
+                            rec.record_id,
+                            rec.run_id,
+                            rec.execution_id,
+                            next_seq,
+                            rec.kind,
+                            canonical_json(payload_copy),
+                            rec.content_sha256,
+                            rec.byte_length,
+                            new_artifact_id,
+                            rec.created_at_ms,
+                        ),
+                    )
+
+                # 复制截止点以内各轮次的 Run 绑定与终态用量摘要（snapshot 生成目标作用域副本）。
+                for copied_run_id in copied_run_ids:
+                    cursor = await self._connection.execute(
+                        """
+                        SELECT requested_selection,
+                               actual_primary_binding,
+                               runtime_profile_id,
+                               message_digest,
+                               created_at_ms,
+                               context_snapshot_id,
+                               terminal_summary
+                        FROM harness_run_execution_bindings
+                        WHERE project_fingerprint = ?
+                          AND thread_id = ?
+                          AND run_id = ?
+                        """,
+                        (project, src_id, copied_run_id),
+                    )
+                    binding_row = await cursor.fetchone()
+                    await cursor.close()
+                    if binding_row is None:
+                        continue
+                    target_snapshot_id: str | None = None
+                    src_snapshot_id = binding_row["context_snapshot_id"]
+                    if src_snapshot_id is not None:
+                        cursor = await self._connection.execute(
+                            """
+                            SELECT snapshot_record,
+                                   system_fingerprint,
+                                   created_at_ms,
+                                   legacy
+                            FROM harness_run_context_snapshots
+                            WHERE project_fingerprint = ?
+                              AND snapshot_id = ?
+                            """,
+                            (project, str(src_snapshot_id)),
+                        )
+                        snap_row = await cursor.fetchone()
+                        await cursor.close()
+                        if snap_row is not None:
+                            target_snapshot_id = hashlib.sha256(
+                                f"fork-snap:{project}:{dst_id}:{src_snapshot_id}".encode("utf-8")
+                            ).hexdigest()
+                            await self._connection.execute(
+                                """
+                                INSERT INTO harness_run_context_snapshots (
+                                    project_fingerprint,
+                                    snapshot_id,
+                                    thread_id,
+                                    snapshot_record,
+                                    system_fingerprint,
+                                    created_at_ms,
+                                    legacy
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(project_fingerprint, snapshot_id) DO NOTHING
+                                """,
+                                (
+                                    project,
+                                    target_snapshot_id,
+                                    dst_id,
+                                    str(snap_row["snapshot_record"]),
+                                    str(snap_row["system_fingerprint"]),
+                                    int(snap_row["created_at_ms"]),
+                                    int(snap_row["legacy"]),
+                                ),
+                            )
+                    await self._connection.execute(
+                        """
+                        INSERT INTO harness_run_execution_bindings (
+                            project_fingerprint,
+                            thread_id,
+                            run_id,
+                            requested_selection,
+                            actual_primary_binding,
+                            runtime_profile_id,
+                            message_digest,
+                            created_at_ms,
+                            context_snapshot_id,
+                            terminal_summary
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            project,
+                            dst_id,
+                            copied_run_id,
+                            str(binding_row["requested_selection"]),
+                            str(binding_row["actual_primary_binding"]),
+                            str(binding_row["runtime_profile_id"]),
+                            str(binding_row["message_digest"]),
+                            int(binding_row["created_at_ms"]),
+                            target_snapshot_id,
+                            (
+                                str(binding_row["terminal_summary"])
+                                if binding_row["terminal_summary"] is not None
+                                else None
+                            ),
+                        ),
+                    )
+
+                await self._refresh_thread_index_in_transaction(dst_id, now)
+                await self._connection.execute(
+                    """
+                    INSERT INTO harness_thread_forks (
+                        project_fingerprint,
+                        target_thread_id,
+                        source_thread_id,
+                        source_run_id,
+                        source_record_id,
+                        cutoff_sequence,
+                        created_at_ms
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project,
+                        dst_id,
+                        src_id,
+                        cutoff_record.run_id,
+                        cutoff_record.record_id,
+                        cutoff_record.sequence,
+                        now,
+                    ),
+                )
+
+                cursor = await self._connection.execute(
+                    """
+                    SELECT thread_id,
+                           created_at_ms,
+                           updated_at_ms,
+                           first_message,
+                           latest_message,
+                           message_count,
+                           title
+                    FROM harness_threads
+                    WHERE project_fingerprint = ?
+                      AND thread_id = ?
+                    """,
+                    (project, dst_id),
+                )
+                created_row = await cursor.fetchone()
+                await cursor.close()
+                if created_row is None:
+                    raise ThreadPersistenceError("THREAD_NOT_FOUND")
+                summary = _summary(created_row)
+                await self._connection.commit()
+                return {
+                    "created": True,
+                    "thread": summary,
+                    "source_thread_id": src_id,
+                    "source_run_id": cutoff_record.run_id,
+                    "source_record_id": cutoff_record.record_id,
+                }
+            except BaseException as exc:
+                try:
+                    await self._connection.rollback()
+                except aiosqlite.Error:
+                    pass
+                if isinstance(exc, (ThreadPersistenceError, asyncio.CancelledError)):
+                    raise
+                if isinstance(exc, aiosqlite.Error):
+                    raise ThreadPersistenceError(f"THREAD_FORK_WRITE_FAILED: {exc}") from exc
+                raise
 
     async def load_context(self, thread_id: str) -> ContextSnapshot:
         """读取 LangGraph 缓存和 Context 状态，仅供诊断与兼容测试。"""
@@ -6495,8 +7241,9 @@ class ThreadPersistence:
         await cursor.close()
         required = _migration_legacy_required_tables(source_version)
         allowed_tables = set(required)
-        # 见同步校验：Team 状态表是已知扩展对象，不参与 Thread schema 版本。
+        # 见同步校验：Team 状态表与分叉溯源表是已知扩展对象，不参与 Thread schema 版本。
         allowed_tables.add("harness_team_runs")
+        allowed_tables.add("harness_thread_forks")
         allowed_tables.add("harness_compose_runs")
         allowed_tables.add("harness_compose_artifacts")
         allowed_tables.add("harness_compose_activities")
@@ -6544,6 +7291,11 @@ class ThreadPersistence:
         if "harness_team_runs" in actual_tables:
             await self._validate_table_contract_async(
                 "harness_team_runs",
+                source_version,
+            )
+        if "harness_thread_forks" in actual_tables:
+            await self._validate_table_contract_async(
+                "harness_thread_forks",
                 source_version,
             )
         for table_name in required:

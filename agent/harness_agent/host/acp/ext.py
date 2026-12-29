@@ -60,11 +60,40 @@ CAP_COMMANDS: Final = "commands"
 """能力名：命令来源与内置命令结果上的 `_meta.harnessCode.command`。"""
 
 CAP_STEERING: Final = "steering"
+"""能力名：活动轮次中的 `_harnessCode/steer` 追发消息。"""
 
-KNOWN_CAPABILITIES: Final = frozenset({CAP_APPROVAL, CAP_RUN_SUMMARY, CAP_SESSION_SUMMARY, CAP_SUBAGENT, CAP_GOAL, CAP_COMMANDS, CAP_STEERING})
+CAP_INSPECT: Final = "inspect"
+"""能力名：通过 `_harnessCode/inspect` 只读查询脱敏运行态五合一快照。"""
+
+CAP_FORK: Final = "fork"
+"""能力名：通过 `_harnessCode/fork` 从已完成顶层历史轮次分叉新会话。"""
+
+KNOWN_CAPABILITIES: Final = frozenset(
+    {
+        CAP_APPROVAL,
+        CAP_RUN_SUMMARY,
+        CAP_SESSION_SUMMARY,
+        CAP_SUBAGENT,
+        CAP_GOAL,
+        CAP_COMMANDS,
+        CAP_STEERING,
+        CAP_INSPECT,
+        CAP_FORK,
+    }
+)
 """认识的能力名；其余名字忽略，方便以后加能力而不破坏老客户端。"""
 
-_CAPABILITY_ORDER: Final[tuple[str, ...]] = (CAP_APPROVAL, CAP_RUN_SUMMARY, CAP_SESSION_SUMMARY, CAP_SUBAGENT, CAP_GOAL, CAP_COMMANDS, CAP_STEERING)
+_CAPABILITY_ORDER: Final[tuple[str, ...]] = (
+    CAP_APPROVAL,
+    CAP_RUN_SUMMARY,
+    CAP_SESSION_SUMMARY,
+    CAP_SUBAGENT,
+    CAP_GOAL,
+    CAP_COMMANDS,
+    CAP_STEERING,
+    CAP_INSPECT,
+    CAP_FORK,
+)
 """回报顺序固定，客户端可以按顺序展示。"""
 
 
@@ -80,6 +109,8 @@ class Negotiation:
     goal: bool = False
     commands: bool = False
     steering: bool = False
+    inspect: bool = False
+    fork: bool = False
 
     @property
     def capabilities(self) -> tuple[str, ...]:
@@ -99,6 +130,10 @@ class Negotiation:
             enabled.append(CAP_COMMANDS)
         if self.steering:
             enabled.append(CAP_STEERING)
+        if self.inspect:
+            enabled.append(CAP_INSPECT)
+        if self.fork:
+            enabled.append(CAP_FORK)
         return tuple(enabled)
 
 
@@ -131,6 +166,8 @@ def negotiate(client_capabilities: object | None) -> Negotiation:
         goal=CAP_GOAL in enabled,
         commands=CAP_COMMANDS in enabled,
         steering=CAP_STEERING in enabled,
+        inspect=CAP_INSPECT in enabled,
+        fork=CAP_FORK in enabled,
     )
 
 
@@ -238,9 +275,12 @@ def _field_meta(client_capabilities: object | None) -> Mapping[str, object] | No
 __all__ = [
     "CAP_APPROVAL",
     "CAP_COMMANDS",
+    "CAP_FORK",
     "CAP_GOAL",
+    "CAP_INSPECT",
     "CAP_RUN_SUMMARY",
     "CAP_SESSION_SUMMARY",
+    "CAP_STEERING",
     "CAP_SUBAGENT",
     "EXT_KEY",
     "EXT_METHOD_PREFIX",

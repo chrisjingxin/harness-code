@@ -5,6 +5,7 @@ import type { AcpExecutionView } from "../acp/index.js"
 import type {
   CodeCheckpointAction, CodeCheckpointReply, ConversationScope, ConversationFileTarget, DirectoryScope,
   DraftImage, DraftImageInput, ExecutionAvailability, ImagePreviewData, PromptQueueAction, PromptQueueView,
+  WorkbenchSessionFeatures,
 } from "../contracts/index.js"
 import type {
   ConversationActions, ConversationMentionGroup, ConversationReferenceView, ConversationRevealTarget,
@@ -12,6 +13,9 @@ import type {
 } from "../conversation/index.js"
 import type { DirectoryActionAvailability, DirectoryChangesView, DirectoryFileView } from "../directory/index.js"
 import type { RenderingActions } from "../rendering/index.js"
+import type { TraceViewProps } from "../trace/index.js"
+
+export type { WorkbenchSessionFeatures }
 
 /** 页面只消费执行视图与用户动作。正式装配负责按原范围提交已受理的草稿修订。 */
 export interface AgentSessionPort {
@@ -102,6 +106,16 @@ export type SessionCentralFilesState = {
   readonly onSaveScroll: (area: "central" | "dock" | "tree", path: string, top: number, left: number) => void
 }
 
+export type SessionCentralTabBarProps = {
+  readonly state?: SessionCentralFilesState
+  readonly showTrace?: boolean
+  readonly traceActive?: boolean
+  readonly traceSpanCount?: number
+  readonly onSelectConversation?: () => void
+  readonly onSelectTrace?: () => void
+  readonly onSelectFile?: (path: string) => void
+}
+
 /** 应用可以注入横幅、动作、提及候选和时间线增强。 */
 export type AgentSessionExtensions = {
   readonly headerSlot?: ReactNode
@@ -135,6 +149,10 @@ export type AgentSessionPageProps = {
   readonly rendering: RenderingActions
   readonly extensions?: AgentSessionExtensions
   readonly centralFiles?: SessionCentralFilesState
+  readonly features?: WorkbenchSessionFeatures
+  readonly trace?: TraceViewProps
+  readonly onForkTurn?: (turnId: string) => Promise<void> | void
+  readonly forkBusy?: boolean
   readonly onChooseDirectory?: () => void
   readonly onSelectDirectory?: (directoryPath: string) => void
   readonly onChooseLocalFiles?: () => void

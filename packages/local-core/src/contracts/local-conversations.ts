@@ -2,6 +2,7 @@
  * 【功能定义】本机个人会话独立存储与本机固定引用材料契约。
  * 【协作边界】纯 TypeScript DTO，零 Node/Electron/团队协作包依赖。
  */
+import type { LocalExecutionRunSummary } from "./local-execution.js"
 import type { DraftImage } from "./personal.js"
 import type { LocalResult } from "./result.js"
 
@@ -117,6 +118,14 @@ export type LocalConversationAttachment = {
   readonly path?: string
 }
 
+export type LocalConversationForkOrigin = {
+  readonly conversationId: string
+  readonly turnId: string
+  readonly nativeSessionId?: string | null
+  readonly sourceRunId?: string | null
+  readonly forkedAtMs: number
+}
+
 export type LocalConversationRecord = {
   readonly conversationId: string
   readonly workspaceId: string | null
@@ -126,6 +135,8 @@ export type LocalConversationRecord = {
   readonly title: string
   readonly directoryPath: string | null
   readonly providerId: string | null
+  readonly nativeSessionId?: string | null
+  readonly forkedFrom?: LocalConversationForkOrigin | null
   readonly status: LocalConversationStatus
   readonly createdAtMs: number
   readonly updatedAtMs: number
@@ -149,6 +160,7 @@ export type LocalConversationTurn = {
   readonly reply: string
   readonly status: "completed" | "cancelled" | "failed"
   readonly failure?: string
+  readonly runSummary?: LocalExecutionRunSummary
   readonly acceptedAtMs: number
   readonly completedAtMs: number
 }
@@ -176,7 +188,14 @@ export type CreateLocalConversationInput = {
 export type UpdateLocalConversationBindingPatch = {
   readonly directoryPath?: string | null
   readonly providerId?: string | null
+  readonly nativeSessionId?: string | null
   readonly status?: LocalConversationStatus
+}
+
+export type ForkLocalConversationInput = {
+  readonly sourceConversationId: string
+  readonly turnId: string
+  readonly targetConversationId: string
 }
 
 export type MarkLocalConversationPublishedInput = {
@@ -193,6 +212,7 @@ export interface LocalConversationsHost {
   list(filter?: LocalConversationsListFilter): Promise<LocalResult<readonly LocalConversationRecord[]>>
   get(conversationId: string): Promise<LocalResult<LocalConversationDetail>>
   create(input: CreateLocalConversationInput): Promise<LocalResult<LocalConversationRecord>>
+  forkFromTurn?(input: ForkLocalConversationInput): Promise<LocalResult<LocalConversationRecord>>
   rename(conversationId: string, title: string): Promise<LocalResult<LocalConversationRecord>>
   updateWorkspace(conversationId: string, workspaceId: string | null): Promise<LocalResult<LocalConversationRecord>>
   updateBinding(

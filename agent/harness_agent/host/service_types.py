@@ -238,6 +238,22 @@ class HostServicePort(Protocol):
         """改标题并广播 `thread.summary`。空标题 `-32602`，线程不存在 `-32004`。"""
         raise NotImplementedError
 
+    async def inspect_runtime(
+        self, connection: ProtocolConnection, thread_id: str | None = None
+    ) -> dict[str, object]:
+        """只读聚合当前 Host 的模型、MCP、Skills、Subagents 与脱敏运行状态快照。"""
+        raise NotImplementedError
+
+    async def fork_thread(
+        self,
+        connection: ProtocolConnection,
+        source_thread_id: str,
+        source_cutoff_id: str,
+        target_thread_id: str,
+    ) -> dict[str, object]:
+        """在源线程空闲时按已完成顶层轮次截止点单事务幂等分叉出独立新线程。"""
+        raise NotImplementedError
+
     async def goal_inspect(
         self, connection: ProtocolConnection, thread_id: str
     ) -> dict[str, object]:

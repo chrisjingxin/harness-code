@@ -69,6 +69,8 @@ export interface LocalAcpSession {
     receiptId: (result: LocalAcpMeta) => string | undefined
     updateId: (update: unknown) => string | undefined
   }): Promise<LocalAcpMeta>
+  /** 受信任宿主在已初始化连接上发送通用 ACP 扩展请求（方法名须以 `_` 开头）。 */
+  requestExtension?(method: string, params?: LocalAcpMeta): Promise<LocalAcpMeta>
   /** 停止当前轮。返回表示已匹配轮次，实际结果由终态事件交付。 */
   cancel(turnId: string): boolean
   /** 仅回答匹配的待处理审批。 */
@@ -175,6 +177,27 @@ export class LocalAcpHost {
 
     this.#sessions.set(key, bound)
     return bound
+  }
+
+  /** 为分叉等新建会话预先落盘原生 sessionId 绑定，使后续首次 bind 自动续接该原生会话。 */
+  async seedNativeBinding(scope: LocalAcpScope, cwd: string, nativeSessionId: string): Promise<void> {
+    if (!scope.accountId.trim() || !scope.conversationId.trim()
+      || (scope.workspaceId !== null && !scope.workspaceId.trim())
+      || (scope.projectId !== null && !scope.projectId.trim())
+      || (scope.projectId !== null && scope.workspaceId === null)) {
+      throw new Error("缺少本机会话标识。")
+    }
+    if (!nativeSessionId.trim()) throw new Error("缺少原生会话标识。")
+    if (!isAbsolute(cwd)) throw new Error("本机工作目录必须使用绝对路径。")
+    const root = await realpath(cwd)
+    const identity = await stat(root, { bigint: true })
+    if (!identity.isDirectory()) throw new Error("本机工作目录不可用。")
+    if (this.#closing) throw new Error("本机执行宿主已关闭。")
+    const store = nativeBinding(
+      this.options.bindingDirectory,
+      buildNativeBindingIdentity(this.options.bindingNamespace, scope, root, identity.dev, identity.ino, this.#command),
+    )
+    await store.write(nativeSessionId.trim())
   }
 
   /** 受信任的宿主可订阅 stderr 分片。内容是 Agent 原始输出，应按本机敏感数据处理。 */

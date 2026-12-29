@@ -7,7 +7,7 @@
  */
 import { existsSync, readdirSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   ancestorDirs,
@@ -185,6 +185,8 @@ export function resolveHarnessCommand(
   }
 
   for (const root of roots) {
+    // 跳过已退役的 `packages/agent` 残留目录，避免压过仓库顶层 `agent/.venv`。
+    if (basename(root) === "packages" && existsSync(join(dirname(root), "agent"))) continue
     const agentDir = join(root, "agent")
     const found = findVenvCommand(join(agentDir, ".venv"), agentDir, env, augmentedPath)
     if (found) return found

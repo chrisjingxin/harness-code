@@ -180,6 +180,7 @@ export type UseLocalDirectoryOptions = {
   readonly selectedConversationId: string | null
   readonly selectedDirectoryPath: string | null
   readonly selectedIsLocal: boolean
+  readonly enableGit?: boolean
 }
 
 export function useLocalDirectory(options: UseLocalDirectoryOptions) {
@@ -190,7 +191,9 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
     selectedConversationId,
     selectedDirectoryPath,
     selectedIsLocal,
+    enableGit = true,
   } = options
+  const gitEnabled = enableGit !== false
 
   const [runtimes, setRuntimes] = useState<Readonly<Record<string, SessionWorkspaceRuntime>>>({})
   const runtimesRef = useRef(runtimes)
@@ -588,15 +591,16 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
         return
       }
 
+      const isGitRepository = gitEnabled && bindRes.value.isGitRepository
       mutateRuntime(targetScope, conversationId, prev => ({
         ...prev,
         directory: {
           status: "ready",
           boundPath: bindRes.value.directoryPath,
-          isGitRepository: bindRes.value.isGitRepository,
+          isGitRepository,
           error: null,
         },
-        changes: bindRes.value.isGitRepository
+        changes: isGitRepository
           ? { status: "loading", busy: false }
           : { status: "ready", busy: false },
       }))
@@ -610,7 +614,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       await Promise.all([
         ...dirsToLoad.map(dir => loadDirectoryEntries(targetScope, conversationId, dir)),
         ...Array.from(filesToLoad).map(path => loadFilePreview(targetScope, conversationId, path)),
-        ...(bindRes.value.isGitRepository || latest?.personal.view.panel === "changes"
+        ...(gitEnabled && (isGitRepository || latest?.personal.view.panel === "changes")
           ? [loadGitStatus(targetScope, conversationId)]
           : []),
       ])
@@ -623,6 +627,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
     selectedConversationId,
     selectedDirectoryPath,
     selectedIsLocal,
+    gitEnabled,
     localDirectory,
     persistence,
     mutateRuntime,
@@ -745,13 +750,13 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
     await Promise.all([
       ...dirsToLoad.map(dir => loadDirectoryEntries(targetScope, conversationId, dir)),
       ...Array.from(filesToLoad).map(path => loadFilePreview(targetScope, conversationId, path)),
-      ...(runtime.directory.isGitRepository ? [loadGitStatus(targetScope, conversationId)] : []),
+      ...(gitEnabled && runtime.directory.isGitRepository ? [loadGitStatus(targetScope, conversationId)] : []),
     ])
     const nextSnapshot = runtimesRef.current[key]?.changes.repository?.snapshot
-    if (runtime.directory.isGitRepository && diffPath && nextSnapshot) {
+    if (gitEnabled && runtime.directory.isGitRepository && diffPath && nextSnapshot) {
       await loadDiff(targetScope, conversationId, nextSnapshot, diffPath)
     }
-  }, [localDirectory, loadDirectoryEntries, loadFilePreview, loadGitStatus, loadDiff])
+  }, [gitEnabled, localDirectory, loadDirectoryEntries, loadFilePreview, loadGitStatus, loadDiff])
 
   const savePosition = useCallback((
     targetScope: SessionExecutionScope,
@@ -872,12 +877,16 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       openFile: enabledGate,
       refreshFile: enabledGate,
       openCentral: enabledGate,
-      refreshChanges: runtime.directory.status === "ready"
-        ? { enabled: true }
-        : { enabled: false, reason: runtime.directory.error || "正在准备本机工作目录" },
-      readDiff: runtime.directory.isGitRepository
-        ? enabledGate
-        : { enabled: false, reason: "当前文件夹未启用 Git" },
+      refreshChanges: !gitEnabled
+        ? { enabled: false, reason: "当前模式未启用 Git 视图" }
+        : runtime.directory.status === "ready"
+          ? { enabled: true }
+          : { enabled: false, reason: runtime.directory.error || "正在准备本机工作目录" },
+      readDiff: !gitEnabled
+        ? { enabled: false, reason: "当前模式未启用 Git 视图" }
+        : runtime.directory.isGitRepository
+          ? enabledGate
+          : { enabled: false, reason: "当前文件夹未启用 Git" },
       commit: { enabled: false, reason: GIT_WRITE_DISABLED_REASON },
       push: { enabled: false, reason: GIT_WRITE_DISABLED_REASON },
     }
@@ -898,11 +907,12 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
         }), true)
       },
       selectPanel: (_s, panel) => {
+        const nextPanel = !gitEnabled && panel === "changes" ? "files" : panel
         mutateRuntime(targetScope, conversationId, prev => ({
           ...prev,
-          personal: { ...prev.personal, view: { ...prev.personal.view, panel } },
+          personal: { ...prev.personal, view: { ...prev.personal.view, panel: nextPanel } },
         }), true)
-        if (panel === "changes" && runtime.directory.status === "ready") {
+        if (gitEnabled && nextPanel === "changes" && runtime.directory.status === "ready") {
           void loadGitStatus(targetScope, conversationId)
         }
       },
@@ -965,9 +975,11 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
         openFileTab(targetScope, conversationId, path, "central")
       },
       refreshChanges: () => {
+        if (!gitEnabled) return
         void loadGitStatus(targetScope, conversationId)
       },
       readDiff: (_s, snapshot, path) => {
+        if (!gitEnabled) return
         mutateRuntime(targetScope, conversationId, prev => ({
           ...prev,
           personal: { ...prev.personal, diffPath: path },
@@ -982,6 +994,7 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
 
     const personalView: DirectoryViewState = {
       ...runtime.personal.view,
+      panel: gitEnabled ? runtime.personal.view.panel : "files",
       dockOpen: input.slot.open,
       dockWidthPx: input.slot.widthPx,
     }
@@ -996,52 +1009,60 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       gates,
       viewState: personalView,
       actions,
+      showGit: gitEnabled,
       preferCentralFileOpen: true,
       gitDeferred: true,
       sessionMeta: {
         updatedLabel: runtime.directory.status === "ready" ? "实时可读" : "目录待确认",
         modeLabel: "本机可执行",
       },
-      onOpenDiffInCentral: (path, snapshot) => {
-        openFileTab(targetScope, conversationId, path, "central", "diff")
-        const snap = snapshot ?? runtimesRef.current[makeKey(targetScope, conversationId)]?.changes.repository?.snapshot
-        if (snap) void loadDiff(targetScope, conversationId, snap, path)
-      },
+      ...(gitEnabled ? {
+        onOpenDiffInCentral: (path: string, snapshot?: string) => {
+          openFileTab(targetScope, conversationId, path, "central", "diff")
+          const snap = snapshot ?? runtimesRef.current[makeKey(targetScope, conversationId)]?.changes.repository?.snapshot
+          if (snap) void loadDiff(targetScope, conversationId, snap, path)
+        },
+      } : {}),
     }
-  }, [getRuntime, mutateRuntime, loadDirectoryEntries, loadFilePreview, loadGitStatus, loadDiff, openFileTab])
+  }, [gitEnabled, getRuntime, mutateRuntime, loadDirectoryEntries, loadFilePreview, loadGitStatus, loadDiff, openFileTab])
 
   const setCentralMode = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
     mode: "code" | "diff",
   ) => {
-    mutateRuntime(targetScope, conversationId, prev => ({ ...prev, centralMode: mode }))
-    if (mode !== "diff") return
+    const nextMode = !gitEnabled && mode === "diff" ? "code" : mode
+    mutateRuntime(targetScope, conversationId, prev => ({ ...prev, centralMode: nextMode }))
+    if (!gitEnabled || nextMode !== "diff") return
     const runtime = runtimesRef.current[makeKey(targetScope, conversationId)]
     const activePath = runtime?.personal.activeCentral
     const snapshot = runtime?.changes.repository?.snapshot
     if (activePath && snapshot && !(runtime.changes.diff?.snapshot === snapshot && runtime.changes.diff?.path === activePath)) {
       void loadDiff(targetScope, conversationId, snapshot, activePath)
     }
-  }, [mutateRuntime, loadDiff])
+  }, [gitEnabled, mutateRuntime, loadDiff])
 
   const openDiffFile = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
     path: string,
   ) => {
+    if (!gitEnabled) {
+      openFileTab(targetScope, conversationId, path, "central", "code")
+      return
+    }
     openFileTab(targetScope, conversationId, path, "central", "diff")
     const runtime = runtimesRef.current[makeKey(targetScope, conversationId)]
     const snapshot = runtime?.changes.repository?.snapshot
     if (snapshot) void loadDiff(targetScope, conversationId, snapshot, path)
-  }, [openFileTab, loadDiff])
+  }, [gitEnabled, openFileTab, loadDiff])
 
   const getCentralState = useCallback((targetScope: SessionExecutionScope, conversationId: string) => {
     const runtime = getRuntime(targetScope, conversationId)
     return {
       centralTabs: runtime.personal.centralPaths.map(path => ({ path, name: basenameOf(path) })),
       activeCentral: runtime.personal.activeCentral,
-      mode: runtime.centralMode,
+      mode: gitEnabled ? runtime.centralMode : ("code" as const),
       targetLocation: runtime.targetLocation,
       files: runtime.files,
       changes: runtime.changes,
@@ -1050,12 +1071,13 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
         ? ({ enabled: true } as const)
         : ({ enabled: false, reason: runtime.directory.error || "本机工作目录未就绪" } as const),
     }
-  }, [getRuntime])
+  }, [gitEnabled, getRuntime])
 
   const getGitSummary = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
   ): DirectoryGitSummary | null => {
+    if (!gitEnabled) return null
     const runtime = getRuntime(targetScope, conversationId)
     if (runtime.directory.status !== "ready" || !runtime.directory.isGitRepository) return null
     const repo = runtime.changes.repository
@@ -1068,12 +1090,13 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
       changedCount: repo?.files.length ?? 0,
       ...(runtime.changes.message ? { error: runtime.changes.message } : {}),
     }
-  }, [getRuntime])
+  }, [gitEnabled, getRuntime])
 
   const openChangesPanel = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
   ) => {
+    if (!gitEnabled) return
     mutateRuntime(targetScope, conversationId, prev => ({
       ...prev,
       personal: { ...prev.personal, view: { ...prev.personal.view, panel: "changes" } },
@@ -1082,17 +1105,18 @@ export function useLocalDirectory(options: UseLocalDirectoryOptions) {
     if (runtime?.directory.status === "ready") {
       void loadGitStatus(targetScope, conversationId)
     }
-  }, [mutateRuntime, loadGitStatus])
+  }, [gitEnabled, mutateRuntime, loadGitStatus])
 
   const refreshGitStatus = useCallback((
     targetScope: SessionExecutionScope,
     conversationId: string,
   ) => {
+    if (!gitEnabled) return
     const runtime = runtimesRef.current[makeKey(targetScope, conversationId)]
     if (runtime?.directory.status === "ready" && runtime.directory.isGitRepository) {
       void loadGitStatus(targetScope, conversationId)
     }
-  }, [loadGitStatus])
+  }, [gitEnabled, loadGitStatus])
 
   const stableResult = useMemo(() => ({
     getRuntime,

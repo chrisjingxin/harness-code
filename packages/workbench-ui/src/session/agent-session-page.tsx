@@ -20,7 +20,8 @@ import type { RenderingActions } from "../rendering/index.js"
 import type { ConversationActions, ConversationComposerView, ConversationDraftImage, ConversationViewChange, ConversationViewState, ConversationSelectionAnnotation, ConversationTimelineEntry } from "../conversation/index.js"
 import { toConversationInteraction, toElicitationAnswer } from "../acp/elicitation-form.js"
 import { createImagePreviewCache } from "../conversation/index.js"
-import { SessionCentralFilePanels } from "./session-center.js"
+import { SessionCentralFilePanels, SessionCentralTabBar } from "./session-center.js"
+import { TraceView } from "../trace/index.js"
 import {
   buildAcpComposerCapabilities,
   describeAcpPermissionRequest,
@@ -56,6 +57,10 @@ export function AgentSessionPage({
   rendering,
   extensions,
   centralFiles,
+  features,
+  trace,
+  onForkTurn,
+  forkBusy,
   onViewChange,
   onChooseDirectory,
   onSelectDirectory,
@@ -67,7 +72,14 @@ export function AgentSessionPage({
   onRequestFileCandidates,
   onOpenFile,
 }: AgentSessionPageProps): ReactElement {
+  const showGit = features?.git !== false
+  const showCheckpoints = features?.checkpoints !== false
+  const showTrace = Boolean(features?.trace && trace)
+  const showFork = Boolean(features?.fork && onForkTurn)
   const viewingFile = Boolean(centralFiles && centralFiles.activeCentral !== null)
+  const [traceActive, setTraceActive] = useState(false)
+  const [forkInFlight, setForkInFlight] = useState(false)
+  const forkingRef = useRef(false)
   const [pvMax, setPvMax] = useState(false)
   const [planCollapsed, setPlanCollapsed] = useState(false)
   const [dismissedRestoreKey, setDismissedRestoreKey] = useState<string | null>(null)
@@ -122,7 +134,12 @@ export function AgentSessionPage({
     setCapabilityError(null)
     setImageNotice(null)
     setExpandedPlan(null)
+    setTraceActive(false)
   }, [scope.conversationId])
+
+  useEffect(() => {
+    if (!showTrace) setTraceActive(false)
+  }, [showTrace])
 
   useEffect(() => {
     if (!expandedPlan) return
@@ -328,10 +345,10 @@ export function AgentSessionPage({
       })
     }
   const isRunning = Boolean(activeExecution?.activeTurnId)
-  const canLoadCheckpoints = Boolean(visible && execution.codeCheckpoint && availability.available)
+  const canLoadCheckpoints = Boolean(showCheckpoints && visible && execution.codeCheckpoint && availability.available)
 
   const loadCheckpointHistory = async () => {
-    if (!execution.codeCheckpoint || !availability.available) return
+    if (!showCheckpoints || !execution.codeCheckpoint || !availability.available) return
     const seq = ++checkpointRequestSeq.current
     const sourceKey = referenceKey
     try {
@@ -369,11 +386,14 @@ export function AgentSessionPage({
     const nextCentral = centralFiles?.activeCentral ?? null
     if (nextCentral !== prevCentralFileRef.current) {
       prevCentralFileRef.current = nextCentral
-      if (nextCentral !== null) setActiveTurnDiff(null)
+      if (nextCentral !== null) {
+        setActiveTurnDiff(null)
+        setTraceActive(false)
+      }
     }
   }, [centralFiles?.activeCentral])
 
-  const activeDiffTurn = activeTurnDiff
+  const activeDiffTurn = showCheckpoints && activeTurnDiff
     ? checkpointHistory?.turns.find(t => t.turnId === activeTurnDiff.turnId) ?? null
     : null
   const viewingSplit = viewingFile || activeDiffTurn !== null
@@ -442,7 +462,7 @@ export function AgentSessionPage({
   const upstreamLabel = gitSummary?.upstream
     ? `${gitSummary.upstream.remote}/${gitSummary.upstream.branch} · ↑${gitSummary.upstream.ahead} ↓${gitSummary.upstream.behind}`
     : undefined
-  const gitContext = gitSummary?.isGitRepository && gitSummary.branch
+  const gitContext = showGit && gitSummary?.isGitRepository && gitSummary.branch
     ? {
         branch: gitSummary.branch,
         ...(gitSummary.head ? { head: gitSummary.head } : {}),
@@ -651,12 +671,12 @@ export function AgentSessionPage({
     () => transformEntries?.(view.entries) ?? view.entries,
     [transformEntries, view.entries],
   )
-  const checkpointTurns = checkpointHistory?.turns
+  const checkpointTurns = showCheckpoints ? checkpointHistory?.turns : undefined
   const matchedTurns = useMemo(
-    () => checkpointTurns?.length
+    () => showCheckpoints && checkpointTurns?.length
       ? matchTurnSpans(baseEntries, checkpointTurns, activeExecution?.activeTurnId)
       : [],
-    [baseEntries, checkpointTurns, activeExecution?.activeTurnId],
+    [showCheckpoints, baseEntries, checkpointTurns, activeExecution?.activeTurnId],
   )
   const restoreBlocked = checkpointHistory?.restoreBlocked
   const renderedEntries = useMemo(() => {
@@ -892,26 +912,76 @@ export function AgentSessionPage({
       }
     : undefined
 
-  const restoreTurn = restoreTurnId
+  const restoreTurn = showCheckpoints && restoreTurnId
     ? checkpointHistory?.turns.find(t => t.turnId === restoreTurnId) ?? null
     : null
 
+  const forkDisabled = isRunning || Boolean(interaction) || forkInFlight || Boolean(forkBusy)
+  const forkDisabledReason = forkInFlight || forkBusy
+    ? "正在创建分叉会话…"
+    : isRunning
+      ? "请等待当前回复完成后再分叉"
+      : interaction
+        ? "请先处理当前审批或交互请求后再分叉"
+        : undefined
+
+  const handleForkTurn = async (turnId: string) => {
+    if (!showFork || !onForkTurn || forkingRef.current || isRunning || Boolean(interaction) || forkBusy) return
+    forkingRef.current = true
+    setForkInFlight(true)
+    setCapabilityError(null)
+    const sourceConvId = scope.conversationId
+    try {
+      await onForkTurn(turnId)
+    } catch (error) {
+      if (activeReference.current.visible && scope.conversationId === sourceConvId) {
+        setCapabilityError(error instanceof Error ? error.message : "会话分叉失败，请稍后重试。")
+      }
+    } finally {
+      forkingRef.current = false
+      setForkInFlight(false)
+    }
+  }
+
   return (
     <section className="session-center" aria-label={title || "本机会话"}>
-      <div className={`session-chat-split${viewingSplit ? " has-split" : ""}${viewingSplit && pvMax ? " is-max" : ""}`}>
+      {showTrace ? (
+        <SessionCentralTabBar
+          state={centralFiles}
+          showTrace
+          traceActive={traceActive}
+          traceSpanCount={trace?.spans.length}
+          onSelectConversation={() => {
+            setTraceActive(false)
+            centralFiles?.onSelectConversation()
+          }}
+          onSelectTrace={() => setTraceActive(true)}
+          onSelectFile={path => {
+            setTraceActive(false)
+            centralFiles?.onSelectFile(path)
+          }}
+        />
+      ) : null}
+      <div
+        className={`session-chat-split${viewingSplit ? " has-split" : ""}${viewingSplit && pvMax ? " is-max" : ""}`}
+        hidden={traceActive}
+        inert={traceActive || undefined}
+      >
         <div className="session-conversation-column">
           {extensions?.headerSlot}
           {extensions?.topBannerSlot}
           <div className="session-conversation-wrap">
             {extensions?.floatingActionSlot}
             <ConversationView
-            revealTarget={revealTarget}
+              revealTarget={revealTarget}
               {...view}
               entries={renderedEntries}
               scope={scope}
-              visible={visible && !(viewingSplit && pvMax)}
+              visible={visible && !traceActive && !(viewingSplit && pvMax)}
               interaction={interaction}
               viewState={viewState}
+              forkDisabled={forkDisabled}
+              forkDisabledReason={forkDisabledReason}
               actions={{
                 onViewChange: (targetScope, change) => {
                   if (change.kind === "draft-images") {
@@ -1043,8 +1113,15 @@ export function AgentSessionPage({
                   },
                 } : {}),
                 ...(execution.readImage ? {
-                  onResolveImagePreview: (targetScope, imageId) =>
+                  onResolveImagePreview: (_targetScope, imageId) =>
                     imagePreviewCache.resolve(imageOwnerKey, imageId, id => execution.readImage!(id)),
+                } : {}),
+                ...(showFork ? {
+                  onForkTurn: (targetScope, turnId) => {
+                    if (targetScope.conversationId === scope.conversationId) {
+                      void handleForkTurn(turnId)
+                    }
+                  },
                 } : {}),
                 rendering: messageRendering,
               }}
@@ -1078,6 +1155,11 @@ export function AgentSessionPage({
           </div>
         ) : null}
       </div>
+      {showTrace && trace ? (
+        <div className="session-trace-pane" hidden={!traceActive} inert={!traceActive || undefined}>
+          <TraceView {...trace} />
+        </div>
+      ) : null}
       {restoreTurn && execution.codeCheckpoint ? (
         <CheckpointRestoreDialog
           turn={restoreTurn}

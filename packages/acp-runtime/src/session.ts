@@ -305,6 +305,19 @@ export class BoundSession implements LocalAcpSession, AgentProcessSessionReceive
     return this.getState()
   }
 
+  async requestExtension(method: string, params: LocalAcpMeta = {}): Promise<LocalAcpMeta> {
+    if (this.#closing) throw new Error("本机会话已关闭。")
+    if (!this.command) throw new Error("尚未配置本机 Agent。")
+    if (!method.startsWith("_")) throw new Error("ACP 扩展方法名必须以下划线开头。")
+    const proc = await this.ensureInitialized()
+    if (this.#closing || proc.disconnected) throw new Error("本机 Agent 连接不可用。")
+    proc.touchActivity()
+    const payload: LocalAcpMeta = this.#nativeId && params.sessionId === undefined
+      ? { sessionId: this.#nativeId, ...params }
+      : { ...params }
+    return await within(proc.connection.extMethod(method, payload), 30_000)
+  }
+
   /**
    * 只更换当前原生会话：校验/能力过滤 → 比较实际配置 → 释放自己的连接 → 新建/恢复选择。
    * 不调用close，不清监听者、不移除宿主映射，公共进程的其他会话继续工作。

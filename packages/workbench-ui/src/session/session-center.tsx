@@ -22,26 +22,66 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconFolder,
+  IconTimeline,
   IconX,
 } from "@tabler/icons-react"
 
-import type { CentralFileTabItem, SessionCentralFilesState } from "./types.js"
+import type { CentralFileTabItem, SessionCentralFilesState, SessionCentralTabBarProps } from "./types.js"
 
-export function SessionCentralTabBar({ state }: { readonly state: SessionCentralFilesState }): ReactElement | null {
-  if (state.tabs.length === 0) return null
+export function SessionCentralTabBar({
+  state,
+  showTrace = false,
+  traceActive = false,
+  traceSpanCount,
+  onSelectConversation,
+  onSelectTrace,
+  onSelectFile,
+}: SessionCentralTabBarProps): ReactElement | null {
+  const tabs = state?.tabs ?? []
+  if (!showTrace && tabs.length === 0) return null
+  const conversationSelected = !traceActive && (!state || state.activeCentral === null)
+  const handleSelectConversation = () => {
+    if (onSelectConversation) onSelectConversation()
+    else state?.onSelectConversation()
+  }
+  const handleSelectFile = (path: string) => {
+    if (onSelectFile) onSelectFile(path)
+    else state?.onSelectFile(path)
+  }
+
   return (
-    <div className="desktop-center-tabs" role="tablist" aria-label="本机会话与打开的文件">
-      <div className="desktop-conversation-tab" data-selected={state.activeCentral === null}>
+    <div
+      className="desktop-center-tabs"
+      role="tablist"
+      aria-label={showTrace ? "本机会话、轨迹与打开的文件" : "本机会话与打开的文件"}
+    >
+      <div className="desktop-conversation-tab" data-selected={conversationSelected}>
         <button
           type="button"
           role="tab"
-          aria-selected={state.activeCentral === null}
-          onClick={state.onSelectConversation}
+          aria-selected={conversationSelected}
+          onClick={handleSelectConversation}
         >
-          对话
+          <span>对话</span>
         </button>
       </div>
-      {state.tabs.map(tab => {
+      {showTrace ? (
+        <div className="desktop-conversation-tab" data-selected={traceActive}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={traceActive}
+            onClick={onSelectTrace}
+          >
+            <IconTimeline size={14} aria-hidden="true" />
+            <span>轨迹</span>
+            {typeof traceSpanCount === "number" && traceSpanCount > 0 ? (
+              <span className="desktop-tab-count">{traceSpanCount}</span>
+            ) : null}
+          </button>
+        </div>
+      ) : null}
+      {state ? tabs.map(tab => {
         const encoded = encodeURIComponent(tab.path)
         return (
           <FileTab
@@ -49,14 +89,14 @@ export function SessionCentralTabBar({ state }: { readonly state: SessionCentral
             scope={state.uiScope}
             path={tab.path}
             name={tab.name}
-            selected={state.activeCentral === tab.path}
+            selected={!traceActive && state.activeCentral === tab.path}
             tabId={`session-central-tab-${encoded}`}
             panelId={`session-central-panel-${encoded}`}
-            onActivate={(_s, path) => state.onSelectFile(path)}
+            onActivate={(_s, path) => handleSelectFile(path)}
             onClose={(_s, path) => state.onCloseFile(path)}
           />
         )
-      })}
+      }) : null}
     </div>
   )
 }

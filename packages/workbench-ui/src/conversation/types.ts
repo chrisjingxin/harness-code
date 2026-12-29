@@ -27,7 +27,17 @@ export type ConversationTimelineEntry =
       readonly createdAtMs?: number
       readonly streaming?: boolean
       readonly ephemeral?: boolean
-      readonly runSummary?: { readonly durationMs?: number; readonly cachedTokens?: number; readonly agentName?: string }
+      readonly runSummary?: {
+        readonly durationMs?: number
+        readonly inputTokens?: number
+        readonly outputTokens?: number
+        readonly cachedTokens?: number
+        readonly usageIncomplete?: boolean
+        readonly agentName?: string
+        readonly completedAtMs?: number
+        readonly backendRunId?: string
+        readonly forkRecordId?: string
+      }
       /** 消息只持有固定材料标识，装配方经当前权限读取正文。 */
       readonly referenceIds?: readonly string[]
       /** 用户发送时附带的文件或目录展示摘要。 */
@@ -151,6 +161,9 @@ export interface ConversationTimelineProps {
   readonly onViewChange?: (scope: ConversationScope, change: ConversationTimelineChange) => void
   readonly onAddSelectionToChat?: (selection: ConversationSelectionAnnotation) => void
   readonly onResolveImagePreview?: (imageId: string) => Promise<string | null>
+  readonly onForkTurn?: (turnId: string) => void
+  readonly forkDisabled?: boolean
+  readonly forkDisabledReason?: string
   readonly rendering?: RenderingActions
 }
 
@@ -452,6 +465,7 @@ export interface ConversationActions {
   readonly onContextMenuAction?: (scope: ConversationScope, itemId: string) => void
   readonly onPasteImages?: (scope: ConversationScope, files: readonly File[]) => void
   readonly onResolveImagePreview?: (scope: ConversationScope, imageId: string) => Promise<string | null>
+  readonly onForkTurn?: (scope: ConversationScope, turnId: string) => void
   readonly rendering?: RenderingActions
 }
 
@@ -467,5 +481,7 @@ export interface ConversationViewProps {
   readonly interaction: ConversationInteractionView | null
   readonly viewState: ConversationViewState
   readonly actions: ConversationActions
+  readonly forkDisabled?: boolean
+  readonly forkDisabledReason?: string
   readonly slots?: { readonly aboveTimeline?: ReactNode; readonly aboveComposer?: ReactNode; readonly composer?: ReactNode }
 }

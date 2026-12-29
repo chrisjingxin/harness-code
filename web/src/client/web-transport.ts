@@ -13,9 +13,39 @@ import {
   type PersonalServerEvent,
 } from "@workbench/local-core/contracts"
 
-export function createWebRpcTransport(): PersonalRpcTransport {
+const KNOWN_SERVER_EVENTS = new Set<PersonalServerEvent["event"]>([
+  "auth:state",
+  "localExecution:notice",
+  "localConversations:changed",
+  "trace:updated",
+])
+
+function isPersonalServerEvent(value: unknown): value is PersonalServerEvent {
+  if (!value || typeof value !== "object") return false
+  const eventName = (value as { readonly event?: unknown }).event
+  return typeof eventName === "string" && KNOWN_SERVER_EVENTS.has(eventName as PersonalServerEvent["event"])
+}
+
+export interface WebEventSourceLike {
+  onmessage: ((event: { readonly data: string }) => void) | null
+  onerror: ((event: unknown) => void) | null
+  close(): void
+}
+
+export interface WebRpcTransportOptions {
+  readonly fetchImpl?: typeof fetch
+  readonly createEventSource?: (url: string, init: { readonly withCredentials: boolean }) => WebEventSourceLike
+}
+
+export function createWebRpcTransport(options: WebRpcTransportOptions = {}): PersonalRpcTransport {
+  const fetchFn = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const makeEventSource: ((url: string, init: { readonly withCredentials: boolean }) => WebEventSourceLike) | undefined =
+    options.createEventSource
+    ?? (typeof EventSource !== "undefined"
+      ? (url: string, init: { readonly withCredentials: boolean }) => new EventSource(url, init) as unknown as WebEventSourceLike
+      : undefined)
   const listeners = new Set<(event: PersonalServerEvent) => void>()
-  let source: EventSource | null = null
+  let source: WebEventSourceLike | null = null
   let sessionExpired = false
   let probingExpiry = false
 
@@ -43,13 +73,13 @@ export function createWebRpcTransport(): PersonalRpcTransport {
   }
 
   const ensureEventSource = () => {
-    if (source || sessionExpired || typeof EventSource === "undefined") return
-    const nextSource = new EventSource("/api/events", { withCredentials: true })
+    if (source || sessionExpired || !makeEventSource) return
+    const nextSource = makeEventSource("/api/events", { withCredentials: true })
     source = nextSource
-    nextSource.onmessage = message => {
+    nextSource.onmessage = (message: { readonly data: string }) => {
       try {
-        const parsed = decodePersonalRpcJson(JSON.parse(message.data)) as PersonalServerEvent
-        if (!parsed || typeof parsed.event !== "string") return
+        const parsed = decodePersonalRpcJson(JSON.parse(message.data))
+        if (!isPersonalServerEvent(parsed)) return
         emitEvent(parsed)
       } catch {
         // 忽略非法或心跳帧。
@@ -58,7 +88,7 @@ export function createWebRpcTransport(): PersonalRpcTransport {
     nextSource.onerror = () => {
       if (probingExpiry || sessionExpired || source !== nextSource) return
       probingExpiry = true
-      void fetch("/api/rpc", {
+      void fetchFn("/api/rpc", {
         method: "POST",
         credentials: "same-origin",
         headers: {
@@ -83,7 +113,7 @@ export function createWebRpcTransport(): PersonalRpcTransport {
       method: M,
       params: PersonalRpcMethodMap[M]["params"],
     ): Promise<PersonalRpcMethodMap[M]["result"]> {
-      const response = await fetch("/api/rpc", {
+      const response = await fetchFn("/api/rpc", {
         method: "POST",
         credentials: "same-origin",
         headers: {

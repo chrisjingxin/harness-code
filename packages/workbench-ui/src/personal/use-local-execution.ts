@@ -519,6 +519,11 @@ export function useLocalExecution(
   if (!host) return undefined
   return {
     textOnly: false,
+    ...(host.inspectRuntime ? {
+      inspectRuntime(scope) {
+        return host.inspectRuntime!(scope !== undefined ? scope : current.current.target?.scope ?? null)
+      },
+    } : {}),
     async codeCheckpoint(conversationId, action) {
       const selected = current.current.target
       if (!selected?.directory || selected.scope.conversationId !== conversationId) throw new Error("请先确认本机会话的工作目录。")

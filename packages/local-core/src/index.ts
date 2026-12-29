@@ -23,4 +23,7 @@ export * from "./execution/local-acp-host.js"
 export * from "./execution/local-directory-host.js"
 export * from "./execution/local-execution-coordinator.js"
 
+export * from "./trace/parser.js"
+export * from "./trace/service.js"
+
 export * from "./rpc/dispatcher.js"

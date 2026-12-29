@@ -150,3 +150,70 @@ test("LocalAcpHost 支持无团队与未发布会话，并在发布与停止共�
     await rm(bindings, { recursive: true, force: true })
   }
 })
+
+test("LocalAcpHost 支持 requestExtension 扩展方法与 seedNativeBinding 预埋分叉会话绑定", async () => {
+  const extAgentScript = `
+import { Readable, Writable } from "node:stream"
+import { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } from ${JSON.stringify(sdkUrl)}
+
+const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
+new AgentSideConnection(() => ({
+  async initialize() {
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      agentInfo: { name: "ext-test", version: "0.1.0" },
+      agentCapabilities: { loadSession: true },
+    }
+  },
+  async newSession() {
+    return { sessionId: "fresh-session-id" }
+  },
+  async loadSession(params) {
+    return { sessionId: params.sessionId }
+  },
+  async authenticate() { return {} },
+  async prompt() { return { stopReason: "end_turn" } },
+  async cancel() {},
+  async extMethod(method, params) {
+    return { echoedMethod: method, echoedParams: params }
+  },
+}), stream)
+`
+  const workspace = await mkdtemp(join(tmpdir(), "acp-ext-seed-ws-"))
+  const bindings = await mkdtemp(join(tmpdir(), "acp-ext-seed-bind-"))
+  const host = new LocalAcpHost(
+    {
+      executable: process.execPath,
+      args: ["--input-type=module", "-e", extAgentScript],
+      env: process.env,
+    },
+    { bindingDirectory: bindings, bindingNamespace: "seed-ns" },
+  )
+  try {
+    const forkedScope = {
+      accountId: "acc-ext",
+      workspaceId: null,
+      projectId: null,
+      conversationId: "conv-forked-target",
+    }
+    await host.seedNativeBinding(forkedScope, workspace, "seeded-native-session-99")
+    const session = await host.bind(forkedScope, workspace)
+    const opened = await session.connect()
+    assert.equal(opened.sessionId, "seeded-native-session-99")
+    assert.equal(opened.restoreStatus.kind, "restored")
+
+    await assert.rejects(
+      async () => session.requestExtension!("invalid_without_underscore", {}),
+      /ACP 扩展方法名必须以下划线开头/,
+    )
+    const extReply = await session.requestExtension!("_vendor/inspect", { sessionId: "seeded-native-session-99" })
+    assert.deepEqual(extReply, {
+      echoedMethod: "_vendor/inspect",
+      echoedParams: { sessionId: "seeded-native-session-99" },
+    })
+  } finally {
+    await host.close()
+    await rm(workspace, { recursive: true, force: true })
+    await rm(bindings, { recursive: true, force: true })
+  }
+})

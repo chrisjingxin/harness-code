@@ -73,3 +73,4 @@ export type {
 } from "./types.js"
 export { ConversationInteraction } from "./interaction.js"
 export { createImagePreviewCache } from "./image-preview-cache.js"
+export { extractForkableTurnId, formatAssistantRunSummary } from "./timeline-model.js"

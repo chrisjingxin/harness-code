@@ -82,6 +82,7 @@ export function localTurnsToTimelineEntries(
       role: "assistant",
       text: assistantText,
       createdAtMs: turn.completedAtMs,
+      ...(turn.status === "completed" && turn.runSummary ? { runSummary: turn.runSummary } : {}),
     })
   }
   return entries

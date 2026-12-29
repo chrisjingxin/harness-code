@@ -12,6 +12,7 @@ import type {
   LocalExecutionHost,
   LocalExecutionNotice,
   LocalFsBrowserHost,
+  LocalTraceHost,
 } from "@workbench/local-core/contracts"
 import type { PersonalWorkbenchPorts } from "./contracts.js"
 
@@ -41,6 +42,7 @@ export function createPersonalRpcPorts(transport: PersonalRpcTransport): Persona
     list: filter => transport.invoke("localConversations.list", { filter }),
     get: conversationId => transport.invoke("localConversations.get", { conversationId }),
     create: input => transport.invoke("localConversations.create", { input }),
+    forkFromTurn: input => transport.invoke("localConversations.forkFromTurn", { input }),
     rename: (conversationId, title) => transport.invoke("localConversations.rename", { conversationId, title }),
     updateWorkspace: (conversationId, workspaceId) =>
       transport.invoke("localConversations.updateWorkspace", { conversationId, workspaceId }),
@@ -62,6 +64,8 @@ export function createPersonalRpcPorts(transport: PersonalRpcTransport): Persona
 
   const localExecution: LocalExecutionHost = {
     listProviders: () => transport.invoke("localExecution.listProviders", undefined),
+    inspectRuntime: scope =>
+      transport.invoke("localExecution.inspectRuntime", scope !== undefined ? { scope } : undefined),
     authorizeDirectory: path => transport.invoke("localExecution.authorizeDirectory", { path }),
     authorizeAttachments: (kind, paths) => transport.invoke("localExecution.authorizeAttachments", { kind, paths }),
     promptQueue: (scope, action) => transport.invoke("localExecution.promptQueue", { scope, action }),
@@ -108,5 +112,11 @@ export function createPersonalRpcPorts(transport: PersonalRpcTransport): Persona
     list: (path, mode) => transport.invoke("fsBrowser.list", { path, mode }),
   }
 
-  return { auth, localConversations, localExecution, localDirectory, personal, fsBrowser }
+  const trace: LocalTraceHost = {
+    load: conversationId => transport.invoke("trace.load", { conversationId }),
+    onUpdated: listener =>
+      subscribeEvent(e => (e.event === "trace:updated" ? e.payload : undefined), listener),
+  }
+
+  return { auth, localConversations, localExecution, localDirectory, personal, fsBrowser, trace }
 }

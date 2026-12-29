@@ -11,13 +11,18 @@ import type {
   LocalDirectoryHost,
   LocalExecutionAvailability,
   LocalExecutionHost,
+  LocalExecutionScope,
   LocalExecutionSessionState,
   LocalExecutionUploadNotice,
   LocalFsBrowserHost,
+  LocalResult,
+  LocalTraceHost,
   PersonalAuthPort,
   PersonalHost,
   PersonalPlatformHost,
+  RuntimeInspectionSnapshot,
 } from "@workbench/local-core/contracts"
+import type { WorkbenchSessionFeatures } from "../contracts/index.js"
 import type { ConversationSendResult, ConversationTimelineEntry } from "../conversation/index.js"
 import type { AgentSessionExtensions, AgentSessionPort, AgentSessionSendInput } from "../session/index.js"
 
@@ -38,6 +43,7 @@ export type CloudSyncView = {
 /** 桌面端口在通用动作上补充宿主作用域与可选云同步扩展视图。 */
 export interface LocalSessionExecutionPort extends Omit<AgentSessionPort, "getAvailability" | "send" | "cancel"> {
   getAvailability(conversationId: string): LocalExecutionAvailability
+  inspectRuntime?(scope?: LocalExecutionScope | null): Promise<LocalResult<RuntimeInspectionSnapshot>>
   getCloudSync?(conversationId: string): CloudSyncView | undefined
   getExtraDiagnostics?(conversationId: string): readonly string[] | undefined
   send?(input: AgentSessionSendInput & { readonly scope: SessionExecutionScope }): Promise<ConversationSendResult>
@@ -56,6 +62,7 @@ export interface PersonalWorkbenchPorts {
   readonly localDirectory: LocalDirectoryHost
   readonly personal: PersonalHost
   readonly fsBrowser?: LocalFsBrowserHost
+  readonly trace?: LocalTraceHost
 }
 
 export interface PersonalSessionExtensionsContext {
@@ -130,4 +137,4 @@ export type PersonalSentImagePersister = (
   images: readonly DraftImage[],
 ) => void
 
-export type { PersonalPlatformHost }
+export type { LocalTraceHost, PersonalPlatformHost, WorkbenchSessionFeatures }

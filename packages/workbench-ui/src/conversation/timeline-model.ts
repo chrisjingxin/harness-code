@@ -276,3 +276,44 @@ export function deriveMinimapItems(entries: readonly ConversationTimelineEntry[]
     return text ? [{ entryId: entry.id, text, createdAtMs: entry.createdAtMs }] : []
   })
 }
+
+/** 格式化已完成助手回复底部的耗时与 Token 用量摘要；缺失字段绝不伪造为 0。 */
+export function formatAssistantRunSummary(input: {
+  readonly durationMs?: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+  readonly cachedTokens?: number
+  readonly usageIncomplete?: boolean
+}): string {
+  const parts: string[] = []
+  if (typeof input.durationMs === "number" && Number.isFinite(input.durationMs) && input.durationMs >= 0) {
+    parts.push(`${(input.durationMs / 1000).toFixed(1)} 秒`)
+  }
+  const hasInput = typeof input.inputTokens === "number" && Number.isFinite(input.inputTokens) && input.inputTokens >= 0
+  const hasOutput = typeof input.outputTokens === "number" && Number.isFinite(input.outputTokens) && input.outputTokens >= 0
+  if (hasInput || hasOutput) {
+    const tokenParts: string[] = []
+    if (hasInput) tokenParts.push(`输入 ${input.inputTokens!.toLocaleString("en-US")}`)
+    if (hasOutput) tokenParts.push(`输出 ${input.outputTokens!.toLocaleString("en-US")}`)
+    const suffix = input.usageIncomplete ? "（部分统计）" : ""
+    parts.push(`${tokenParts.join(" / ")} Token${suffix}`)
+  }
+  if (typeof input.cachedTokens === "number" && Number.isFinite(input.cachedTokens) && input.cachedTokens > 0) {
+    parts.push(`缓存 ${input.cachedTokens.toLocaleString("en-US")} Token`)
+  } else if (!hasInput && !hasOutput && typeof input.cachedTokens === "number" && Number.isFinite(input.cachedTokens) && input.cachedTokens === 0) {
+    parts.push("缓存 0 Token")
+  }
+  return parts.join(" · ")
+}
+
+/** 提取支持「从此处分叉」的已完成顶层助手消息轮次 ID；流式、旁路消息或无原生运行锚点的消息返回 null。 */
+export function extractForkableTurnId(entry: ConversationTimelineEntry): string | null {
+  if (entry.kind !== "message" || entry.role !== "assistant" || entry.streaming || entry.ephemeral) {
+    return null
+  }
+  if (!entry.runSummary?.forkRecordId && !entry.runSummary?.backendRunId) {
+    return null
+  }
+  const match = /^(?:local-turn|local-execution):([^:]+):assistant(?::\d+)?$/.exec(entry.id)
+  return match?.[1] ?? null
+}

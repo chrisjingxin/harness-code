@@ -14,7 +14,10 @@ import {
   parseHarnessParentMeta,
   parseHarnessRunMeta,
   parseHarnessSessionSummaryMeta,
+  parseHarnessInspectSnapshot,
+  parseHarnessForkResult,
   resolveHarnessCommand,
+  resolveHarnessTraceRootDir,
 } from "../dist/index.js"
 
 async function makeExecutable(filePath: string, content = "#!/bin/sh\nexit 0\n"): Promise<void> {
@@ -31,6 +34,8 @@ test("Harness 客户端提示开启 elicitation 与 fs 能力，并导出完整�
   assert.equal(HARNESS_CLIENT_EXTENSION_CAPABILITIES.version, 1)
   assert.ok(HARNESS_CLIENT_EXTENSION_CAPABILITIES.capabilities.includes("approval"))
   assert.ok(HARNESS_CLIENT_EXTENSION_CAPABILITIES.capabilities.includes("goal"))
+  assert.ok(HARNESS_CLIENT_EXTENSION_CAPABILITIES.capabilities.includes("inspect"))
+  assert.ok(HARNESS_CLIENT_EXTENSION_CAPABILITIES.capabilities.includes("fork"))
 })
 
 test("resolveHarnessCommand 按 agent/.venv/bin/harness-agent -> agent/.venv python -m -> PATH 顺序探测", async () => {
@@ -248,6 +253,156 @@ test("resolveHarnessCommand 优先探测随包分发的 Harness Agent 运行目�
     if (skipped.available) {
       assert.equal(skipped.source, "venv-cli")
       assert.equal(skipped.command.executable, venvCli)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("parseHarnessRunMeta/parseHarnessInspectSnapshot/parseHarnessForkResult 与 resolveHarnessTraceRootDir 完整对齐契约", () => {
+  // 1) usage_detail 明确返回 null 时绝不编造 0；部分完成时标记 usageIncomplete
+  const omittedUsage = parseHarnessRunMeta({
+    harnessCode: {
+      run: {
+        run_id: "run-99",
+        fork_record_id: "rec-99",
+        duration_ms: 420,
+        context: {
+          usage_detail: { input_tokens: null, output_tokens: null },
+        },
+      },
+    },
+  })
+  assert.deepEqual(omittedUsage, {
+    runId: "run-99",
+    forkRecordId: "rec-99",
+    durationMs: 420,
+    context: { usage_detail: { input_tokens: null, output_tokens: null } },
+  })
+
+  const partialUsage = parseHarnessRunMeta({
+    harnessCode: {
+      run: {
+        run_id: "run-100",
+        fork_record_id: "rec-100",
+        context: {
+          usage_detail: {
+            input_tokens: 512,
+            output_tokens: 128,
+            cached_read_tokens: 256,
+            output_complete: false,
+          },
+        },
+      },
+    },
+  })
+  assert.deepEqual(partialUsage?.usage, {
+    inputTokens: 512,
+    outputTokens: 128,
+    cachedTokens: 256,
+    usageIncomplete: true,
+  })
+  assert.equal(partialUsage?.runId, "run-100")
+  assert.equal(partialUsage?.forkRecordId, "rec-100")
+
+  // 2) 五合一 inspect 快照解析
+  const snapshot = parseHarnessInspectSnapshot({
+    models: {
+      available: true,
+      default_profile_id: "default",
+      profiles: [
+        {
+          profile_id: "default",
+          provider_label: "Anthropic",
+          model: "claude-sonnet-4-5",
+          context_window_tokens: 200000,
+          is_default: true,
+          available: true,
+          capabilities: ["tools", "thinking"],
+        },
+      ],
+    },
+    mcp: {
+      servers: [{ name: "docs-mcp", transport: "stdio", status: "connected", tool_names: ["search_docs"], tool_count: 1 }],
+      total_tools: 1,
+      diagnostics: [],
+    },
+    skills: {
+      snapshot: { id: "snap-skill-1", count: 1 },
+      skills: [{ id: "review", name: "review", description: "代码审查", source: "workspace", enabled: true, user_invocable: true }],
+      diagnostics: [],
+    },
+    agents: {
+      snapshot_id: "snap-agent-1",
+      agents: [{ id: "explorer", name: "explorer", description: "只读探索", source: "builtin", readonly: true, tools: ["read_file"] }],
+      diagnostics: [],
+    },
+    status: {
+      agent_version: "0.2.0",
+      workspace: "/tmp/demo",
+      default_approval_mode: "default",
+      echo_mode: false,
+      config_paths: ["/tmp/demo/.harness/config.toml"],
+      capabilities: ["inspect", "fork"],
+      diagnostics: { level: "info" },
+    },
+    session: {
+      session_id: "sess-1",
+      selected_model_id: "default",
+      approval_mode: "auto_edit",
+      workflow: "build",
+      busy: false,
+    },
+  })
+  assert.ok(snapshot)
+  assert.equal(snapshot.models.selectedProfileId, "default")
+  assert.equal(snapshot.models.profiles[0]!.contextWindowTokens, 200000)
+  assert.equal(snapshot.mcp.servers[0]!.name, "docs-mcp")
+  assert.equal(snapshot.skills.skills[0]!.name, "review")
+  assert.equal(snapshot.agents.agents[0]!.readonly, true)
+  assert.equal(snapshot.status.nativeSessionId, "sess-1")
+  assert.equal(snapshot.status.approvalMode, "auto_edit")
+
+  // 3) fork 结果与 trace 目录解析
+  assert.deepEqual(
+    parseHarnessForkResult({
+      sessionId: "fork-sess-2",
+      created: true,
+      sourceSessionId: "sess-1",
+      sourceRunId: "run-100",
+      sourceRecordId: "rec-100",
+    }),
+    {
+      sessionId: "fork-sess-2",
+      created: true,
+      sourceSessionId: "sess-1",
+      sourceRunId: "run-100",
+      sourceRecordId: "rec-100",
+    },
+  )
+  assert.equal(resolveHarnessTraceRootDir({ HARNESS_HOME: "/tmp/custom-harness" }), join("/tmp/custom-harness", "trace"))
+  assert.equal(resolveHarnessTraceRootDir({ HOME: "/tmp/custom-home" }), join("/tmp/custom-home", ".harness", "trace"))
+})
+
+test("resolveHarnessCommand 跳过已退役的 packages/agent 残留目录并命中顶层 agent/.venv", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hc-harness-retired-"))
+  try {
+    const isWin = process.platform === "win32"
+    const binDir = isWin ? "Scripts" : "bin"
+    const cliName = isWin ? "harness-agent.exe" : "harness-agent"
+    const retiredCli = join(root, "repo", "packages", "agent", ".venv", binDir, cliName)
+    const canonicalCli = join(root, "repo", "agent", ".venv", binDir, cliName)
+    const searchSeed = join(root, "repo", "packages", "harness-acp", "dist")
+    await Promise.all([
+      mkdir(join(root, "repo", "packages", "agent", ".venv", binDir), { recursive: true }),
+      mkdir(join(root, "repo", "agent", ".venv", binDir), { recursive: true }),
+      mkdir(searchSeed, { recursive: true }),
+    ])
+    await Promise.all([makeExecutable(retiredCli), makeExecutable(canonicalCli)])
+    const resolved = resolveHarnessCommand({ PATH: "" }, { searchFrom: [searchSeed], includeDefaultGuiPath: false })
+    assert.equal(resolved.available, true)
+    if (resolved.available) {
+      assert.equal(resolved.command.executable, canonicalCli)
     }
   } finally {
     await rm(root, { recursive: true, force: true })

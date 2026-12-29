@@ -8,12 +8,14 @@ import type { ReactElement } from "react"
 import { IconHome, IconSettings } from "@tabler/icons-react"
 import type {
   LocalConversationRecord,
+  LocalExecutionScope,
   PersonalAccountProfile,
   PersonalPlatformHost,
   PersonalThemeMode,
   PersonalThemeState,
 } from "@workbench/local-core/contracts"
 import { BrandMark, directoryBasename, formatShortTime } from "../common/index.js"
+import type { WorkbenchSessionFeatures } from "../contracts/index.js"
 import {
   AccountPopover,
   WorkbenchLayout,
@@ -21,7 +23,6 @@ import {
   type RailNavItem,
 } from "../layout/index.js"
 import {
-  AgentPreflightCard,
   AgentSessionPage,
   NEW_SESSION_DRAFT_ID,
   NewSessionPage,
@@ -32,6 +33,7 @@ import type { PersonalWorkbenchExtensions, PersonalWorkbenchPorts } from "./cont
 import { DirectoryPickerModal, type DirectoryPickerMode } from "./directory-picker-modal.js"
 import { PersonalAuthPanel } from "./personal-auth-panel.js"
 import { PersonalPersistence } from "./personal-persistence.js"
+import { PersonalSettingsDialog } from "./personal-settings-dialog.js"
 import { usePersonalAuth } from "./use-personal-auth.js"
 import { usePersonalSessions } from "./use-personal-sessions.js"
 
@@ -39,6 +41,8 @@ export interface PersonalWorkbenchAppProps {
   readonly ports: PersonalWorkbenchPorts
   readonly platform: PersonalPlatformHost
   readonly extensions?: PersonalWorkbenchExtensions
+  readonly features?: WorkbenchSessionFeatures
+  readonly standaloneLocal?: boolean | "auto"
   readonly brandTitle?: string
   readonly titleBarClassName?: string
 }
@@ -77,6 +81,8 @@ export function PersonalWorkbenchApp({
   ports,
   platform,
   extensions,
+  features,
+  standaloneLocal,
   brandTitle = "Harness Workbench",
   titleBarClassName,
 }: PersonalWorkbenchAppProps): ReactElement {
@@ -113,7 +119,13 @@ export function PersonalWorkbenchApp({
     handleSetThemeMode(themeState.colorScheme === "dark" ? "light" : "dark")
   }, [handleSetThemeMode, themeState.colorScheme])
 
+  const isStandaloneLocal = standaloneLocal === true || Boolean(authControls.state.standaloneLocal)
+
   if (authControls.state.status !== "signedIn") {
+    const suppressLoginFlash =
+      (standaloneLocal === "auto" || standaloneLocal === true)
+      && authControls.state.status === "loading"
+      && !authControls.action
     return (
       <main className="wb-personal-auth-screen">
         <div className="wb-personal-auth-shell">
@@ -121,7 +133,13 @@ export function PersonalWorkbenchApp({
             <BrandMark />
             <h1>{brandTitle}</h1>
           </div>
-          <PersonalAuthPanel auth={ports.auth} controls={authControls} />
+          {suppressLoginFlash ? (
+            <section className="wb-personal-auth-panel" role="status" aria-live="polite">
+              <p>正在进入本机工作台…</p>
+            </section>
+          ) : (
+            <PersonalAuthPanel auth={ports.auth} controls={authControls} />
+          )}
         </div>
       </main>
     )
@@ -133,6 +151,8 @@ export function PersonalWorkbenchApp({
       ports={ports}
       platform={platform}
       user={authControls.state.user}
+      standaloneLocal={isStandaloneLocal}
+      features={features}
       authControls={authControls}
       themeState={themeState}
       onSetThemeMode={handleSetThemeMode}
@@ -148,6 +168,8 @@ function PersonalWorkbenchSignedInShell({
   ports,
   platform,
   user,
+  standaloneLocal,
+  features,
   authControls,
   themeState,
   onSetThemeMode,
@@ -159,6 +181,8 @@ function PersonalWorkbenchSignedInShell({
   readonly ports: PersonalWorkbenchPorts
   readonly platform: PersonalPlatformHost
   readonly user: PersonalAccountProfile
+  readonly standaloneLocal: boolean
+  readonly features?: WorkbenchSessionFeatures
   readonly authControls: ReturnType<typeof usePersonalAuth>
   readonly themeState: PersonalThemeState
   readonly onSetThemeMode: (mode: PersonalThemeMode) => void
@@ -259,6 +283,8 @@ function PersonalWorkbenchSignedInShell({
     localConversations: ports.localConversations,
     localDirectory: ports.localDirectory,
     localExecution: ports.localExecution,
+    trace: ports.trace,
+    features,
     persistence,
     user,
     onOpenRightPanel: () => setRightOpen(true),
@@ -309,6 +335,17 @@ function PersonalWorkbenchSignedInShell({
   const selectedRecord = sessions.selectedRecord
   const executionPort = sessions.localExecutionPort
   const executionScope = sessions.selectedExecutionScope
+  const runtimeInspectionScope = useMemo<LocalExecutionScope | null>(
+    () => (selectedRecord && executionScope
+      ? {
+          accountId: executionScope.accountId,
+          workspaceId: executionScope.workspaceId,
+          projectId: executionScope.projectId,
+          conversationId: selectedRecord.conversationId,
+        }
+      : null),
+    [selectedRecord, executionScope],
+  )
   const agentExecutionPort = useMemo<AgentSessionPort | undefined>(() => {
     if (!executionPort || !executionScope) return undefined
     const { send, cancel, getAvailability, ...rest } = executionPort
@@ -357,6 +394,10 @@ function PersonalWorkbenchSignedInShell({
       rendering={sessions.rendering}
       extensions={customSessionExtensions}
       centralFiles={sessions.getCentralFiles()}
+      features={features}
+      trace={sessions.selectedTrace}
+      forkBusy={sessions.forkBusy}
+      onForkTurn={turnId => sessions.forkConversationFromTurn(selectedRecord.conversationId, turnId)}
       onViewChange={sessions.onViewChange}
       onChooseDirectory={() => sessions.chooseSessionDirectory(selectedRecord.conversationId)}
       onSelectDirectory={dir => sessions.selectSessionDirectory(selectedRecord.conversationId, dir)}
@@ -413,8 +454,8 @@ function PersonalWorkbenchSignedInShell({
                 ref={accountBtnRef}
                 type="button"
                 className="rail-btn"
-                title={user.userName}
-                aria-label="账号与主题"
+                title={standaloneLocal ? "外观主题" : user.userName}
+                aria-label={standaloneLocal ? "外观主题" : "账号与主题"}
                 onClick={() => setAccountMenuOpen(open => !open)}
               >
                 <span>{(user.userName || user.userNo).slice(0, 1).toUpperCase()}</span>
@@ -477,17 +518,18 @@ function PersonalWorkbenchSignedInShell({
         settingsOpen={settingsOpen}
         closeSettings={() => setSettingsOpen(false)}
         settings={(
-          <div>
-            <PersonalAuthPanel auth={ports.auth} controls={authControls} />
-            <div style={{ marginTop: 16 }}>
-              <AgentPreflightCard
-                mode="panel"
-                providers={sessions.preflightProviders?.providers}
-                checking={sessions.checkingProviders}
-                onRefresh={() => { void sessions.refreshProviders() }}
-              />
-            </div>
-          </div>
+          <PersonalSettingsDialog
+            open={settingsOpen}
+            standaloneLocal={standaloneLocal}
+            auth={ports.auth}
+            authControls={authControls}
+            localExecution={ports.localExecution}
+            executionScope={runtimeInspectionScope}
+            preflightProviders={sessions.preflightProviders?.providers}
+            checkingProviders={sessions.checkingProviders}
+            onRefreshProviders={() => { void sessions.refreshProviders() }}
+            onClose={() => setSettingsOpen(false)}
+          />
         )}
         overlays={(
           <>
@@ -496,10 +538,10 @@ function PersonalWorkbenchSignedInShell({
               anchorEl={accountBtnRef.current}
               displayName={user.userName}
               avatarUrl={user.photo}
-              statusText={user.orgName ? `${user.userNo} · ${user.orgName}` : user.userNo}
+              statusText={standaloneLocal ? "本机免登录模式" : (user.orgName ? `${user.userNo} · ${user.orgName}` : user.userNo)}
               themeMode={themeState.themeMode}
               onSetThemeMode={onSetThemeMode}
-              actions={[
+              actions={standaloneLocal ? [] : [
                 {
                   id: "sign-out",
                   label: "退出登录",

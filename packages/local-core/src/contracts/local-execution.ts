@@ -65,9 +65,115 @@ export type LocalExecutionSessionState<TTeamAsset = unknown> =
 
 export type LocalExecutionRunSummary = {
   readonly durationMs?: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
   readonly cachedTokens?: number
+  readonly usageIncomplete?: boolean
   readonly agentName?: string
   readonly completedAtMs?: number
+  readonly backendRunId?: string
+  readonly forkRecordId?: string
+}
+
+export interface RuntimeInspectionModelProfile {
+  readonly id: string
+  readonly label: string
+  readonly provider: string
+  readonly model: string
+  readonly contextWindowTokens?: number | null
+  readonly isDefault?: boolean
+  readonly available?: boolean
+  readonly unavailableReason?: string | null
+  readonly capabilities?: readonly string[]
+}
+
+export interface RuntimeInspectionModelsSection {
+  readonly available: boolean
+  readonly reason?: string | null
+  readonly defaultProfileId: string | null
+  readonly selectedProfileId: string | null
+  readonly threadBindingLabel?: string | null
+  readonly profiles: readonly RuntimeInspectionModelProfile[]
+}
+
+export interface RuntimeInspectionMcpServer {
+  readonly name: string
+  readonly transport?: string | null
+  readonly status: string
+  readonly toolNames: readonly string[]
+  readonly toolCount: number
+  readonly source?: string | null
+  readonly error?: string | null
+}
+
+export interface RuntimeInspectionMcpSection {
+  readonly servers: readonly RuntimeInspectionMcpServer[]
+  readonly totalTools: number
+  readonly diagnostics: readonly string[]
+}
+
+export interface RuntimeInspectionSkillItem {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly source: string
+  readonly enabled: boolean
+  readonly userInvocable: boolean
+  readonly argumentHint?: string | null
+}
+
+export interface RuntimeInspectionSkillsSection {
+  readonly snapshotId?: string | null
+  readonly count: number
+  readonly skills: readonly RuntimeInspectionSkillItem[]
+  readonly diagnostics: readonly string[]
+}
+
+export interface RuntimeInspectionAgentItem {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly source: string
+  readonly modelProfileId?: string | null
+  readonly approvalMode?: string | null
+  readonly readonly?: boolean
+  readonly tools?: readonly string[]
+}
+
+export interface RuntimeInspectionAgentsSection {
+  readonly snapshotId?: string | null
+  readonly agents: readonly RuntimeInspectionAgentItem[]
+  readonly diagnostics: readonly string[]
+}
+
+export interface RuntimeInspectionStatusSection {
+  readonly connected: boolean
+  readonly providerId: string
+  readonly providerLabel: string
+  readonly agentVersion?: string | null
+  readonly workspace?: string | null
+  readonly nativeSessionId?: string | null
+  readonly approvalMode?: string | null
+  readonly defaultApprovalMode?: string | null
+  readonly workflow?: string | null
+  readonly sessionBusy: boolean
+  readonly echoMode: boolean
+  readonly startupError?: string | null
+  readonly diagnosticsLevel?: string | null
+  readonly configPaths: readonly string[]
+  readonly explicitConfigPath?: string | null
+  readonly capabilities: readonly string[]
+}
+
+export interface RuntimeInspectionSnapshot {
+  readonly inspectedAtMs: number
+  readonly extensionSupported: boolean
+  readonly degradedReason?: string | null
+  readonly models: RuntimeInspectionModelsSection
+  readonly mcp: RuntimeInspectionMcpSection
+  readonly skills: RuntimeInspectionSkillsSection
+  readonly agents: RuntimeInspectionAgentsSection
+  readonly status: RuntimeInspectionStatusSection
 }
 
 export type LocalExecutionAttachment = {
@@ -200,6 +306,7 @@ export type LocalExecutionNotice =
 
 export interface LocalExecutionHost {
   listProviders(): Promise<LocalResult<AcpAgentList>>
+  inspectRuntime?(scope?: LocalExecutionScope | null): Promise<LocalResult<RuntimeInspectionSnapshot>>
   authorizeDirectory?(path: string): Promise<LocalResult<string>>
   authorizeAttachments?(kind: "file" | "directory", paths: readonly string[]): Promise<LocalResult<readonly string[]>>
   promptQueue(scope: LocalExecutionScope, action: PromptQueueAction): Promise<LocalResult<PromptQueueView>>

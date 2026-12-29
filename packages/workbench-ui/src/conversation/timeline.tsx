@@ -6,7 +6,7 @@
  *
  * 显示条目 → 按相邻 Agent 内容分组 → 渲染消息/工具 → 按个人锚点恢复或跟随滚动。
  */
-import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconLoader2, IconMessages, IconTool } from "@tabler/icons-react"
+import { IconArrowDown, IconBrain, IconCheck, IconChevronRight, IconCopy, IconFolder, IconGitFork, IconLoader2, IconMessages, IconTool } from "@tabler/icons-react"
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 
@@ -21,6 +21,8 @@ import { SelectionToolbar } from "./selection-toolbar.js"
 import {
   deriveMinimapItems,
   deriveTurnChangedFiles,
+  extractForkableTurnId,
+  formatAssistantRunSummary,
   isTurnActive,
   shouldCollapseUserText,
   splitTurnProcess,
@@ -45,7 +47,20 @@ export function ConversationTimeline(props: ConversationTimelineProps): ReactEle
 }
 
 function ConversationTimelineInstance(props: ConversationTimelineProps): ReactElement {
-  const { entries, visible, scope, viewState, onViewChange, onResolveImagePreview, rendering, activity, contentRevision } = props
+  const {
+    entries,
+    visible,
+    scope,
+    viewState,
+    onViewChange,
+    onResolveImagePreview,
+    onForkTurn,
+    forkDisabled = false,
+    forkDisabledReason,
+    rendering,
+    activity,
+    contentRevision,
+  } = props
   // 已结束的推理保留在时间线里渲染成可折叠行；空回答仍不显示。
   const visibleEntries = useMemo(
     () => entries.filter(entry =>
@@ -134,6 +149,9 @@ function ConversationTimelineInstance(props: ConversationTimelineProps): ReactEl
                 onToggleTool={onViewChange ? toggleTool : undefined}
                 onToggleOutput={onViewChange ? toggleOutput : undefined}
                 onResolveImagePreview={onResolveImagePreview}
+                onForkTurn={onForkTurn}
+                forkDisabled={forkDisabled}
+                forkDisabledReason={forkDisabledReason}
                 rendering={rendering}
                 activity={index === groups.length - 1 ? activity : null}
                 shimmerStatus={index === groups.length - 1 && shimmerStatus}
@@ -251,6 +269,9 @@ type TimelineGroupProps = {
   onToggleTool?: (id: string) => void
   onToggleOutput?: (id: string) => void
   onResolveImagePreview?: (imageId: string) => Promise<string | null>
+  onForkTurn?: (turnId: string) => void
+  forkDisabled?: boolean
+  forkDisabledReason?: string
   rendering?: RenderingActions
   activity?: ConversationTimelineActivity | null
   shimmerStatus: boolean
@@ -268,6 +289,9 @@ function areTimelineGroupPropsEqual(prev: TimelineGroupProps, next: TimelineGrou
     || prev.onToggleTool !== next.onToggleTool
     || prev.onToggleOutput !== next.onToggleOutput
     || prev.onResolveImagePreview !== next.onResolveImagePreview
+    || prev.onForkTurn !== next.onForkTurn
+    || prev.forkDisabled !== next.forkDisabled
+    || prev.forkDisabledReason !== next.forkDisabledReason
     || prev.rendering !== next.rendering
     || prev.activity !== next.activity
     || prev.shimmerStatus !== next.shimmerStatus
@@ -299,6 +323,9 @@ const TimelineGroup = memo(function TimelineGroup({
   onToggleTool,
   onToggleOutput,
   onResolveImagePreview,
+  onForkTurn,
+  forkDisabled = false,
+  forkDisabledReason,
   rendering,
   activity,
   shimmerStatus,
@@ -308,7 +335,7 @@ const TimelineGroup = memo(function TimelineGroup({
   const agentGroup = entries.some(entry => isAgentContinuation(entry))
   const assistant = entries.find(isAssistant)
   if (!agentGroup && entries.length === 1) {
-    const row = <TimelineRow entry={entries[0]} enter={isNewEntry(entries[0].id)} lastId={lastId} expandedTools={expandedTools} expandedOutputs={expandedOutputs} onToggleTool={onToggleTool} onToggleOutput={onToggleOutput} onResolveImagePreview={onResolveImagePreview} rendering={rendering} />
+    const row = <TimelineRow entry={entries[0]} enter={isNewEntry(entries[0].id)} lastId={lastId} expandedTools={expandedTools} expandedOutputs={expandedOutputs} onToggleTool={onToggleTool} onToggleOutput={onToggleOutput} onResolveImagePreview={onResolveImagePreview} onForkTurn={onForkTurn} forkDisabled={forkDisabled} forkDisabledReason={forkDisabledReason} rendering={rendering} />
     if (!activity || !assistant) return row
     return <div className="wb-conversation-agent-group">{row}<ActivityStatus activity={activity} shimmer={shimmerStatus} /></div>
   }
@@ -337,6 +364,9 @@ const TimelineGroup = memo(function TimelineGroup({
           expandedOutputs={expandedOutputs}
           onToggleTool={onToggleTool}
           onToggleOutput={onToggleOutput}
+          onForkTurn={onForkTurn}
+          forkDisabled={forkDisabled}
+          forkDisabledReason={forkDisabledReason}
           rendering={rendering}
         />
       ) : null}
@@ -779,6 +809,9 @@ const TimelineRow = memo(function TimelineRow({
   onToggleTool,
   onToggleOutput,
   onResolveImagePreview,
+  onForkTurn,
+  forkDisabled = false,
+  forkDisabledReason,
   rendering,
 }: {
   entry: ConversationTimelineEntry
@@ -791,6 +824,9 @@ const TimelineRow = memo(function TimelineRow({
   onToggleTool?: (id: string) => void
   onToggleOutput?: (id: string) => void
   onResolveImagePreview?: (imageId: string) => Promise<string | null>
+  onForkTurn?: (turnId: string) => void
+  forkDisabled?: boolean
+  forkDisabledReason?: string
   rendering?: RenderingActions
 }): ReactElement {
   if (entry.kind === "message") {
@@ -801,7 +837,35 @@ const TimelineRow = memo(function TimelineRow({
     const copyText = !entry.streaming && entry.text.trim() ? rendering?.copyText : undefined
     const sentAt = entry.role === "user" ? messageDate(entry.createdAtMs) : undefined
     const duration = hideDuration ? undefined : entry.runSummary?.durationMs
+    const inputTokens = entry.runSummary?.inputTokens
+    const outputTokens = entry.runSummary?.outputTokens
     const cachedTokens = entry.runSummary?.cachedTokens
+    const usageIncomplete = entry.runSummary?.usageIncomplete === true
+    const summaryText = formatAssistantRunSummary({
+      durationMs: duration,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      usageIncomplete,
+    })
+    const forkTurnId = onForkTurn ? extractForkableTurnId(entry) : null
+    const forkTitle = forkDisabled ? (forkDisabledReason || "当前无法执行分叉") : "从此处分叉"
+    const extraActions = forkTurnId && onForkTurn ? (
+      <>
+        {entry.extraActions}
+        <button
+          type="button"
+          className="wb-conversation-message-action"
+          data-action="fork-turn"
+          aria-label="从此处分叉"
+          title={forkTitle}
+          disabled={forkDisabled}
+          onClick={() => { if (!forkDisabled) onForkTurn(forkTurnId) }}
+        >
+          <IconGitFork aria-hidden="true" />
+        </button>
+      </>
+    ) : entry.extraActions
     return (
       <div data-conversation-entry-id={entry.id} data-enter={enter || undefined}
         className={`wb-conversation-message wb-conversation-message-${entry.role}`}
@@ -818,12 +882,9 @@ const TimelineRow = memo(function TimelineRow({
           </div>
         </div>
         {entry.ephemeral && <small className="wb-conversation-enrichment">旁路问答 · 仅本机</small>}
-        {(duration !== undefined || cachedTokens !== undefined) && <small className="wb-conversation-enrichment">
-          {[duration === undefined ? "" : (duration / 1000).toFixed(1) + " 秒",
-            cachedTokens === undefined ? "" : "缓存 " + cachedTokens + " Token"].filter(Boolean).join(" · ")}
-        </small>}
-        {copyText || sentAt || entry.extraActions ? (
-          <MessageActions text={entry.text} copyText={copyText} sentAt={sentAt} role={entry.role} extraActions={entry.extraActions} />
+        {summaryText ? <small className="wb-conversation-enrichment">{summaryText}</small> : null}
+        {copyText || sentAt || extraActions ? (
+          <MessageActions text={entry.text} copyText={copyText} sentAt={sentAt} role={entry.role} extraActions={extraActions} />
         ) : null}
       </div>
     )

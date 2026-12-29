@@ -20,6 +20,7 @@ import {
   localError,
   type CreateLocalConversationInput,
   type LocalConversationDetail,
+  type LocalConversationForkOrigin,
   type LocalConversationRecord,
   type LocalConversationsListFilter,
   type LocalConversationShareMode,
@@ -27,6 +28,7 @@ import {
   type LocalConversationStatus,
   type LocalConversationToolSummary,
   type LocalConversationTurn,
+  type LocalExecutionRunSummary,
   type LocalFixedMaterial,
   type LocalReferenceInput,
   type LocalResult,
@@ -87,8 +89,18 @@ export type AppendLocalTurnInput = {
   readonly reply: string
   readonly status: "completed" | "cancelled" | "failed"
   readonly failure?: string
+  readonly runSummary?: LocalExecutionRunSummary
   readonly acceptedAtMs: number
   readonly completedAtMs: number
+}
+
+export type CreateForkedLocalConversationInput = {
+  readonly sourceConversationId: string
+  readonly turnId: string
+  readonly targetConversationId: string
+  readonly targetNativeSessionId: string
+  readonly sourceNativeSessionId?: string | null
+  readonly sourceRunId?: string | null
 }
 
 class CorruptStoreError extends Error {
@@ -121,6 +133,17 @@ function validNullableUuid(value: unknown): value is string | null {
   return value === null || validUuid(value)
 }
 
+function isForkOrigin(value: unknown): value is LocalConversationForkOrigin | null | undefined {
+  if (value === undefined || value === null) return true
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const item = value as Partial<LocalConversationForkOrigin>
+  return validUuid(item.conversationId)
+    && typeof item.turnId === "string" && item.turnId.length > 0 && item.turnId.length <= 128
+    && (item.nativeSessionId === undefined || item.nativeSessionId === null || typeof item.nativeSessionId === "string")
+    && (item.sourceRunId === undefined || item.sourceRunId === null || typeof item.sourceRunId === "string")
+    && typeof item.forkedAtMs === "number" && Number.isFinite(item.forkedAtMs)
+}
+
 function isRecord(value: unknown): value is LocalConversationRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
   const item = value as Partial<LocalConversationRecord>
@@ -133,6 +156,8 @@ function isRecord(value: unknown): value is LocalConversationRecord {
     && typeof item.title === "string" && item.title.length >= 1 && item.title.length <= 80
     && (item.directoryPath === null || typeof item.directoryPath === "string")
     && (item.providerId === null || typeof item.providerId === "string")
+    && (item.nativeSessionId === undefined || item.nativeSessionId === null || typeof item.nativeSessionId === "string")
+    && isForkOrigin(item.forkedFrom)
     && typeof item.status === "string" && CONV_STATUSES.has(item.status)
     && typeof item.createdAtMs === "number" && Number.isFinite(item.createdAtMs)
     && typeof item.updatedAtMs === "number" && Number.isFinite(item.updatedAtMs)
@@ -178,6 +203,7 @@ function foldTurn(turn: LocalConversationTurn): LocalConversationTurn {
     reply: clipChars(turn.reply, FOLDED_REPLY_CHARS),
     status: turn.status,
     ...(turn.failure ? { failure: clipChars(turn.failure, FOLDED_FAILURE_CHARS) } : {}),
+    ...(turn.runSummary ? { runSummary: turn.runSummary } : {}),
     acceptedAtMs: turn.acceptedAtMs,
     completedAtMs: turn.completedAtMs,
   }
@@ -692,6 +718,11 @@ export class LocalConversationStore {
           ...existing,
           directoryPath: patch.directoryPath !== undefined ? patch.directoryPath : existing.directoryPath,
           providerId: patch.providerId !== undefined ? patch.providerId : existing.providerId,
+          ...(patch.nativeSessionId !== undefined
+            ? { nativeSessionId: patch.nativeSessionId }
+            : existing.nativeSessionId !== undefined
+              ? { nativeSessionId: existing.nativeSessionId }
+              : {}),
           status: patch.status !== undefined ? patch.status : existing.status,
           updatedAtMs: Date.now(),
         }
@@ -855,6 +886,7 @@ export class LocalConversationStore {
           reply: turnInput.reply,
           status: turnInput.status,
           ...(turnInput.failure ? { failure: turnInput.failure } : {}),
+          ...(turnInput.runSummary ? { runSummary: structuredClone(turnInput.runSummary) } : {}),
           acceptedAtMs: turnInput.acceptedAtMs,
           completedAtMs: turnInput.completedAtMs,
         }
@@ -892,6 +924,124 @@ export class LocalConversationStore {
         }))
       } catch (error) {
         return this.#wrapError(error, "无法保存本机会话轮次记录。")
+      }
+    })
+  }
+
+  /**
+   * 原子创建分叉本机会话：仅复制截止轮次及之前的本地消息、工具摘要与继承用量，
+   * 标题追加 `（分叉）`，绑定独立 `nativeSessionId` 与 `forkedFrom` 来源元数据。
+   * 同一 `(sourceConversationId, turnId, targetConversationId)` 重复调用幂等返回。
+   */
+  async createForkedConversation(
+    accountId: string,
+    input: CreateForkedLocalConversationInput,
+  ): Promise<LocalResult<LocalConversationRecord>> {
+    if (
+      !validAccountId(accountId)
+      || !validUuid(input.sourceConversationId)
+      || !validUuid(input.targetConversationId)
+      || !input.turnId.trim()
+      || !input.targetNativeSessionId.trim()
+    ) {
+      return localError("INVALID_REQUEST", "分叉会话参数无效。")
+    }
+    if (input.sourceConversationId === input.targetConversationId) {
+      return localError("CONVERSATION_CONFLICT", "分叉目标会话不能与源会话相同。")
+    }
+
+    return this.#enqueue(accountId, async () => {
+      try {
+        const index = await this.#readIndex(accountId)
+        const existingTarget = index.records.find(item => item.conversationId === input.targetConversationId)
+        if (existingTarget) {
+          if (
+            existingTarget.forkedFrom?.conversationId === input.sourceConversationId
+            && existingTarget.forkedFrom.turnId === input.turnId
+          ) {
+            return ok(structuredClone(existingTarget))
+          }
+          return localError("CONVERSATION_CONFLICT", "分叉目标会话标识已被其他会话占用。")
+        }
+
+        const sourceRecord = index.records.find(item => item.conversationId === input.sourceConversationId)
+        if (!sourceRecord) {
+          return localError("RESOURCE_NOT_FOUND", "源会话不存在。")
+        }
+        if (index.records.length >= MAX_LOCAL_CONVERSATIONS_PER_ACCOUNT) {
+          return localError(
+            "PAYLOAD_TOO_LARGE",
+            `本机会话数量已达 ${MAX_LOCAL_CONVERSATIONS_PER_ACCOUNT} 条上限，请清理后再分叉。`,
+          )
+        }
+
+        const sourceDetail = await this.#readDetail(accountId, input.sourceConversationId)
+        const cutoffIdx = sourceDetail.turns.findIndex(item => item.turnId === input.turnId)
+        if (cutoffIdx < 0) {
+          return localError("INVALID_REQUEST", "未找到指定的历史分叉轮次。")
+        }
+        const targetTurn = sourceDetail.turns[cutoffIdx]!
+        if (targetTurn.status !== "completed") {
+          return localError("INVALID_REQUEST", "仅支持从已成功完成的历史轮次分叉。")
+        }
+
+        let nextSequence = 1
+        const copiedTurns: LocalConversationTurn[] = []
+        for (const srcTurn of sourceDetail.turns.slice(0, cutoffIdx + 1)) {
+          const span = Math.max(2, 2 + (srcTurn.followUps?.length ?? 0) + (srcTurn.tools?.length ?? 0))
+          const sequenceStart = nextSequence
+          const sequenceEnd = sequenceStart + span - 1
+          nextSequence = sequenceEnd + 1
+          copiedTurns.push({
+            ...structuredClone(srcTurn),
+            sequenceStart,
+            sequenceEnd,
+          })
+        }
+
+        const now = Date.now()
+        const baseTitle = sanitizeTitle(sourceRecord.title, "新会话")
+        const suffix = "（分叉）"
+        const forkedTitle = baseTitle.endsWith(suffix)
+          ? baseTitle
+          : sanitizeTitle(`${[...baseTitle].slice(0, 80 - [...suffix].length).join("")}${suffix}`, `新会话${suffix}`)
+
+        const forkedRecord: LocalConversationRecord = {
+          conversationId: input.targetConversationId,
+          workspaceId: sourceRecord.workspaceId,
+          projectId: null,
+          shareMode: null,
+          shareStatus: "local_only",
+          title: forkedTitle,
+          directoryPath: sourceRecord.directoryPath,
+          providerId: sourceRecord.providerId,
+          nativeSessionId: input.targetNativeSessionId.trim(),
+          forkedFrom: {
+            conversationId: input.sourceConversationId,
+            turnId: input.turnId,
+            nativeSessionId: input.sourceNativeSessionId ?? sourceRecord.nativeSessionId ?? null,
+            sourceRunId: input.sourceRunId ?? targetTurn.runSummary?.backendRunId ?? null,
+            forkedAtMs: now,
+          },
+          status: "idle",
+          createdAtMs: now,
+          updatedAtMs: now,
+          publishedAtMs: null,
+          stoppedAtMs: null,
+          syncedSequence: 0,
+        }
+
+        await this.#writeDetail(accountId, {
+          version: 1,
+          conversationId: input.targetConversationId,
+          nextSequence,
+          turns: copiedTurns,
+        })
+        index.records.push(forkedRecord)
+        await this.#writeIndex(accountId, index)
+        return ok(structuredClone(forkedRecord))
+      } catch (error) {
+        return this.#wrapError(error, "无法保存分叉会话记录。")
       }
     })
   }

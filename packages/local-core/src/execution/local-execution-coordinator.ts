@@ -8,7 +8,7 @@
  *    将成功完成的定稿与工具摘要交给 `@workbench/collaboration-client` `ConversationUploads`。
  * 【协作边界】不直接向 Electron 注册 IPC 通道（由 `local-execution-ipc.ts` 负责），也不直接做目录磁盘授权管理（由 `local-directory-grants.ts` 负责）。
  */
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type {
   AcpAgentList,
   LocalAcpElicitationAnswer,
@@ -35,7 +35,9 @@ import {
   type ConversationPersonal,
   type DraftImage,
   type DraftImageInput,
+  type ForkLocalConversationInput,
   type ImagePreviewData,
+  type LocalConversationRecord,
   type LocalConversationTurn,
   type LocalExecutionAttachment,
   type LocalExecutionBinding,
@@ -43,6 +45,7 @@ import {
   type LocalExecutionPermission,
   type LocalExecutionPreparation,
   type LocalExecutionReceipt,
+  type LocalExecutionRunSummary,
   type LocalExecutionScope,
   type LocalExecutionSessionState,
   type LocalExecutionTool,
@@ -54,6 +57,7 @@ import {
   type PromptQueueRecord,
   type PromptQueueView,
   type QueuedPrompt,
+  type RuntimeInspectionSnapshot,
 } from "../contracts/index.js"
 import {
   createLocalAttachmentGrantStore,
@@ -304,6 +308,15 @@ function availability(session: LocalAcpSession, providerReason?: string) {
 
 const ok = <T>(value: T): LocalResult<T> => ({ ok: true, value })
 const forbidden = () => localError("INVALID_REQUEST", "仅当前账号自己的会话可以执行。")
+
+function deterministicUuidFromSeed(seed: string): string {
+  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16)
+  const buf = Buffer.from(bytes)
+  buf[6] = (buf[6]! & 0x0f) | 0x40
+  buf[8] = (buf[8]! & 0x3f) | 0x80
+  const hex = buf.toString("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 
 const MAX_FINALIZED_TOOLS = 50
 const MAX_TRACKED_TOOL_STATES = 200
@@ -1435,11 +1448,17 @@ export function createLocalExecutionCoordinator(
             && providerMatches && contextScopeMatches) {
             existing.currentScope = scope
             if (options?.localConversations) {
+              const observedNativeId = existing.session.getState?.()?.sessionId ?? existing.lastNativeSessionId
               const localRecord = await options.localConversations.getRecord(login.accountId, scope.conversationId).catch(() => null)
-              if (localRecord && (localRecord.directoryPath !== path || localRecord.providerId !== resolvedProviderId)) {
+              if (localRecord && (
+                localRecord.directoryPath !== path
+                || localRecord.providerId !== resolvedProviderId
+                || (observedNativeId && localRecord.nativeSessionId !== observedNativeId)
+              )) {
                 await options.localConversations.updateBinding(login.accountId, scope.conversationId, {
                   directoryPath: path,
                   providerId: resolvedProviderId,
+                  ...(observedNativeId ? { nativeSessionId: observedNativeId } : {}),
                 }).catch(() => {})
               }
             }
@@ -1550,7 +1569,7 @@ export function createLocalExecutionCoordinator(
                 return
               }
               if (event.type === "completed" && enabled("commands") && adapter?.parseCommand?.(event.rawMeta)?.ephemeral === true) turn.ephemeral = true
-              const metrics = event.type === "completed" && enabled("runSummary") ? adapter?.parseRun?.(event.rawMeta) : undefined
+              const metrics = event.type === "completed" && (enabled("runSummary") || enabled("fork")) ? adapter?.parseRun?.(event.rawMeta) : undefined
               if (event.type === "completed") {
                 recordContextTokens(binding, metrics?.usage?.inputTokens)
               } else if (event.type === "failed" && event.reason === "agent-disconnected") {
@@ -1565,6 +1584,19 @@ export function createLocalExecutionCoordinator(
               const failure = event.type === "failed"
                 ? (event.reason === "agent-stopped" ? stoppedMessages[event.stopReason] : failureMessages[event.reason])
                 : turnStatus === "cancelled" ? "本轮已停止。" : undefined
+              const completedRunSummary: LocalExecutionRunSummary | undefined = event.type === "completed"
+                ? {
+                    ...(agentName ? { agentName } : {}),
+                    completedAtMs,
+                    durationMs: metrics?.durationMs ?? Math.max(0, completedAtMs - turn.acceptedAtMs),
+                    ...(metrics?.usage?.inputTokens !== undefined ? { inputTokens: metrics.usage.inputTokens } : {}),
+                    ...(metrics?.usage?.outputTokens !== undefined ? { outputTokens: metrics.usage.outputTokens } : {}),
+                    ...(metrics?.usage?.cachedTokens !== undefined ? { cachedTokens: metrics.usage.cachedTokens } : {}),
+                    ...(metrics?.usage?.usageIncomplete ? { usageIncomplete: true } : {}),
+                    ...(metrics?.runId ? { backendRunId: metrics.runId } : {}),
+                    ...(metrics?.forkRecordId ? { forkRecordId: metrics.forkRecordId } : {}),
+                  }
+                : undefined
               binding.activeTurn = undefined
               if (checkpoints && turn.checkpoint) {
                 const stopped = event.type !== "failed" || event.reason === "agent-stopped"
@@ -1580,12 +1612,7 @@ export function createLocalExecutionCoordinator(
                 kind: "finished",
                 ...(turnStatus === "cancelled" ? { cancelled: true } : {}),
                 ...(turn.ephemeral ? { ephemeral: true } : {}),
-                ...(event.type === "completed" ? { runSummary: {
-                  agentName,
-                  completedAtMs,
-                  durationMs: metrics?.durationMs ?? Math.max(0, completedAtMs - turn.acceptedAtMs),
-                  cachedTokens: metrics?.usage?.cachedTokens,
-                } } : {}),
+                ...(completedRunSummary ? { runSummary: completedRunSummary } : {}),
                 availability: event.type === "failed" && event.reason === "directory-unavailable"
                   ? { available: false, reason: failureMessages[event.reason], directoryStatus: "invalid" }
                   : availability(session, binding.providerReason),
@@ -1622,6 +1649,13 @@ export function createLocalExecutionCoordinator(
                   }
                   if (!sameSessionIdentity()) return
                   if (localRecord && options?.localConversations) {
+                    const finalNativeId = session.getState?.()?.sessionId ?? binding.lastNativeSessionId
+                    if (finalNativeId && localRecord.nativeSessionId !== finalNativeId) {
+                      const updated = await options.localConversations.updateBinding(login.accountId, activeScope.conversationId, {
+                        nativeSessionId: finalNativeId,
+                      }).catch(() => null)
+                      if (updated?.ok) localRecord = updated.value
+                    }
                     const persisted = await options.localConversations.appendTurn(login.accountId, activeScope.conversationId, {
                       turnId: turn.turnId,
                       userText: turn.userText,
@@ -1633,6 +1667,7 @@ export function createLocalExecutionCoordinator(
                       reply: turn.localReply,
                       status: turnStatus,
                       ...(failure ? { failure } : {}),
+                      ...(completedRunSummary ? { runSummary: completedRunSummary } : {}),
                       acceptedAtMs: turn.acceptedAtMs,
                       completedAtMs,
                     })
@@ -1713,6 +1748,13 @@ export function createLocalExecutionCoordinator(
                 binding.lastNativeSessionId = sessionEvent.sessionId
                 binding.lastContextTokens = undefined
                 options?.contextAssembler?.resetDeliveredContext?.(activeScope, "session-reset")
+                if (sessionEvent.sessionId && options?.localConversations) {
+                  void options.localConversations.updateBinding(login.accountId, activeScope.conversationId, {
+                    nativeSessionId: sessionEvent.sessionId,
+                  }).then(res => {
+                    if (res.ok) options.onLocalConversationChanged?.(activeScope.conversationId)
+                  }).catch(() => {})
+                }
                 publishSessionSnapshot(login, activeScope, binding)
                 return
               }
@@ -1732,7 +1774,16 @@ export function createLocalExecutionCoordinator(
                     binding.lastContextTokens = undefined
                     options?.contextAssembler?.resetDeliveredContext?.(activeScope, "session-reopened")
                   }
-                  if (nextId) binding.lastNativeSessionId = nextId
+                  if (nextId) {
+                    binding.lastNativeSessionId = nextId
+                    if (options?.localConversations) {
+                      void options.localConversations.updateBinding(login.accountId, activeScope.conversationId, {
+                        nativeSessionId: nextId,
+                      }).then(res => {
+                        if (res.ok) options.onLocalConversationChanged?.(activeScope.conversationId)
+                      }).catch(() => {})
+                    }
+                  }
                 }
                 publish(login, {
                   scope: activeScope,
@@ -1747,11 +1798,17 @@ export function createLocalExecutionCoordinator(
           }
           bindings.set(key, binding)
           if (options?.localConversations) {
+            const initialNativeId = session.getState?.()?.sessionId
             const localRecord = await options.localConversations.getRecord(login.accountId, scope.conversationId).catch(() => null)
-            if (localRecord && (localRecord.directoryPath !== path || localRecord.providerId !== resolvedProviderId)) {
+            if (localRecord && (
+              localRecord.directoryPath !== path
+              || localRecord.providerId !== resolvedProviderId
+              || (initialNativeId && localRecord.nativeSessionId !== initialNativeId)
+            )) {
               await options.localConversations.updateBinding(login.accountId, scope.conversationId, {
                 directoryPath: path,
                 providerId: resolvedProviderId,
+                ...(initialNativeId ? { nativeSessionId: initialNativeId } : {}),
               }).catch(() => {})
             }
           }
@@ -1908,6 +1965,453 @@ export function createLocalExecutionCoordinator(
         if (binding) await release(key, binding)
         steeringQueueItems.delete(key)
         await checkpoints?.removeConversation(accountId, conversationId)
+      })
+    },
+
+    /**
+     * 只读查询当前或指定会话关联 Agent 的运行态快照（Models / MCP / Skills / Agents / Status）。
+     * 若目标 Agent 未连接或不支持运行态扩展查询，优雅降级返回已知会话能力与提供方状态，绝不抛错崩溃。
+     */
+    async inspectRuntime(scope?: LocalExecutionScope | null): Promise<LocalResult<RuntimeInspectionSnapshot>> {
+      const login = identity.personalIdentity()
+      if (!login || !isCurrent(login)) return forbidden()
+      if (scope && scope.accountId !== login.accountId) return forbidden()
+
+      const inspectedAtMs = Date.now()
+      const providersSnapshot = "registry" in runtime ? runtime.registry.listProviders() : null
+      let targetBinding: Binding | undefined = scope
+        ? bindings.get(localExecutionKey(scope))
+        : undefined
+      if (!targetBinding) {
+        targetBinding = [...bindings.values()].find(b => b.login.accountId === login.accountId)
+      }
+
+      const localRecord = scope && options?.localConversations
+        ? await options.localConversations.getRecord(login.accountId, scope.conversationId).catch(() => null)
+        : null
+
+      const desiredProviderId =
+        targetBinding?.providerId
+        ?? localRecord?.providerId
+        ?? providersSnapshot?.defaultProviderId
+        ?? "default"
+      const adapter = adapterFor(desiredProviderId)
+      const providerEntry = providersSnapshot?.providers.find(a => a.id === desiredProviderId)
+      const providerLabel = adapter?.displayName ?? providerEntry?.label ?? desiredProviderId
+
+      const buildFallback = (
+        state: LocalAcpSessionState | undefined,
+        degradedReason: string,
+        workspacePath: string | null,
+        busy: boolean,
+      ): RuntimeInspectionSnapshot => {
+        const modelOption = state?.configOptions.find(opt => opt.category === "model" || opt.id === "model")
+        const fallbackProfiles = state?.models?.availableModels?.map(m => ({
+          id: m.modelId,
+          label: m.name || m.modelId,
+          provider: providerLabel,
+          model: m.modelId,
+          available: true,
+        })) ?? (modelOption && modelOption.type === "select"
+          ? modelOption.options.map(opt => ({
+              id: opt.value,
+              label: opt.name || opt.value,
+              provider: providerLabel,
+              model: opt.value,
+              available: true,
+            }))
+          : [])
+        const currentModelId =
+          state?.models?.currentModelId
+          ?? (modelOption && modelOption.type === "select" ? modelOption.currentValue : null)
+          ?? null
+        const fallbackSkills = (state?.availableCommands ?? []).map(cmd => ({
+          id: cmd.name,
+          name: cmd.name,
+          description: cmd.description ?? "",
+          source: "command",
+          enabled: true,
+          userInvocable: true,
+          argumentHint: cmd.inputHint ?? null,
+        }))
+        return {
+          inspectedAtMs,
+          extensionSupported: false,
+          degradedReason,
+          models: {
+            available: fallbackProfiles.length > 0,
+            reason: fallbackProfiles.length > 0 ? null : degradedReason,
+            defaultProfileId: currentModelId,
+            selectedProfileId: currentModelId,
+            threadBindingLabel: null,
+            profiles: fallbackProfiles,
+          },
+          mcp: {
+            servers: [],
+            totalTools: 0,
+            diagnostics: state?.setupDiagnostics ?? [],
+          },
+          skills: {
+            snapshotId: null,
+            count: fallbackSkills.length,
+            skills: fallbackSkills,
+            diagnostics: [],
+          },
+          agents: {
+            snapshotId: null,
+            agents: [],
+            diagnostics: [],
+          },
+          status: {
+            connected: Boolean(state?.connected),
+            providerId: desiredProviderId,
+            providerLabel,
+            agentVersion: state?.agentInfo?.version ?? null,
+            workspace: workspacePath,
+            nativeSessionId: state?.sessionId ?? localRecord?.nativeSessionId ?? null,
+            approvalMode: state?.currentModeId ?? null,
+            defaultApprovalMode: state?.currentModeId ?? null,
+            workflow: null,
+            sessionBusy: busy,
+            echoMode: false,
+            startupError: providerEntry && !providerEntry.available ? (providerEntry.reason ?? null) : null,
+            diagnosticsLevel: null,
+            configPaths: [],
+            explicitConfigPath: null,
+            capabilities: [],
+          },
+        }
+      }
+
+      if ("error" in runtime) {
+        return ok(buildFallback(undefined, runtime.error, localRecord?.directoryPath ?? null, false))
+      }
+
+      // 优先通过已绑定的会话查询运行态扩展。
+      if (targetBinding) {
+        const currentState = targetBinding.session.getState?.()
+        if (!adapter?.inspectRpcMethod || !adapter.parseInspectSnapshot || !targetBinding.session.requestExtension) {
+          return ok(
+            buildFallback(
+              currentState,
+              "当前 Agent 未提供扩展运行态自省接口，仅展示标准 ACP 会话信息。",
+              targetBinding.selectedPath,
+              Boolean(targetBinding.activeTurn),
+            ),
+          )
+        }
+        try {
+          const nativeId = currentState?.sessionId ?? targetBinding.lastNativeSessionId ?? localRecord?.nativeSessionId
+          const raw = await targetBinding.session.requestExtension(
+            adapter.inspectRpcMethod,
+            nativeId ? { sessionId: nativeId } : {},
+          )
+          const parsed = adapter.parseInspectSnapshot(raw)
+          if (parsed) {
+            const refreshedState = targetBinding.session.getState?.()
+            return ok({
+              inspectedAtMs,
+              extensionSupported: true,
+              degradedReason: null,
+              models: parsed.models,
+              mcp: parsed.mcp,
+              skills: parsed.skills,
+              agents: parsed.agents,
+              status: {
+                ...parsed.status,
+                connected: true,
+                providerId: targetBinding.providerId,
+                providerLabel,
+                workspace: parsed.status.workspace ?? targetBinding.selectedPath,
+                nativeSessionId: parsed.status.nativeSessionId ?? nativeId ?? null,
+                sessionBusy: parsed.status.sessionBusy || Boolean(targetBinding.activeTurn),
+              },
+            })
+          }
+        } catch (error) {
+          return ok(
+            buildFallback(
+              targetBinding.session.getState?.(),
+              error instanceof Error ? error.message : "查询本机 Agent 运行态失败。",
+              targetBinding.selectedPath,
+              Boolean(targetBinding.activeTurn),
+            ),
+          )
+        }
+      }
+
+      // 尚未建立会话绑定时，若适配器支持运行态查询，则在可用目录上发起一次短生命周期只读握手查询。
+      if (adapter?.inspectRpcMethod && adapter.parseInspectSnapshot) {
+        const candidateDir = localRecord?.directoryPath || process.cwd()
+        let tempSession: LocalAcpSession | undefined
+        try {
+          const dirInfo = await inspectDirectory(candidateDir)
+          const resolvedHost = "registry" in runtime
+            ? (runtime.registry.getHostForAccount
+                ? await runtime.registry.getHostForAccount(login.accountId, desiredProviderId)
+                : runtime.registry.getHost(desiredProviderId))
+            : { host: runtime.host, available: true, reason: undefined }
+          if (!resolvedHost.available) {
+            return ok(
+              buildFallback(
+                undefined,
+                resolvedHost.reason ?? "本机 Agent 当前不可用。",
+                localRecord?.directoryPath ?? null,
+                false,
+              ),
+            )
+          }
+          tempSession = await resolvedHost.host.bind(
+            {
+              accountId: login.accountId,
+              workspaceId: null,
+              projectId: null,
+              conversationId: deterministicUuidFromSeed(`inspect:${login.accountId}:${dirInfo.path}`),
+            },
+            dirInfo.path,
+          )
+          if (tempSession.requestExtension) {
+            const raw = await tempSession.requestExtension(
+              adapter.inspectRpcMethod,
+              localRecord?.nativeSessionId ? { sessionId: localRecord.nativeSessionId } : {},
+            )
+            const parsed = adapter.parseInspectSnapshot(raw)
+            if (parsed) {
+              return ok({
+                inspectedAtMs,
+                extensionSupported: true,
+                degradedReason: null,
+                models: parsed.models,
+                mcp: parsed.mcp,
+                skills: parsed.skills,
+                agents: parsed.agents,
+                status: {
+                  ...parsed.status,
+                  connected: true,
+                  providerId: desiredProviderId,
+                  providerLabel,
+                  workspace: localRecord?.directoryPath ?? parsed.status.workspace ?? dirInfo.path,
+                  nativeSessionId: localRecord?.nativeSessionId ?? parsed.status.nativeSessionId ?? null,
+                },
+              })
+            }
+          }
+        } catch (error) {
+          return ok(
+            buildFallback(
+              undefined,
+              error instanceof Error ? error.message : "本机 Agent 尚未连接。",
+              localRecord?.directoryPath ?? null,
+              false,
+            ),
+          )
+        } finally {
+          await tempSession?.close().catch(() => {})
+        }
+      }
+
+      return ok(
+        buildFallback(
+          undefined,
+          "尚未连接本机 Agent 会话，选择工作目录或发起对话后可查看完整实时状态。",
+          localRecord?.directoryPath ?? null,
+          false,
+        ),
+      )
+    },
+
+    /**
+     * 从指定已完成顶层历史轮次分叉出一条独立新会话：
+     * 先在 ACP Agent 侧单事务幂等克隆原生会话并写入原生绑定，再原子创建新 `LocalConversationRecord`，绝不改动工作区磁盘文件。
+     */
+    forkConversation(input: ForkLocalConversationInput): Promise<LocalResult<LocalConversationRecord>> {
+      const login = identity.personalIdentity()
+      return enqueue(async () => {
+        if (!login || !isCurrent(login)) return forbidden()
+        if (!options?.localConversations) {
+          return localError("SERVICE_UNAVAILABLE", "本机会话存储尚未启用。")
+        }
+        if (input.sourceConversationId === input.targetConversationId) {
+          return localError("CONVERSATION_CONFLICT", "分叉目标会话不能与源会话相同。")
+        }
+
+        // 幂等快路径：若同一 (sourceConversationId, turnId, targetConversationId) 已落盘，直接返回既有记录。
+        const existingTarget = await options.localConversations.getRecord(
+          login.accountId,
+          input.targetConversationId,
+        ).catch(() => null)
+        if (existingTarget) {
+          if (
+            existingTarget.forkedFrom?.conversationId === input.sourceConversationId
+            && existingTarget.forkedFrom.turnId === input.turnId
+          ) {
+            return ok(existingTarget)
+          }
+          return localError("CONVERSATION_CONFLICT", "分叉目标会话标识已被其他会话占用。")
+        }
+
+        // 若用户在本轮刚结束的瞬间点击分叉，先等待该轮定稿落盘完成，避免读取详情时漏掉刚结束轮次。
+        await finalizedWrites.get(finalizedKey(login.accountId, input.sourceConversationId, input.turnId))
+
+        const sourceDetailRes = await options.localConversations.get(
+          login.accountId,
+          input.sourceConversationId,
+        )
+        if (!sourceDetailRes.ok) return sourceDetailRes
+        const { record: sourceRecord, turns } = sourceDetailRes.value
+
+        const scopedKey = localExecutionKey({
+          accountId: login.accountId,
+          workspaceId: sourceRecord.workspaceId,
+          projectId: sourceRecord.projectId,
+          conversationId: input.sourceConversationId,
+        })
+        const flatKey = localExecutionKey({
+          accountId: login.accountId,
+          workspaceId: null,
+          projectId: null,
+          conversationId: input.sourceConversationId,
+        })
+        const activeBinding = bindings.get(scopedKey) ?? bindings.get(flatKey)
+        if (
+          activeBinding?.activeTurn
+          || sourceRecord.status === "running"
+          || sourceRecord.status === "waiting_approval"
+        ) {
+          return localError("EXECUTION_STATE_CONFLICT", "当前会话正在运行或等待审批，请等待完成后再分叉。")
+        }
+
+        const targetTurn = turns.find(item => item.turnId === input.turnId)
+        if (!targetTurn) {
+          return localError("INVALID_REQUEST", "未找到指定的历史分叉轮次。")
+        }
+        if (targetTurn.status !== "completed") {
+          return localError("INVALID_REQUEST", "仅支持从已成功完成的历史轮次分叉。")
+        }
+        const cutoffRecordId = targetTurn.runSummary?.forkRecordId
+        const cutoffRunId = targetTurn.runSummary?.backendRunId
+        if (!cutoffRecordId && !cutoffRunId) {
+          return localError("INVALID_REQUEST", "该历史轮次缺少底层原生运行标识，无法执行精确分叉。")
+        }
+
+        if (!sourceRecord.directoryPath) {
+          return localError("PROJECT_PATH_INVALID", "源会话未绑定工作目录，无法执行分叉。")
+        }
+        let directory: DirectoryGrant
+        try {
+          directory = await inspectDirectory(sourceRecord.directoryPath)
+        } catch {
+          return localError("PROJECT_ROOT_CHANGED", "源会话绑定的工作目录不存在或不可访问。")
+        }
+        if ("error" in runtime) {
+          return localError("SERVICE_UNAVAILABLE", runtime.error)
+        }
+
+        const sourceScope: LocalExecutionScope = {
+          accountId: login.accountId,
+          workspaceId: sourceRecord.workspaceId,
+          projectId: sourceRecord.projectId,
+          conversationId: input.sourceConversationId,
+        }
+
+        let targetHost: LocalAcpHost
+        let resolvedProviderId: string
+        let clientMeta: LocalAcpMeta | undefined
+        if ("registry" in runtime) {
+          const desiredProvider =
+            activeBinding?.providerId
+            ?? sourceRecord.providerId
+            ?? await runtime.registry.findBoundProvider?.(sourceScope, directory.path)
+          const resolved = runtime.registry.getHostForAccount
+            ? await runtime.registry.getHostForAccount(login.accountId, desiredProvider ?? undefined)
+            : runtime.registry.getHost(desiredProvider ?? undefined)
+          if (!resolved.available) {
+            return localError("SERVICE_UNAVAILABLE", resolved.reason ?? "本机 Agent 当前不可用。")
+          }
+          targetHost = resolved.host
+          resolvedProviderId = resolved.providerId ?? desiredProvider ?? "default"
+          clientMeta = resolved.clientMeta
+        } else {
+          targetHost = runtime.host
+          resolvedProviderId = activeBinding?.providerId ?? sourceRecord.providerId ?? "default"
+          clientMeta = activeBinding?.clientMeta
+        }
+
+        const adapter = adapterFor(resolvedProviderId)
+        if (!adapter?.forkRpcMethod || !adapter.parseForkResult) {
+          return localError("INVALID_REQUEST", "当前 Agent 不支持历史轮次分叉。")
+        }
+        const clientDeclaredFork =
+          !clientMeta || Boolean(adapter.parseAgentCapabilities?.(clientMeta)?.capabilities.includes("fork"))
+        if (!clientDeclaredFork) {
+          return localError("INVALID_REQUEST", "当前 Agent 连接未启用历史轮次分叉能力。")
+        }
+
+        let tempSession: LocalAcpSession | undefined
+        try {
+          const session = activeBinding?.session ?? (tempSession = await targetHost.bind(sourceScope, directory.path))
+          if (!session.getState?.()?.agentCapabilities && session.connect) {
+            await session.connect()
+          }
+          const state = session.getState?.()
+          const agentSupportsFork = Boolean(
+            adapter.parseAgentCapabilities?.(state?.agentCapabilities)?.capabilities.includes("fork"),
+          )
+          if (!agentSupportsFork || !session.requestExtension) {
+            return localError("INVALID_REQUEST", "当前 Agent 不支持历史轮次分叉。")
+          }
+
+          const sourceNativeSessionId =
+            sourceRecord.nativeSessionId
+            ?? activeBinding?.lastNativeSessionId
+            ?? state?.sessionId
+          if (!sourceNativeSessionId) {
+            return localError("INVALID_REQUEST", "源会话尚未建立底层原生会话，无法执行分叉。")
+          }
+
+          const targetNativeSessionId = deterministicUuidFromSeed(
+            `fork-native:${login.accountId}:${input.targetConversationId}`,
+          )
+          const rawResult = await session.requestExtension(adapter.forkRpcMethod, {
+            sourceSessionId: sourceNativeSessionId,
+            ...(cutoffRecordId ? { sourceRecordId: cutoffRecordId } : {}),
+            ...(cutoffRunId ? { sourceRunId: cutoffRunId } : {}),
+            targetSessionId: targetNativeSessionId,
+          })
+          const parsedFork = adapter.parseForkResult(rawResult)
+          if (!parsedFork?.sessionId) {
+            return localError("INTERNAL_ERROR", "Agent 未返回有效的分叉会话标识。")
+          }
+
+          const targetScope: LocalExecutionScope = {
+            accountId: login.accountId,
+            workspaceId: sourceRecord.workspaceId,
+            projectId: null,
+            conversationId: input.targetConversationId,
+          }
+          await targetHost.seedNativeBinding?.(targetScope, directory.path, parsedFork.sessionId)
+          await grantStore.rememberConfirmed(login, sourceRecord.directoryPath, directory).catch(() => {})
+
+          const created = await options.localConversations.createForkedConversation(login.accountId, {
+            sourceConversationId: input.sourceConversationId,
+            turnId: input.turnId,
+            targetConversationId: input.targetConversationId,
+            targetNativeSessionId: parsedFork.sessionId,
+            sourceNativeSessionId,
+            sourceRunId: parsedFork.sourceRunId ?? cutoffRunId ?? null,
+          })
+          if (created.ok) {
+            options.onLocalConversationChanged?.(input.targetConversationId)
+          }
+          return created
+        } catch (error) {
+          return localError(
+            "INTERNAL_ERROR",
+            error instanceof Error ? error.message : "调用本机 Agent 执行会话分叉失败。",
+          )
+        } finally {
+          await tempSession?.close().catch(() => {})
+        }
       })
     },
 

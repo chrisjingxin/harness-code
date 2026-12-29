@@ -186,6 +186,9 @@ export function ConversationView(props: ConversationViewProps): ReactElement {
         onViewChange={actions.onViewChange}
         onAddSelectionToChat={actions.onAddSelectionToChat ? selection => actions.onAddSelectionToChat?.(scope, selection) : undefined}
         onResolveImagePreview={actions.onResolveImagePreview ? imageId => actions.onResolveImagePreview!(scope, imageId) : undefined}
+        onForkTurn={actions.onForkTurn ? turnId => actions.onForkTurn!(scope, turnId) : undefined}
+        forkDisabled={Boolean(props.forkDisabled || activity?.active || interaction)}
+        forkDisabledReason={props.forkDisabledReason}
         rendering={actions.rendering}
       />
       {interaction ? <ConversationInteraction key={interactionKey} scope={scope} interaction={interaction} viewState={viewState} actions={actions} blocked={interactionBlocked} status={interactionRetryable ? undefined : currentInteraction?.message} onSubmit={answer => { void submitInteraction(answer) }} /> : null}

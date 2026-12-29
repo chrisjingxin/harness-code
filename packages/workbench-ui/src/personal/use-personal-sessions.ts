@@ -23,14 +23,17 @@ import {
   type LocalExecutionHost,
   type LocalExecutionScope,
   type LocalMessageLocator,
+  type LocalTraceHost,
   type PersonalAccountProfile,
   type PersonalPlatformHost,
+  type TraceSpanEvent,
 } from "@workbench/local-core/contracts"
 import { mergeAttachmentPaths } from "../conversation/index.js"
 import type { RenderingActions } from "../rendering/index.js"
 import type { ConversationDraftImage, ConversationRevealTarget, ConversationViewChange, ConversationViewState } from "../conversation/index.js"
-import type { ConversationFileTarget, ConversationScope } from "../contracts/index.js"
+import type { ConversationFileTarget, ConversationScope, WorkbenchSessionFeatures } from "../contracts/index.js"
 import type { WorkbenchRightSlot } from "../layout/index.js"
+import type { TraceViewProps } from "../trace/index.js"
 import type { PersonalPersistence } from "./personal-persistence.js"
 import {
   conversationToMarkdown,
@@ -68,6 +71,8 @@ export type UsePersonalSessionsOptions = {
   readonly localConversations?: LocalConversationsHost
   readonly localDirectory?: LocalDirectoryHost
   readonly localExecution?: LocalExecutionHost
+  readonly trace?: LocalTraceHost
+  readonly features?: WorkbenchSessionFeatures
   readonly projectConversations?: TeamPublishingPort
   readonly persistence: PersonalPersistence
   readonly user: PersonalAccountProfile
@@ -94,6 +99,14 @@ type DetailEntry = {
   readonly status: "loading" | "ready" | "failed"
   readonly detail?: LocalConversationDetail
   readonly error?: string
+}
+
+type SessionTraceRuntime = {
+  readonly status: "idle" | "loading" | "ready" | "error"
+  readonly spans: readonly TraceSpanEvent[]
+  readonly nativeSessionId: string | null
+  readonly errorMessage: string | null
+  readonly notice: string | null
 }
 
 const DEFAULT_PERSONAL_RUNTIME: PersonalRuntimeState = {
@@ -191,6 +204,8 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     localConversations,
     localDirectory,
     localExecution,
+    trace,
+    features,
     projectConversations,
     persistence,
     user,
@@ -203,6 +218,8 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     onOpenRightPanel,
     onNotify,
   } = options
+  const gitEnabled = features?.git !== false
+  const traceEnabled = Boolean(features?.trace && trace)
 
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -244,6 +261,10 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
 
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [forkBusy, setForkBusy] = useState(false)
+  const forkInFlightRef = useRef(false)
+  const [tracesById, setTracesById] = useState<Readonly<Record<string, SessionTraceRuntime>>>({})
+  const traceSeqRef = useRef<Record<string, number>>({})
   const [directorySelectionRevision, setDirectorySelectionRevision] = useState(0)
   const [publishDialogConvId, setPublishDialogConvId] = useState<string | null>(null)
   const [stopSharingTarget, setStopSharingTarget] = useState<{
@@ -315,6 +336,71 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     })
     return res.value
   }, [localConversations])
+
+  const loadTrace = useCallback(async (conversationId: string): Promise<void> => {
+    if (!trace || !traceEnabled) return
+    const seq = (traceSeqRef.current[conversationId] ?? 0) + 1
+    traceSeqRef.current[conversationId] = seq
+    setTracesById(prev => {
+      const existing = prev[conversationId]
+      return {
+        ...prev,
+        [conversationId]: {
+          status: "loading",
+          spans: existing?.spans ?? [],
+          nativeSessionId: existing?.nativeSessionId ?? null,
+          errorMessage: null,
+          notice: existing?.notice ?? null,
+        },
+      }
+    })
+    const res = await trace.load(conversationId).catch(() => null)
+    if (!mountedRef.current || traceSeqRef.current[conversationId] !== seq) return
+    if (!res || !res.ok) {
+      setTracesById(prev => {
+        const existing = prev[conversationId]
+        return {
+          ...prev,
+          [conversationId]: {
+            status: "error",
+            spans: existing?.spans ?? [],
+            nativeSessionId: existing?.nativeSessionId ?? null,
+            errorMessage: res ? res.error.message : "读取会话执行轨迹失败。",
+            notice: null,
+          },
+        }
+      })
+      return
+    }
+    setTracesById(prev => ({
+      ...prev,
+      [conversationId]: {
+        status: "ready",
+        spans: res.value.spans,
+        nativeSessionId: res.value.nativeSessionId,
+        errorMessage: null,
+        notice: res.value.notice ?? null,
+      },
+    }))
+  }, [trace, traceEnabled])
+
+  useEffect(() => {
+    if (!trace || !traceEnabled) return
+    const unsubscribe = trace.onUpdated?.(payload => {
+      if (!mountedRef.current) return
+      setTracesById(prev => ({
+        ...prev,
+        [payload.conversationId]: {
+          status: "ready",
+          spans: payload.spans,
+          nativeSessionId: payload.nativeSessionId,
+          errorMessage: null,
+          notice: payload.notice ?? null,
+        },
+      }))
+    })
+    return () => { unsubscribe?.() }
+  }, [trace, traceEnabled])
 
   useEffect(() => {
     void reloadList()
@@ -418,6 +504,11 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     if (!selectedRecord || activeSpace !== "personal") return
     void ensurePersonalRuntimeLoaded(selectedRecord)
   }, [selectedRecord, activeSpace, ensurePersonalRuntimeLoaded])
+
+  useEffect(() => {
+    if (!traceEnabled || activeSpace !== "personal" || !selectedRecord) return
+    void loadTrace(selectedRecord.conversationId)
+  }, [traceEnabled, activeSpace, selectedRecord?.conversationId, selectedRecord?.nativeSessionId, loadTrace])
   const selectedDetailEntry = selectedConversationId ? detailsById[selectedConversationId] : undefined
   const selectedDetail = selectedDetailEntry?.detail
 
@@ -458,6 +549,7 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     selectedConversationId: activeSpace === "personal" ? selectedConversationId : null,
     selectedDirectoryPath: selectedRecord?.directoryPath ?? null,
     selectedIsLocal: Boolean(selectedRecord),
+    enableGit: gitEnabled,
   })
 
   const refreshWorkspaceRef = useRef<((source: SessionExecutionScope, id: string) => Promise<void>) | null>(null)
@@ -520,7 +612,10 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
   const onExecutionTurnFinished = useCallback((scope: LocalExecutionScope) => {
     if (!mountedRef.current) return
     void loadDetail(scope.conversationId)
-  }, [loadDetail])
+    if (traceEnabled) {
+      void loadTrace(scope.conversationId)
+    }
+  }, [loadDetail, loadTrace, traceEnabled])
 
   const onExecutionSharingStopped = useCallback((scope: LocalExecutionScope) => {
     if (!mountedRef.current) return
@@ -801,6 +896,17 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       personalRuntimesRef.current = nextRuntimes
       setPersonalRuntimes(nextRuntimes)
     }
+    setTracesById(prev => {
+      const next = { ...prev }
+      let changed = false
+      for (const id of conversationIds) {
+        if (id in next) {
+          delete next[id]
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
     setSelectedConversationId(current => (current && idSet.has(current) ? null : current))
     setCreateError(null)
   }, [])
@@ -1123,6 +1229,58 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     return null
   }, [localConversations, offline, projectConversations, reloadList, loadDetail, onNotify, onStoppedSharing, stopSharingTarget])
 
+  const forkConversationFromTurn = useCallback(async (
+    sourceConversationId: string,
+    turnId: string,
+  ): Promise<void> => {
+    if (!localConversations?.forkFromTurn) {
+      const msg = "当前环境不支持历史轮次分叉。"
+      onNotify?.(msg)
+      throw new Error(msg)
+    }
+    if (forkInFlightRef.current) return
+    forkInFlightRef.current = true
+    setForkBusy(true)
+    try {
+      const targetConversationId = crypto.randomUUID()
+      const res = await localConversations.forkFromTurn({
+        sourceConversationId,
+        turnId,
+        targetConversationId,
+      })
+      if (!res.ok) {
+        onNotify?.(res.error.message)
+        throw new Error(res.error.message)
+      }
+      const forked = res.value
+      const loadRes = await persistence.load({
+        kind: "conversation",
+        workspaceId: forked.workspaceId,
+        projectId: forked.projectId,
+        conversationId: forked.conversationId,
+      }).catch(() => null)
+      if (!mountedRef.current) return
+      const forkedScopeKey = makePersonalScopeKey(forked)
+      mutatePersonalRuntime(forked, () => ({
+        loaded: Boolean(loadRes?.ok),
+        loadedScopeKey: loadRes?.ok ? forkedScopeKey : null,
+        providerId: forked.providerId,
+        personal: EMPTY_CONVERSATION_VIEW_STATE,
+      }), true)
+      await Promise.all([
+        reloadList(),
+        loadDetail(forked.conversationId),
+      ])
+      if (!mountedRef.current) return
+      setDirectorySelectionRevision(v => v + 1)
+      setSelectedConversationId(forked.conversationId)
+      onNotify?.(`已从所选轮次分叉出「${forked.title || "新会话"}」`)
+    } finally {
+      forkInFlightRef.current = false
+      if (mountedRef.current) setForkBusy(false)
+    }
+  }, [localConversations, persistence, mutatePersonalRuntime, reloadList, loadDetail, onNotify])
+
   const recentDirectories = useMemo(() => {
     const unique: string[] = []
     const pushIfNew = (dir: string | null | undefined) => {
@@ -1181,6 +1339,32 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     ? (personalRuntimes[selectedRecord.conversationId]?.personal ?? EMPTY_CONVERSATION_VIEW_STATE)
     : EMPTY_CONVERSATION_VIEW_STATE
 
+  const selectedUserPromptsByRunId = useMemo(() => {
+    if (!selectedDetail?.turns.length) return undefined
+    const map: Record<string, string> = {}
+    for (const turn of selectedDetail.turns) {
+      const runId = turn.runSummary?.backendRunId
+      if (runId && turn.userText.trim()) {
+        map[runId] = turn.userText.replace(/\s+/g, " ").trim()
+      }
+    }
+    return Object.keys(map).length > 0 ? map : undefined
+  }, [selectedDetail?.turns])
+
+  const selectedTrace = useMemo<TraceViewProps | undefined>(() => {
+    if (!traceEnabled || !selectedRecord) return undefined
+    const traceEntry = tracesById[selectedRecord.conversationId]
+    return {
+      status: traceEntry?.status ?? "idle",
+      spans: traceEntry?.spans ?? [],
+      nativeSessionId: traceEntry?.nativeSessionId ?? selectedRecord.nativeSessionId ?? null,
+      errorMessage: traceEntry?.errorMessage ?? null,
+      notice: traceEntry?.notice ?? null,
+      userPromptsByRunId: selectedUserPromptsByRunId,
+      onRefresh: () => { void loadTrace(selectedRecord.conversationId) },
+    }
+  }, [traceEnabled, selectedRecord, tracesById, selectedUserPromptsByRunId, loadTrace])
+
   const renderRight = useCallback((slot: WorkbenchRightSlot): ReactNode | null => {
     if (activeSpace !== "personal" || !selectedRecord || !executionScope) return null
     const dockProps = localDir.buildDockProps({
@@ -1223,12 +1407,14 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
       onSelectFile: path => localDir.selectCentralFileTab(executionScope, selectedRecord.conversationId, path),
       onCloseFile: path => localDir.closeCentralFileTab(executionScope, selectedRecord.conversationId, path),
       onRefreshFile: path => localDir.refreshFile(executionScope, selectedRecord.conversationId, path),
-      onSetMode: mode => localDir.setCentralMode(executionScope, selectedRecord.conversationId, mode),
-      onOpenDiffFile: path => localDir.openDiffFile(executionScope, selectedRecord.conversationId, path),
+      ...(gitEnabled ? {
+        onSetMode: (mode: "code" | "diff") => localDir.setCentralMode(executionScope, selectedRecord.conversationId, mode),
+        onOpenDiffFile: (path: string) => localDir.openDiffFile(executionScope, selectedRecord.conversationId, path),
+      } : {}),
       onSaveScroll: (area, path, top, left) =>
         localDir.savePosition(executionScope, selectedRecord.conversationId, area, path, top, left),
     }
-  }, [selectedRecord, executionScope, localDir, user.id, rendering])
+  }, [selectedRecord, executionScope, localDir, gitEnabled, rendering])
 
   const [searchTarget, setSearchTarget] = useState<{ conversationId: string; target: ConversationRevealTarget | null } | null>(null)
   const revealSearchHit = async (locator: LocalMessageLocator, target: ConversationRevealTarget | null,
@@ -1311,6 +1497,10 @@ export function usePersonalSessions(options: UsePersonalSessionsOptions) {
     searchRevealTarget: searchTarget?.conversationId === selectedConversationId ? searchTarget.target : null,
     selectedContentRevision: selectedDetail?.turns.length ?? 0,
     selectedPersonalState,
+    selectedTrace,
+    loadTrace,
+    forkBusy,
+    forkConversationFromTurn,
     selectedGitSummary: selectedRecord && executionScope
       ? localDir.getGitSummary(executionScope, selectedRecord.conversationId)
       : null,

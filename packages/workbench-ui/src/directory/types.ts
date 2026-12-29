@@ -147,6 +147,8 @@ export type DirectoryDockProps = {
   gates: DirectoryActionGates
   viewState: DirectoryViewState
   actions: DirectoryActions
+  /** 为 false 时隐藏右侧「变更」Tab 与文件树 Git 变更徽标；默认 true（桌面端完整保留）。 */
+  showGit?: boolean
   /** 为 true 时点击文件直接触发中央分屏打开，右栏只保留干净文件树与会话信息块。 */
   preferCentralFileOpen?: boolean
   /** 为 true 时变更面板底部渲染产品暂缓态紧凑提交栏，否则保留完整提交表单。 */

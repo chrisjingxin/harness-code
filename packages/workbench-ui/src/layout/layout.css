@@ -638,6 +638,18 @@
   flex-direction: column;
   overflow: hidden;
 }
+.collaboration-modal:has(.wb-runtime-settings) {
+  width: min(94vw, 800px);
+  max-width: min(94vw, 800px);
+  height: min(84vh, 620px);
+  max-height: min(86vh, 640px);
+}
+.collaboration-modal-scroll:has(> .wb-runtime-settings) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
 .collaboration-modal-close {
   position: absolute;
   right: 16px;

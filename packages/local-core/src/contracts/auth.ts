@@ -16,15 +16,16 @@ export interface PersonalAccountProfile {
   readonly orgPathName?: string
 }
 
-/** 个人端登录状态；断网保留上次已知身份用于只读续用提示。 */
+/** 个人端登录状态；断网保留上次已知身份用于只读续用提示，`standaloneLocal` 标识纯本地免登模式。 */
 export type PersonalAuthState =
-  | { readonly status: "signedOut"; readonly reason?: "expired" }
-  | { readonly status: "loading" }
-  | { readonly status: "signedIn"; readonly user: PersonalAccountProfile }
+  | { readonly status: "signedOut"; readonly reason?: "expired"; readonly standaloneLocal?: boolean }
+  | { readonly status: "loading"; readonly standaloneLocal?: boolean }
+  | { readonly status: "signedIn"; readonly user: PersonalAccountProfile; readonly standaloneLocal?: boolean }
   | {
       readonly status: "connectionError"
       readonly lastKnownUser: PersonalAccountProfile | null
       readonly error: { readonly message: string }
+      readonly standaloneLocal?: boolean
     }
 
 /** 前端消费的窄认证端口；由 Web HTTP/RPC 或 Desktop CollaborationHost 适配提供。 */

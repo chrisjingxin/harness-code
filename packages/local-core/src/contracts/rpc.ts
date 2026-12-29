@@ -6,6 +6,7 @@ import type { AcpAgentList, LocalAcpElicitationAnswer } from "@workbench/acp-run
 import type { PersonalAccountProfile, PersonalAuthState } from "./auth.js"
 import type {
   CreateLocalConversationInput,
+  ForkLocalConversationInput,
   LocalConversationDetail,
   LocalConversationRecord,
   LocalConversationsListFilter,
@@ -25,9 +26,11 @@ import type {
   LocalSteerInput,
   PromptQueueAction,
   PromptQueueView,
+  RuntimeInspectionSnapshot,
 } from "./local-execution.js"
 import type { DraftImage, DraftImageInput, ImagePreviewData, PersonalKey, PersonalRead, PersonalResult, PersonalValue } from "./personal.js"
 import type { LocalResult } from "./result.js"
+import type { TraceLoadResult } from "./trace.js"
 
 export type PersonalRpcMethodMap = {
   "auth.getState": { params: undefined; result: LocalResult<PersonalAuthState> }
@@ -41,6 +44,7 @@ export type PersonalRpcMethodMap = {
   "localConversations.list": { params: { readonly filter?: LocalConversationsListFilter }; result: LocalResult<readonly LocalConversationRecord[]> }
   "localConversations.get": { params: { readonly conversationId: string }; result: LocalResult<LocalConversationDetail> }
   "localConversations.create": { params: { readonly input: CreateLocalConversationInput }; result: LocalResult<LocalConversationRecord> }
+  "localConversations.forkFromTurn": { params: { readonly input: ForkLocalConversationInput }; result: LocalResult<LocalConversationRecord> }
   "localConversations.rename": { params: { readonly conversationId: string; readonly title: string }; result: LocalResult<LocalConversationRecord> }
   "localConversations.updateWorkspace": { params: { readonly conversationId: string; readonly workspaceId: string | null }; result: LocalResult<LocalConversationRecord> }
   "localConversations.updateBinding": { params: { readonly conversationId: string; readonly patch: UpdateLocalConversationBindingPatch }; result: LocalResult<LocalConversationRecord> }
@@ -52,6 +56,7 @@ export type PersonalRpcMethodMap = {
   "localConversations.remove": { params: { readonly conversationId: string }; result: LocalResult<null> }
 
   "localExecution.listProviders": { params: undefined; result: LocalResult<AcpAgentList> }
+  "localExecution.inspectRuntime": { params: { readonly scope?: LocalExecutionScope | null } | undefined; result: LocalResult<RuntimeInspectionSnapshot> }
   "localExecution.authorizeDirectory": { params: { readonly path: string }; result: LocalResult<string> }
   "localExecution.authorizeAttachments": { params: { readonly paths: readonly string[]; readonly kind: "file" | "directory" }; result: LocalResult<readonly string[]> }
   "localExecution.promptQueue": { params: { readonly scope: LocalExecutionScope; readonly action: PromptQueueAction }; result: LocalResult<PromptQueueView> }
@@ -88,6 +93,7 @@ export type PersonalRpcMethodMap = {
   "personal.renameConversation": { params: { readonly key: Extract<PersonalKey, { kind: "conversation" }>; readonly title: string }; result: PersonalResult<string> }
 
   "fsBrowser.list": { params: { readonly path?: string; readonly mode?: "directories" | "all" }; result: LocalResult<FsBrowseResult> }
+  "trace.load": { params: { readonly conversationId: string }; result: LocalResult<TraceLoadResult> }
 }
 
 export type PersonalRpcMethod = keyof PersonalRpcMethodMap
@@ -96,6 +102,7 @@ export type PersonalServerEvent =
   | { readonly event: "auth:state"; readonly payload: PersonalAuthState }
   | { readonly event: "localExecution:notice"; readonly payload: LocalExecutionNotice }
   | { readonly event: "localConversations:changed"; readonly payload: { readonly conversationId: string } }
+  | { readonly event: "trace:updated"; readonly payload: TraceLoadResult }
 
 /** 客户端抽象传输通道：Web 端由 HTTP+SSE 实现，桌面端或单测也可直接复用。 */
 export interface PersonalRpcTransport {

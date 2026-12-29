@@ -19,18 +19,20 @@ export function DirectoryDock(props: DirectoryDockProps): ReactElement {
   const treeRef = useRef<HTMLDivElement>(null)
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ x: number; width: number } | null>(null)
-  const panel = viewState.panel
+  const showGit = props.showGit !== false
+  const panel = showGit ? viewState.panel : "files"
   const denied = availability.state === "denied"
-  const showChanges = !denied && (availability.state !== "offline" || changes.freshness === "cached")
+  const showChanges = showGit && !denied && (availability.state !== "offline" || changes.freshness === "cached")
   const identity = projectScopeKey(scope)
 
   const statusByPath = useMemo(() => {
     const map = new Map<string, string>()
+    if (!showGit) return map
     for (const f of changes.repository?.files ?? []) {
       map.set(f.path, f.status)
     }
     return map
-  }, [changes.repository?.files])
+  }, [changes.repository?.files, showGit])
 
   useEffect(() => {
     if (!dragging) return
@@ -80,18 +82,20 @@ export function DirectoryDock(props: DirectoryDockProps): ReactElement {
         <button type="button" role="tab" id={`${uid}-files-tab`} aria-controls={`${uid}-files-panel`} aria-selected={panel === "files"}
           tabIndex={panel === "files" ? 0 : -1} data-panel="files" className={panel === "files" ? "project-dock-tab is-selected" : "project-dock-tab"}
           onClick={() => actions.selectPanel(scope, "files")}><IconFolder size={14} aria-hidden="true" />文件</button>
-        <button type="button" role="tab" id={`${uid}-changes-tab`} aria-controls={`${uid}-changes-panel`} aria-selected={panel === "changes"}
-          tabIndex={panel === "changes" ? 0 : -1} data-panel="changes" className={panel === "changes" ? "project-dock-tab is-selected" : "project-dock-tab"}
-          onClick={() => actions.selectPanel(scope, "changes")}><IconGitBranch size={14} aria-hidden="true" />变更
-          {showChanges && changes.repository ? (
-            <span
-              className="project-git-count"
-              data-has-changes={changes.repository.files.length > 0 ? "true" : undefined}
-            >
-              {changes.repository.files.length}
-            </span>
-          ) : null}
-        </button>
+        {showGit ? (
+          <button type="button" role="tab" id={`${uid}-changes-tab`} aria-controls={`${uid}-changes-panel`} aria-selected={panel === "changes"}
+            tabIndex={panel === "changes" ? 0 : -1} data-panel="changes" className={panel === "changes" ? "project-dock-tab is-selected" : "project-dock-tab"}
+            onClick={() => actions.selectPanel(scope, "changes")}><IconGitBranch size={14} aria-hidden="true" />变更
+            {showChanges && changes.repository ? (
+              <span
+                className="project-git-count"
+                data-has-changes={changes.repository.files.length > 0 ? "true" : undefined}
+              >
+                {changes.repository.files.length}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
       </div>
       <button type="button" className="wb-icon-button project-dock-close" aria-label="关闭右侧面板" title="关闭右栏"
         onClick={() => actions.setDockOpen(scope, false)}><IconX size={15} aria-hidden="true" /></button>
@@ -133,12 +137,14 @@ export function DirectoryDock(props: DirectoryDockProps): ReactElement {
       {!denied && !preferCentralFileOpen && viewState.fileTabs.length === 0 ? <p className="project-file-empty">从上方文件树打开文件查看预览</p> : null}
     </div>
 
-    <div id={`${uid}-changes-panel`} role="tabpanel" aria-labelledby={`${uid}-changes-tab`}
-      className="project-dock-body" hidden={panel !== "changes"} inert={panel !== "changes"}>
-      {denied ? <p className="project-panel-empty">当前无权查看目录变更。</p>
-        : showChanges ? <DirectoryGitPanel key={identity} {...props} />
-          : <p className="project-panel-empty">当前没有可展示的离线变更缓存。</p>}
-    </div>
+    {showGit ? (
+      <div id={`${uid}-changes-panel`} role="tabpanel" aria-labelledby={`${uid}-changes-tab`}
+        className="project-dock-body" hidden={panel !== "changes"} inert={panel !== "changes"}>
+        {denied ? <p className="project-panel-empty">当前无权查看目录变更。</p>
+          : showChanges ? <DirectoryGitPanel key={identity} {...props} />
+            : <p className="project-panel-empty">当前没有可展示的离线变更缓存。</p>}
+      </div>
+    ) : null}
   </aside>
 }
 

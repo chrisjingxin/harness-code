@@ -17,6 +17,7 @@ import {
   type CreateLocalConversationInput,
   type DraftImage,
   type DraftImageInput,
+  type ForkLocalConversationInput,
   type LocalConversationsListFilter,
   type LocalDirectoryHost,
   type LocalExecutionScope,
@@ -40,6 +41,7 @@ import type { LocalExecutionCoordinator, LocalExecutionUploadPort } from "../exe
 import type { LocalConversationStore } from "../storage/local-conversation-store.js"
 import { MAX_ATTACHMENTS } from "../storage/local-directory-grants.js"
 import type { PersonalStore } from "../storage/personal-store.js"
+import type { LocalTraceService } from "../trace/service.js"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const USER_ID_PATTERN = /^[0-9a-f]{32}$/
@@ -98,17 +100,33 @@ function isCreateInput(value: unknown): value is CreateLocalConversationInput {
 
 function isBindingPatch(value: unknown): value is UpdateLocalConversationBindingPatch {
   if (!isPlainObject(value)) return false
-  if (Object.keys(value).some(key => key !== "directoryPath" && key !== "providerId" && key !== "status")) return false
+  if (Object.keys(value).some(key =>
+    key !== "directoryPath" && key !== "providerId" && key !== "nativeSessionId" && key !== "status")) {
+    return false
+  }
   if (value.directoryPath !== undefined && value.directoryPath !== null && (typeof value.directoryPath !== "string" || value.directoryPath.length > 4096)) {
     return false
   }
   if (value.providerId !== undefined && value.providerId !== null && (typeof value.providerId !== "string" || value.providerId.length > 64)) {
     return false
   }
+  if (value.nativeSessionId !== undefined && value.nativeSessionId !== null && (typeof value.nativeSessionId !== "string" || value.nativeSessionId.length > 256 || !hasNoControlChars(value.nativeSessionId))) {
+    return false
+  }
   if (value.status !== undefined && (typeof value.status !== "string" || !["idle", "running", "waiting_approval", "error"].includes(value.status))) {
     return false
   }
   return true
+}
+
+function isForkConversationInput(value: unknown): value is ForkLocalConversationInput {
+  if (!isPlainObject(value)) return false
+  if (Object.keys(value).some(key => key !== "sourceConversationId" && key !== "turnId" && key !== "targetConversationId")) {
+    return false
+  }
+  return isUuid(value.sourceConversationId)
+    && isUuid(value.targetConversationId)
+    && isNonControlString(value.turnId, 128)
 }
 
 function isMarkPublishedInput(value: unknown): value is MarkLocalConversationPublishedInput {
@@ -278,6 +296,7 @@ export interface PersonalRpcDependencies {
   readonly localDirectory: LocalDirectoryHost
   readonly personal: PersonalStore
   readonly fsBrowser?: LocalFsBrowserHost
+  readonly trace?: LocalTraceService
   readonly uploads?: LocalExecutionUploadPort | null
   readonly revealPath?: (path: string) => Promise<string>
 }
@@ -289,7 +308,7 @@ export type PersonalRpcDispatcher = <M extends PersonalRpcMethod>(
 
 /** 创建个人工作台唯一服务端 RPC 路由器；所有入参在分发边界严格校验。 */
 export function createPersonalRpcDispatcher(deps: PersonalRpcDependencies): PersonalRpcDispatcher {
-  const { auth, identity, localConversations, localExecution, localDirectory, personal, fsBrowser, uploads, revealPath } = deps
+  const { auth, identity, localConversations, localExecution, localDirectory, personal, fsBrowser, trace, uploads, revealPath } = deps
   const accountId = () => identity.personalIdentity()?.accountId ?? null
   const requireLogin = () => localError("AUTHENTICATION_REQUIRED", "请先登录后再执行该操作。")
 
@@ -349,6 +368,13 @@ export function createPersonalRpcDispatcher(deps: PersonalRpcDependencies): Pers
         return isCreateInput(params.input)
           ? localConversations.create(id, params.input)
           : localError("INVALID_REQUEST", "创建本机会话参数无效。")
+      }
+      case "localConversations.forkFromTurn": {
+        const id = accountId()
+        if (!id) return requireLogin()
+        return isForkConversationInput(params.input)
+          ? localExecution.forkConversation(params.input)
+          : localError("INVALID_REQUEST", "分叉本机会话参数无效。")
       }
       case "localConversations.rename": {
         const id = accountId()
@@ -458,6 +484,14 @@ export function createPersonalRpcDispatcher(deps: PersonalRpcDependencies): Pers
 
       case "localExecution.listProviders":
         return localExecution.listProviders()
+      case "localExecution.inspectRuntime": {
+        const id = accountId()
+        if (!id) return requireLogin()
+        if (params.scope !== undefined && params.scope !== null && !isLocalExecutionScope(params.scope)) {
+          return localError("INVALID_REQUEST", "运行态查询会话作用域无效。")
+        }
+        return localExecution.inspectRuntime((params.scope as LocalExecutionScope | null | undefined) ?? null)
+      }
       case "localExecution.authorizeDirectory": {
         const id = accountId()
         if (!id) return requireLogin()
@@ -587,6 +621,15 @@ export function createPersonalRpcDispatcher(deps: PersonalRpcDependencies): Pers
           return localError("INVALID_REQUEST", "目录浏览参数无效。")
         }
         return fsBrowser.list(targetPath, mode)
+      }
+      case "trace.load": {
+        const id = accountId()
+        if (!id) return requireLogin()
+        if (!trace) return localError("SERVICE_UNAVAILABLE", "当前环境未启用执行轨迹服务。")
+        if (!isUuid(params.conversationId)) {
+          return localError("INVALID_REQUEST", "轨迹查询会话标识无效。")
+        }
+        return trace.loadConversationTrace(params.conversationId)
       }
       default: {
         const _exhaustive: never = method

@@ -23,6 +23,7 @@ from jsonschema.exceptions import ValidationError
 
 from harness_agent import __version__
 from harness_agent.diagnostic_log.runtime import DiagnosticLog, ensure_log, safe_context_value
+from harness_agent.tracing import func_monitor, trace_monitor
 from harness_agent.host.attachments import AttachmentManager
 from harness_agent.host.control_lease import (
     ActivityFacts,
@@ -1892,6 +1893,37 @@ class AgentHost:
             return None
         return await self._ensure_thread_persistence()
 
+    def _trace_log_dir(self) -> Path:
+        """链路日志按工作区指纹分目录，写到用户目录而不是仓库 log。"""
+        from harness_agent.threads.thread_records import workspace_fingerprint
+
+        config_home = getattr(self, "_config_home", None)
+        if config_home is not None:
+            return config_home.expanduser() / ".harness" / "trace" / workspace_fingerprint(self._workspace)
+        configured = os.environ.get("HARNESS_HOME", "").strip()
+        if configured:
+            return Path(configured).expanduser() / "trace" / workspace_fingerprint(self._workspace)
+        return Path.home().expanduser() / ".harness" / "trace" / workspace_fingerprint(self._workspace)
+
+    @trace_monitor(
+        session_id=lambda _self, command, _persistence: command.thread_id,
+        run_id=lambda _self, command, _persistence: command.run_id,
+        log_dir=lambda self, _command, _persistence: self._trace_log_dir(),
+        capture=lambda self, _command, _persistence: (
+            self._config.trace.capture if getattr(self, "_config", None) is not None else "full"
+        ),
+        retention_days=lambda self, _command, _persistence: (
+            self._config.trace.retention_days
+            if getattr(self, "_config", None) is not None
+            else 14
+        ),
+        manual=True,
+    )
+    @func_monitor(
+        name="run.prepare",
+        idempotency_key=lambda call: f"run.prepare:{call.args[1].run_id}",
+        manual=True,
+    )
     async def _prepare_run(
         self,
         command: StartRun,
@@ -2210,6 +2242,19 @@ class AgentHost:
         parsed = ContextCompactParams.model_validate(params)
         return await self.compact_thread(self._current_connection(), parsed.thread_id)
 
+    @trace_monitor(
+        session_id=lambda _self, _connection, thread_id: str(thread_id),
+        run_id=lambda _self, _connection, _thread_id: f"context-compact:{uuid.uuid4().hex}",
+        log_dir=lambda self, _connection, _thread_id: self._trace_log_dir(),
+        capture=lambda self, _connection, _thread_id: (
+            self._config.trace.capture if getattr(self, "_config", None) is not None else "full"
+        ),
+        retention_days=lambda self, _connection, _thread_id: (
+            self._config.trace.retention_days
+            if getattr(self, "_config", None) is not None
+            else 14
+        ),
+    )
     async def compact_thread(
         self, connection: ProtocolConnection, thread_id: str
     ) -> dict[str, object]:
@@ -2640,6 +2685,293 @@ class AgentHost:
             owner_connection_id=connection.connection_id,
         )
         return {"thread": payload}
+
+    async def inspect_runtime(
+        self,
+        connection: ProtocolConnection,
+        thread_id: str | None = None,
+    ) -> dict[str, object]:
+        """返回只读且严格脱敏的 Host 运行态五合一快照（Models / MCP / Skills / Agents / Status）。
+
+        该方法不读取 ContextVar，不修改任何会话或配置状态；回声模式或配置缺失时
+        对受影响的分类返回明确原因与空集合，不中断其它分类的只读观测。
+        """
+        if connection.closed:
+            raise RpcError(-32002, "CONNECTION_CLOSED")
+        snapshot = await self.ensure_ready()
+        await self._refresh_control_plane_catalog()
+        await self._ensure_mcp_connected()
+        registry = await self._refresh_skill_catalog()
+
+        # 1. 模型目录与当前会话绑定
+        models_section: dict[str, object]
+        if self._allow_echo:
+            models_section = {
+                "available": False,
+                "reason": "echo_mode",
+                "default_profile_id": None,
+                "profiles": [],
+                "thread_selection": None,
+                "last_run_binding": None,
+                "thread_binding": None,
+            }
+        else:
+            self._load_config()
+            config = self._config
+            if config is None or config.model_catalog is None:
+                models_section = {
+                    "available": False,
+                    "reason": _redact_secret_text(
+                        self._startup_error or "MODEL_CONFIGURATION_REQUIRED"
+                    ),
+                    "default_profile_id": None,
+                    "profiles": [],
+                    "thread_selection": None,
+                    "last_run_binding": None,
+                    "thread_binding": None,
+                }
+            else:
+                profiles = [
+                    profile.picker_summary()
+                    for _, profile in sorted(config.model_catalog.profiles.items())
+                ]
+                thread_selection: object = None
+                last_run_binding: object = None
+                thread_binding: object = None
+                if thread_id and self._thread_persistence_enabled():
+                    try:
+                        persisted = await (
+                            await self._ensure_thread_persistence()
+                        ).load_run_state(thread_id)
+                        latest = persisted.latest_run
+                        if latest is not None:
+                            thread_selection = latest.requested_selection.to_record()
+                            last_run_binding = latest.protocol_primary_model()
+                        thread_binding = describe_thread_binding(persisted).to_record()
+                    except Exception:
+                        # 刚通过 session/new 建立但尚未发送首条消息的会话尚未落库，保持绑定为空。
+                        pass
+                models_section = {
+                    "available": True,
+                    "reason": None,
+                    "default_profile_id": config.model_catalog.default_profile,
+                    "profiles": profiles,
+                    "thread_selection": thread_selection,
+                    "last_run_binding": last_run_binding,
+                    "thread_binding": thread_binding,
+                }
+
+        # 2. MCP 服务连接状态（仅保留名称、传输类型、连接态、工具清单、来源与脱敏错误）
+        async with self._mcp_state_lock:
+            manager = self._mcp_manager
+            raw_statuses = manager.get_server_statuses() if manager is not None else []
+            mcp_diagnostics = [
+                _redact_secret_text(str(item))
+                for item in list(self._mcp_diagnostics)[:20]
+            ]
+        sanitized_servers: list[dict[str, object]] = []
+        for item in raw_statuses:
+            if not isinstance(item, Mapping):
+                continue
+            raw_tools = item.get("tool_names")
+            tool_names = (
+                [str(name) for name in raw_tools if isinstance(name, str)]
+                if isinstance(raw_tools, (list, tuple))
+                else []
+            )
+            raw_error = item.get("error")
+            sanitized_servers.append(
+                {
+                    "name": str(item.get("name") or ""),
+                    "transport": (
+                        str(item["transport"])
+                        if isinstance(item.get("transport"), str)
+                        else None
+                    ),
+                    "status": str(item.get("status") or "unknown"),
+                    "tool_names": tool_names,
+                    "tool_count": len(tool_names),
+                    "source": (
+                        str(item["source"])
+                        if isinstance(item.get("source"), str)
+                        else None
+                    ),
+                    "error": (
+                        _redact_secret_text(str(raw_error))
+                        if isinstance(raw_error, str) and raw_error
+                        else None
+                    ),
+                }
+            )
+        mcp_section: dict[str, object] = {
+            "servers": sanitized_servers,
+            "total_tools": sum(len(s["tool_names"]) for s in sanitized_servers),  # type: ignore[arg-type]
+            "diagnostics": mcp_diagnostics,
+        }
+
+        # 3. Skills 清单与诊断
+        raw_skills = registry.list(include_disabled=True)
+        sanitized_skills: list[dict[str, object]] = []
+        for skill in raw_skills:
+            if not isinstance(skill, Mapping):
+                continue
+            sanitized_skills.append(
+                {
+                    "id": str(skill.get("id") or skill.get("name") or ""),
+                    "name": str(skill.get("name") or skill.get("id") or ""),
+                    "description": str(skill.get("description") or ""),
+                    "source": str(skill.get("source") or "builtin"),
+                    "enabled": bool(skill.get("enabled", True)),
+                    "user_invocable": bool(skill.get("user_invocable", True)),
+                    "argument_hint": (
+                        str(skill["argument_hint"])
+                        if isinstance(skill.get("argument_hint"), str)
+                        else None
+                    ),
+                }
+            )
+        skills_section: dict[str, object] = {
+            "snapshot": registry.snapshot(),
+            "skills": sanitized_skills,
+            "diagnostics": _redact_inspection_value(list(registry.diagnostics[:20])),
+        }
+
+        # 4. Agents（内置与插件 Subagents，不含系统提示词正文）
+        agents_list: list[dict[str, object]] = []
+        agents_snapshot_id: str | None = None
+        agent_diagnostics: list[object] = [
+            _redact_inspection_value(item) for item in list(self._plugin_diagnostics)[:20]
+        ]
+        try:
+            catalog = self._agent_catalog_for_control_plane()
+            agents_snapshot_id = catalog.snapshot_id
+            bound = (
+                dict(self._config.experimental.delegation.bound_models)
+                if self._config is not None
+                else {}
+            )
+            for item in catalog.list_agents():
+                if not isinstance(item, Mapping):
+                    continue
+                agent_id = str(item.get("id") or "")
+                entry = dict(item)
+                entry.pop("prompt", None)
+                entry.pop("system_prompt", None)
+                if agent_id in bound:
+                    entry["model_profile_id"] = bound[agent_id]
+                agents_list.append(entry)
+            agent_diagnostics.extend(
+                _redact_inspection_value(item) for item in list(catalog.diagnostics)[:20]
+            )
+        except Exception:
+            from harness_agent.runtime.builtin_agents import BUILTIN_AGENTS_BY_ID
+
+            for agent_id, record in sorted(BUILTIN_AGENTS_BY_ID.items()):
+                agents_list.append(
+                    {
+                        "id": agent_id,
+                        "name": getattr(record, "name", agent_id),
+                        "description": getattr(record, "description", ""),
+                        "source": "builtin",
+                        "approval_mode": getattr(record, "max_approval_mode", None),
+                    }
+                )
+        agents_section: dict[str, object] = {
+            "snapshot_id": agents_snapshot_id,
+            "agents": agents_list,
+            "diagnostics": agent_diagnostics[:20],
+        }
+
+        # 5. 运行状态与配置路径摘要
+        from harness_agent import __version__ as agent_version
+
+        config_paths = (
+            [str(path) for path in self._config.paths]
+            if self._config is not None
+            else []
+        )
+        status_section: dict[str, object] = {
+            "agent_version": agent_version,
+            "workspace": str(self._workspace),
+            "echo_mode": bool(self._allow_echo),
+            "startup_error": (
+                _redact_secret_text(snapshot.startup_error)
+                if snapshot.startup_error
+                else None
+            ),
+            "default_approval_mode": snapshot.default_approval_mode,
+            "diagnostics": snapshot.diagnostics,
+            "config_summary": snapshot.config_summary,
+            "config_paths": config_paths,
+            "explicit_config_path": (
+                str(self._config_path) if self._config_path is not None else None
+            ),
+            "capabilities": sorted(connection.enabled_capabilities),
+        }
+
+        redacted = _redact_inspection_value(
+            {
+                "models": models_section,
+                "mcp": mcp_section,
+                "skills": skills_section,
+                "agents": agents_section,
+                "status": status_section,
+            }
+        )
+        return redacted if isinstance(redacted, dict) else {}
+
+    async def fork_thread(
+        self,
+        connection: ProtocolConnection,
+        source_thread_id: str,
+        source_cutoff_id: str,
+        target_thread_id: str,
+    ) -> dict[str, object]:
+        """在源线程空闲时按已完成顶层轮次截止点分叉新线程；相同三元组支持幂等重放。"""
+        if connection.closed:
+            raise RpcError(-32002, "CONNECTION_CLOSED")
+        self._require_threads_available()
+        persistence = await self._ensure_thread_persistence()
+
+        # 若目标线程在先前同一三元组请求中已成功落库，即使源线程此后正忙也允许幂等返回。
+        existing_origin = await persistence.get_thread_fork_origin(target_thread_id)
+        if existing_origin is not None:
+            if existing_origin["source_thread_id"] == source_thread_id and source_cutoff_id in {
+                existing_origin["source_record_id"],
+                existing_origin["source_run_id"],
+            }:
+                result = await persistence.fork_thread(
+                    source_thread_id,
+                    source_cutoff_id,
+                    target_thread_id,
+                )
+                return {
+                    "created": bool(result["created"]),
+                    "thread": _thread_summary_payload(result["thread"]),
+                    "source_thread_id": result["source_thread_id"],
+                    "source_run_id": result["source_run_id"],
+                    "source_record_id": result["source_record_id"],
+                }
+            raise RpcError(
+                -32603,
+                "THREAD_FORK_TARGET_CONFLICT",
+                {"code": "THREAD_FORK_TARGET_CONFLICT", "retryable": False},
+            )
+
+        async with self._run_coordinator.idle_thread(source_thread_id):
+            result = await persistence.fork_thread(
+                source_thread_id,
+                source_cutoff_id,
+                target_thread_id,
+            )
+            payload = _thread_summary_payload(result["thread"])
+            return {
+                "created": bool(result["created"]),
+                "thread": payload,
+                "source_thread_id": result["source_thread_id"],
+                "source_run_id": result["source_run_id"],
+                "source_record_id": result["source_record_id"],
+            }
 
     def _schedule_thread_title_autogen(
         self,
@@ -7135,3 +7467,67 @@ def _subagent_budget_for(
 def _compose_rpc_error(error: ComposeSessionError) -> RpcError:
     """把 Compose 稳定错误码原样透传为 JSON-RPC 错误。"""
     return RpcError(-32004, error.code, {"code": error.code, "retryable": False})
+
+
+_SECRET_INSPECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "api-key",
+        "secret",
+        "client_secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "auth_token",
+        "bearer_token",
+        "password",
+        "passwd",
+        "credential",
+        "credentials",
+        "authorization",
+        "cookie",
+        "cookies",
+        "set-cookie",
+        "set_cookie",
+        "env",
+        "headers",
+        "private_key",
+    }
+)
+
+_SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"https?://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(
+        r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|cookie)\s*[:=]\s*[^\s,;\"']+"
+    ),
+)
+
+
+def _redact_secret_text(text: str) -> str:
+    """抹除诊断或错误字符串中可能附带的凭据字面量。"""
+    redacted = text
+    for pattern in _SECRET_VALUE_PATTERNS:
+        redacted = pattern.sub("[REDACTED]", redacted)
+    return redacted
+
+
+def _redact_inspection_value(value: object) -> object:
+    """递归清洗运行态快照，确保任何敏感键名或内嵌凭据都不会越界出站。"""
+    if isinstance(value, str):
+        return _redact_secret_text(value)
+    if isinstance(value, Mapping):
+        cleaned: dict[str, object] = {}
+        for raw_key, item in value.items():
+            key = str(raw_key)
+            normalized = key.strip().lower()
+            if normalized in _SECRET_INSPECTION_KEYS:
+                continue
+            cleaned[key] = _redact_inspection_value(item)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [_redact_inspection_value(item) for item in value]
+    return value

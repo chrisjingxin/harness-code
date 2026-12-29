@@ -981,4 +981,4 @@ def evaluate_permission(
 
     decision = mode_perm  # type: ignore[assignment]
 
-    return decision
+    return finish(decision, "L5")

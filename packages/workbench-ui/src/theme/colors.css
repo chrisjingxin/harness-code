@@ -146,6 +146,22 @@
   --sidebar-search-bg: var(--surface);
   --thread-selected-bg: var(--selected);
   --overlay-scrim: rgba(16, 16, 19, .36);
+
+  /* Trace 轨迹视图语义令牌（Light） */
+  --trace-lane-input: #2b59e8;
+  --trace-lane-model: #6b52d9;
+  --trace-lane-tools: #09695a;
+  --trace-kind-run: #3b49df;
+  --trace-kind-agent: #5b63d3;
+  --trace-kind-model: #7c3aed;
+  --trace-kind-tool: #0d9488;
+  --trace-kind-context: #0284c7;
+  --trace-kind-policy: #b45309;
+  --trace-kind-interaction: #2563eb;
+  --trace-kind-db: #4f46e5;
+  --trace-kind-middleware: #64748b;
+  --trace-track-bg: rgba(0, 0, 0, .035);
+  --trace-grid-line: rgba(0, 0, 0, .07);
 }
 
 :root[data-theme="dark"] {
@@ -291,4 +307,20 @@
   --sidebar-search-bg: var(--surface);
   --thread-selected-bg: var(--selected);
   --overlay-scrim: rgba(0, 0, 0, .60);
+
+  /* Trace 轨迹视图语义令牌（Dark） */
+  --trace-lane-input: #82a0ff;
+  --trace-lane-model: #a78bfa;
+  --trace-lane-tools: #46c7ae;
+  --trace-kind-run: #8c93f8;
+  --trace-kind-agent: #93c5fd;
+  --trace-kind-model: #c4b5fd;
+  --trace-kind-tool: #5eead4;
+  --trace-kind-context: #7dd3fc;
+  --trace-kind-policy: #fbbf24;
+  --trace-kind-interaction: #93c5fd;
+  --trace-kind-db: #a5b4fc;
+  --trace-kind-middleware: #94a3b8;
+  --trace-track-bg: rgba(255, 255, 255, .045);
+  --trace-grid-line: rgba(255, 255, 255, .08);
 }

@@ -13,7 +13,17 @@ export const HARNESS_EXT_VERSION = 1 as const
 /** 客户端声明的 `_meta.harnessCode` 能力列表，与 Python 侧 `ext.py` 对齐。 */
 export const HARNESS_CLIENT_EXTENSION_CAPABILITIES = {
   version: HARNESS_EXT_VERSION,
-  capabilities: ["approval", "runSummary", "sessionSummary", "subagent", "goal", "commands", "steering"] as const,
+  capabilities: [
+    "approval",
+    "runSummary",
+    "sessionSummary",
+    "subagent",
+    "goal",
+    "commands",
+    "steering",
+    "inspect",
+    "fork",
+  ] as const,
 } as const
 
 /** Harness 推荐开启的宿主客户端能力提示：表单交互、工作区文件与自动新建兜底恢复。 */
@@ -55,12 +65,15 @@ export type HarnessParentMeta = {
 }
 
 export type HarnessRunUsageMeta = {
-  readonly inputTokens: number
-  readonly outputTokens: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
   readonly cachedTokens?: number
+  readonly usageIncomplete?: boolean
 }
 
 export type HarnessRunMeta = {
+  readonly runId?: string
+  readonly forkRecordId?: string
   readonly usage?: HarnessRunUsageMeta
   readonly durationMs?: number
   readonly workflow?: string
@@ -68,6 +81,91 @@ export type HarnessRunMeta = {
   readonly goal?: unknown
   readonly thinking?: unknown
   readonly context?: Readonly<Record<string, unknown>>
+}
+
+export type HarnessInspectSnapshotPayload = {
+  readonly models: {
+    readonly available: boolean
+    readonly reason?: string | null
+    readonly defaultProfileId: string | null
+    readonly selectedProfileId: string | null
+    readonly threadBindingLabel?: string | null
+    readonly profiles: readonly {
+      readonly id: string
+      readonly label: string
+      readonly provider: string
+      readonly model: string
+      readonly contextWindowTokens?: number | null
+      readonly isDefault?: boolean
+      readonly available?: boolean
+      readonly unavailableReason?: string | null
+      readonly capabilities?: readonly string[]
+    }[]
+  }
+  readonly mcp: {
+    readonly servers: readonly {
+      readonly name: string
+      readonly transport?: string | null
+      readonly status: string
+      readonly toolNames: readonly string[]
+      readonly toolCount: number
+      readonly source?: string | null
+      readonly error?: string | null
+    }[]
+    readonly totalTools: number
+    readonly diagnostics: readonly string[]
+  }
+  readonly skills: {
+    readonly snapshotId?: string | null
+    readonly count: number
+    readonly skills: readonly {
+      readonly id: string
+      readonly name: string
+      readonly description: string
+      readonly source: string
+      readonly enabled: boolean
+      readonly userInvocable: boolean
+      readonly argumentHint?: string | null
+    }[]
+    readonly diagnostics: readonly string[]
+  }
+  readonly agents: {
+    readonly snapshotId?: string | null
+    readonly agents: readonly {
+      readonly id: string
+      readonly name: string
+      readonly description: string
+      readonly source: string
+      readonly modelProfileId?: string | null
+      readonly approvalMode?: string | null
+      readonly readonly?: boolean
+      readonly tools?: readonly string[]
+    }[]
+    readonly diagnostics: readonly string[]
+  }
+  readonly status: {
+    readonly agentVersion?: string | null
+    readonly workspace?: string | null
+    readonly nativeSessionId?: string | null
+    readonly approvalMode?: string | null
+    readonly defaultApprovalMode?: string | null
+    readonly workflow?: string | null
+    readonly sessionBusy: boolean
+    readonly echoMode: boolean
+    readonly startupError?: string | null
+    readonly diagnosticsLevel?: string | null
+    readonly configPaths: readonly string[]
+    readonly explicitConfigPath?: string | null
+    readonly capabilities: readonly string[]
+  }
+}
+
+export type HarnessForkResultPayload = {
+  readonly sessionId: string
+  readonly created: boolean
+  readonly sourceSessionId?: string
+  readonly sourceRunId?: string
+  readonly sourceRecordId?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -170,7 +268,7 @@ export function parseHarnessParentMeta(meta: unknown): HarnessParentMeta | undef
   }
 }
 
-/** 解析 `session/prompt` 终态响应上的 `_meta.harnessCode.run`（用量、耗时、workflow/plan/goal/thinking）。 */
+/** 解析 `session/prompt` 终态响应上的 `_meta.harnessCode.run`（用量、耗时、权威 runId、workflow/plan/goal/thinking）。 */
 export function parseHarnessRunMeta(meta: unknown): HarnessRunMeta | undefined {
   const ns = readHarnessNamespace(meta)
   if (!ns) return undefined
@@ -178,24 +276,42 @@ export function parseHarnessRunMeta(meta: unknown): HarnessRunMeta | undefined {
   if (!run && ns.workflow === undefined && ns.plan === undefined && ns.goal === undefined && ns.thinking === undefined) {
     return undefined
   }
-  const rawUsage = asRecord(run?.usage)
-  const inputTokens = readFiniteNumber(rawUsage?.inputTokens ?? rawUsage?.input_tokens)
-  const outputTokens = readFiniteNumber(rawUsage?.outputTokens ?? rawUsage?.output_tokens)
-  const cachedTokens = readFiniteNumber(rawUsage?.cachedTokens ?? rawUsage?.cached_tokens)
-  const usage: HarnessRunUsageMeta | undefined = inputTokens !== undefined || outputTokens !== undefined
+  const context = asRecord(run?.context)
+  const usageDetail = asRecord(context?.usage_detail)
+  const rawUsage = usageDetail ?? asRecord(run?.usage)
+  const hasExplicitInput = rawUsage !== undefined && ("inputTokens" in rawUsage || "input_tokens" in rawUsage)
+  const hasExplicitOutput = rawUsage !== undefined && ("outputTokens" in rawUsage || "output_tokens" in rawUsage)
+  const rawInputVal = rawUsage?.inputTokens ?? rawUsage?.input_tokens
+  const rawOutputVal = rawUsage?.outputTokens ?? rawUsage?.output_tokens
+  const inputTokens = readFiniteNumber(rawInputVal)
+  const outputTokens = readFiniteNumber(rawOutputVal)
+  const cachedTokens = readFiniteNumber(
+    rawUsage?.cachedTokens ?? rawUsage?.cached_tokens ?? rawUsage?.cached_read_tokens,
+  )
+  const inputComplete = rawUsage?.input_complete ?? rawUsage?.inputComplete
+  const outputComplete = rawUsage?.output_complete ?? rawUsage?.outputComplete
+  const usageIncomplete = inputComplete === false || outputComplete === false
+  // 若 usage_detail 明确报告 null（网关未返回用量），绝不编造 0 值。
+  const gatewayOmittedBoth = usageDetail !== undefined && rawInputVal === null && rawOutputVal === null
+  const usage: HarnessRunUsageMeta | undefined = !gatewayOmittedBoth
+    && (inputTokens !== undefined || outputTokens !== undefined)
     ? {
-        inputTokens: inputTokens ?? 0,
-        outputTokens: outputTokens ?? 0,
+        ...(inputTokens !== undefined ? { inputTokens } : (hasExplicitInput && rawInputVal === null ? {} : { inputTokens: 0 })),
+        ...(outputTokens !== undefined ? { outputTokens } : (hasExplicitOutput && rawOutputVal === null ? {} : { outputTokens: 0 })),
         ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+        ...(usageIncomplete ? { usageIncomplete: true } : {}),
       }
     : undefined
+  const runId = readNonEmptyString(run?.run_id ?? run?.runId)
+  const forkRecordId = readNonEmptyString(run?.fork_record_id ?? run?.forkRecordId)
   const durationMs = readFiniteNumber(run?.durationMs ?? run?.duration_ms)
-  const context = asRecord(run?.context)
   const workflow = readNonEmptyString(context?.workflow ?? run?.workflow ?? ns.workflow)
   const plan = context?.plan ?? run?.plan ?? ns.plan
   const goal = context?.goal ?? run?.goal ?? ns.goal
   const thinking = context?.thinking ?? run?.thinking ?? ns.thinking
   return {
+    ...(runId ? { runId } : {}),
+    ...(forkRecordId ? { forkRecordId } : {}),
     ...(usage ? { usage } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(workflow ? { workflow } : {}),
@@ -203,6 +319,184 @@ export function parseHarnessRunMeta(meta: unknown): HarnessRunMeta | undefined {
     ...(goal !== undefined ? { goal } : {}),
     ...(thinking !== undefined ? { thinking } : {}),
     ...(context ? { context } : {}),
+  }
+}
+
+function readStringArray(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map(item => (typeof item === "string" ? item : item && typeof item === "object" ? JSON.stringify(item) : ""))
+    .filter(item => item.length > 0)
+}
+
+/** 解析 `_harnessCode/inspect` 返回的五合一只读运行态快照。 */
+export function parseHarnessInspectSnapshot(raw: unknown): HarnessInspectSnapshotPayload | undefined {
+  const root = asRecord(raw)
+  if (!root) return undefined
+  const rawModels = asRecord(root.models)
+  const rawMcp = asRecord(root.mcp)
+  const rawSkills = asRecord(root.skills)
+  const rawAgents = asRecord(root.agents)
+  const rawStatus = asRecord(root.status)
+  const rawSession = asRecord(root.session)
+  if (!rawModels && !rawMcp && !rawSkills && !rawAgents && !rawStatus) return undefined
+
+  const profiles = Array.isArray(rawModels?.profiles)
+    ? rawModels.profiles
+        .map(item => {
+          const rec = asRecord(item)
+          if (!rec) return null
+          const id = readNonEmptyString(rec.profile_id ?? rec.id)
+          if (!id) return null
+          const model = readNonEmptyString(rec.model) ?? id
+          const provider = readNonEmptyString(rec.provider_label ?? rec.provider) ?? "未知提供方"
+          const label = readNonEmptyString(rec.label) ?? `${id} (${model})`
+          const contextWindowTokens = readFiniteNumber(rec.context_window_tokens ?? rec.contextWindowTokens)
+          return {
+            id,
+            label,
+            provider,
+            model,
+            ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+            ...(typeof rec.is_default === "boolean" ? { isDefault: rec.is_default } : {}),
+            ...(typeof rec.available === "boolean" ? { available: rec.available } : {}),
+            unavailableReason: readNonEmptyString(rec.unavailable_reason ?? rec.unavailableReason) ?? null,
+            capabilities: readStringArray(rec.capabilities),
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : []
+
+  const threadSelection = asRecord(rawModels?.thread_selection)
+  const lastRunBinding = asRecord(rawModels?.last_run_binding)
+  const selectedProfileId =
+    readNonEmptyString(rawSession?.selected_model_id)
+    ?? readNonEmptyString(threadSelection?.profile_id)
+    ?? readNonEmptyString(rawModels?.default_profile_id)
+    ?? null
+  const threadBindingLabel = lastRunBinding
+    ? [readNonEmptyString(lastRunBinding.profile_id), readNonEmptyString(lastRunBinding.model)].filter(Boolean).join(" · ") || null
+    : null
+
+  const mcpServers = Array.isArray(rawMcp?.servers)
+    ? rawMcp.servers
+        .map(item => {
+          const rec = asRecord(item)
+          if (!rec) return null
+          const name = readNonEmptyString(rec.name)
+          if (!name) return null
+          const toolNames = readStringArray(rec.tool_names ?? rec.toolNames)
+          return {
+            name,
+            transport: readNonEmptyString(rec.transport) ?? null,
+            status: readNonEmptyString(rec.status) ?? "unknown",
+            toolNames,
+            toolCount: readFiniteNumber(rec.tool_count ?? rec.toolCount) ?? toolNames.length,
+            source: readNonEmptyString(rec.source) ?? null,
+            error: readNonEmptyString(rec.error) ?? null,
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : []
+
+  const skillsSnapshot = asRecord(rawSkills?.snapshot)
+  const skillsList = Array.isArray(rawSkills?.skills)
+    ? rawSkills.skills
+        .map(item => {
+          const rec = asRecord(item)
+          if (!rec) return null
+          const id = readNonEmptyString(rec.id ?? rec.name)
+          if (!id) return null
+          return {
+            id,
+            name: readNonEmptyString(rec.name) ?? id,
+            description: typeof rec.description === "string" ? rec.description : "",
+            source: readNonEmptyString(rec.source) ?? "builtin",
+            enabled: rec.enabled !== false,
+            userInvocable: rec.user_invocable !== false && rec.userInvocable !== false,
+            argumentHint: readNonEmptyString(rec.argument_hint ?? rec.argumentHint) ?? null,
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : []
+
+  const agentsList = Array.isArray(rawAgents?.agents)
+    ? rawAgents.agents
+        .map(item => {
+          const rec = asRecord(item)
+          if (!rec) return null
+          const id = readNonEmptyString(rec.id ?? rec.agent_id)
+          if (!id) return null
+          return {
+            id,
+            name: readNonEmptyString(rec.name) ?? id,
+            description: typeof rec.description === "string" ? rec.description : "",
+            source: readNonEmptyString(rec.source) ?? "builtin",
+            modelProfileId: readNonEmptyString(rec.model_profile_id ?? rec.modelProfileId) ?? null,
+            approvalMode: readNonEmptyString(rec.approval_mode ?? rec.approvalMode) ?? null,
+            ...(typeof rec.readonly === "boolean" ? { readonly: rec.readonly } : {}),
+            ...(Array.isArray(rec.tools) ? { tools: readStringArray(rec.tools) } : {}),
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : []
+
+  const diagRecord = asRecord(rawStatus?.diagnostics)
+  return {
+    models: {
+      available: rawModels?.available !== false,
+      reason: readNonEmptyString(rawModels?.reason) ?? null,
+      defaultProfileId: readNonEmptyString(rawModels?.default_profile_id) ?? null,
+      selectedProfileId,
+      threadBindingLabel,
+      profiles,
+    },
+    mcp: {
+      servers: mcpServers,
+      totalTools: readFiniteNumber(rawMcp?.total_tools) ?? mcpServers.reduce((acc, s) => acc + s.toolCount, 0),
+      diagnostics: readStringArray(rawMcp?.diagnostics),
+    },
+    skills: {
+      snapshotId: readNonEmptyString(skillsSnapshot?.id) ?? null,
+      count: readFiniteNumber(skillsSnapshot?.count) ?? skillsList.length,
+      skills: skillsList,
+      diagnostics: readStringArray(rawSkills?.diagnostics),
+    },
+    agents: {
+      snapshotId: readNonEmptyString(rawAgents?.snapshot_id) ?? null,
+      agents: agentsList,
+      diagnostics: readStringArray(rawAgents?.diagnostics),
+    },
+    status: {
+      agentVersion: readNonEmptyString(rawStatus?.agent_version) ?? null,
+      workspace: readNonEmptyString(rawStatus?.workspace) ?? null,
+      nativeSessionId: readNonEmptyString(rawSession?.session_id) ?? null,
+      approvalMode: readNonEmptyString(rawSession?.approval_mode) ?? readNonEmptyString(rawStatus?.default_approval_mode) ?? null,
+      defaultApprovalMode: readNonEmptyString(rawStatus?.default_approval_mode) ?? null,
+      workflow: readNonEmptyString(rawSession?.workflow) ?? null,
+      sessionBusy: rawSession?.busy === true,
+      echoMode: rawStatus?.echo_mode === true,
+      startupError: readNonEmptyString(rawStatus?.startup_error) ?? null,
+      diagnosticsLevel: readNonEmptyString(diagRecord?.level) ?? null,
+      configPaths: readStringArray(rawStatus?.config_paths),
+      explicitConfigPath: readNonEmptyString(rawStatus?.explicit_config_path) ?? null,
+      capabilities: readStringArray(rawStatus?.capabilities),
+    },
+  }
+}
+
+/** 解析 `_harnessCode/fork` 返回的新原生会话结果。 */
+export function parseHarnessForkResult(raw: unknown): HarnessForkResultPayload | undefined {
+  const root = asRecord(raw)
+  if (!root) return undefined
+  const sessionId = readNonEmptyString(root.sessionId)
+  if (!sessionId) return undefined
+  return {
+    sessionId,
+    created: root.created === true,
+    ...(readNonEmptyString(root.sourceSessionId) ? { sourceSessionId: readNonEmptyString(root.sourceSessionId) } : {}),
+    ...(readNonEmptyString(root.sourceRunId) ? { sourceRunId: readNonEmptyString(root.sourceRunId) } : {}),
+    ...(readNonEmptyString(root.sourceRecordId) ? { sourceRecordId: readNonEmptyString(root.sourceRecordId) } : {}),
   }
 }
 
@@ -227,6 +521,8 @@ export const harnessMetaAdapter = {
   providerId: "harness" as const,
   displayName: "Harness Code" as const,
   steerRpcMethod: "_harnessCode/steer" as const,
+  inspectRpcMethod: "_harnessCode/inspect" as const,
+  forkRpcMethod: "_harnessCode/fork" as const,
   parseAgentCapabilities: parseHarnessAgentCapabilitiesMeta,
   supportsSteering: (
     clientMeta: unknown,
@@ -241,4 +537,6 @@ export const harnessMetaAdapter = {
   parseApproval: parseHarnessApprovalMeta,
   parseParent: parseHarnessParentMeta,
   parseRun: parseHarnessRunMeta,
+  parseInspectSnapshot: parseHarnessInspectSnapshot,
+  parseForkResult: parseHarnessForkResult,
 } as const
