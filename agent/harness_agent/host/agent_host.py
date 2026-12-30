@@ -2152,6 +2152,12 @@ class AgentHost:
             )
 
             try:
+                compactor_mw = self._context_compactor_for_run(run)
+                settle_bg = getattr(
+                    compactor_mw, "settle_thread_background_compaction", None
+                )
+                if callable(settle_bg):
+                    await settle_bg(run.thread_id)
                 projector = ContextProjector(persistence)
                 records = await persistence.load_transcript(run.thread_id)
                 projection = await projector.project(
@@ -2175,6 +2181,15 @@ class AgentHost:
             graph_config=graph_config,
             release=release,
         )
+
+    def _context_compactor_for_run(self, run: RunState) -> Any | None:
+        """定位当前 Run 使用的 ContextWindowMiddleware，以便轮次边界清理后台压缩状态。"""
+        profile_key = getattr(run, "agent_engine_profile_key", None)
+        if isinstance(profile_key, str):
+            artifacts = self._agent_engine_artifacts.get(profile_key)
+            if artifacts is not None:
+                return artifacts.context_compactor
+        return getattr(self, "_context_compactor", None)
 
     def _take_context_updates(self, thread_id: str) -> list[Any]:
         """消费指定 Thread 的中间件更新，避免跨 Run 重复广播。"""
@@ -7143,8 +7158,12 @@ class AgentHost:
     async def _drop_agent_engine_artifacts(self, profile_key: str) -> None:
         """清除已关闭 AgentEngine 的 middleware/执行上下文引用，避免 Sidecar 持有旧资源。"""
         artifacts = self._agent_engine_artifacts.pop(profile_key, None)
-        if artifacts is not None and artifacts.mcp_lease is not None:
-            await artifacts.mcp_lease.release()
+        if artifacts is not None:
+            close_compactor = getattr(artifacts.context_compactor, "aclose", None)
+            if callable(close_compactor):
+                await close_compactor()
+            if artifacts.mcp_lease is not None:
+                await artifacts.mcp_lease.release()
         self._resolved_agent_specs.pop(profile_key, None)
         self._profile_mcp_owners.pop(profile_key, None)
 

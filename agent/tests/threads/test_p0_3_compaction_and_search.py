@@ -18,7 +18,11 @@ from harness_agent.runtime.execution_binding import (
     SelectionOrigin,
     ThreadExecutionSelection,
 )
-from harness_agent.threads.context_compaction import CompressionRequest, ContextCompactor
+from harness_agent.threads.context_compaction import (
+    CompressionRequest,
+    CompressionResult,
+    ContextCompactor,
+)
 from harness_agent.threads.context_lifecycle import (
     ContextAuthority,
     ContextBlock,
@@ -28,7 +32,7 @@ from harness_agent.threads.context_lifecycle import (
     sha256_text,
 )
 from harness_agent.threads.context_projection import ContextProjector
-from harness_agent.threads.context_window import ContextWindowMiddleware
+from harness_agent.threads.context_window import ContextWindowMiddleware, _ReadyCompaction
 from harness_agent.threads.prefix_window import ThreadPrefixWindowStore
 from harness_agent.threads.prompting import estimate_tokens_cjk
 from harness_agent.threads.runtime_state import (
@@ -391,3 +395,219 @@ async def test_soft_line_async_compaction_non_blocking_turn_n_and_adopt_next_tur
         await mw.aclose()
     finally:
         await persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_soft_async_compaction_never_drops_next_turn_after_projector_sync(tmp_path) -> None:
+    """跨轮次启动时 ContextProjector 已从 SQLite 载入新 checkpoint，不得用旧下标覆盖新消息。"""
+    ws = tmp_path / "ws"
+    home = tmp_path / "home"
+    ws.mkdir()
+    home.mkdir()
+    persistence = await ThreadPersistence.open(project=ws, home=home)
+    try:
+        tid = "t-async-cross-turn"
+        await _seed_thread(persistence, tid, "背景上下文说明 " * 400)
+        msgs = [
+            HumanMessage(content="背景上下文说明 " * 400),
+            AIMessage(content="初步分析报告 " * 400),
+            HumanMessage(content="详细日志输出 " * 400),
+            AIMessage(content="分析详情内容 " * 400),
+            HumanMessage(content="第 N 轮原始问题"),
+        ]
+        for idx, msg in enumerate(msgs[1:], start=1):
+            await persistence.append_transcript(
+                TranscriptAppend(
+                    thread_id=tid,
+                    record_id=f"ct-{idx}",
+                    run_id=f"rct-{idx}",
+                    kind="user" if isinstance(msg, HumanMessage) else "assistant",
+                    content=str(msg.content),
+                )
+            )
+
+        summary_done = asyncio.Event()
+
+        class FastSummaryModel:
+            async def ainvoke(self, prompt_messages: Any, config: Any = None) -> AIMessage:
+                summary_done.set()
+                return AIMessage(content="后台压缩完成摘要：前序背景已归档。")
+
+        mw = ContextWindowMiddleware(
+            FastSummaryModel(),
+            context_window_tokens=16_000,
+            thread_persistence=persistence,
+        )
+        rt = SimpleNamespace(
+            config={"configurable": {"thread_id": tid}},
+            context=SimpleNamespace(thread_id=tid),
+        )
+
+        async def _h_n(req: Any) -> ModelResponse:
+            return ModelResponse(result=[AIMessage(content="第 N 轮助手回复")])
+
+        # Turn N 触发后台软线压缩（baseline_len = 5）
+        await mw.awrap_model_call(_make_req(msgs, runtime=rt), _h_n)
+        await asyncio.wait_for(summary_done.wait(), timeout=1.0)
+        for _ in range(50):
+            if tid in mw._ready_compactions:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.01)
+        assert tid in mw._ready_compactions  # noqa: SLF001
+
+        # 模拟 Turn N 落盘回答 + Turn N+1 新问题入库，再经 ContextProjector 载入（如同 agent_host.sync_cache）
+        await persistence.append_transcript(
+            TranscriptAppend(
+                thread_id=tid,
+                record_id="ct-turn-n-reply",
+                run_id="rct-4",
+                kind="assistant",
+                content="第 N 轮助手回复",
+            )
+        )
+        await persistence.append_transcript(
+            TranscriptAppend(
+                thread_id=tid,
+                record_id="ct-turn-n1-user",
+                run_id="rct-5",
+                kind="user",
+                content="第 N+1 轮全新问题：修改按钮颜色",
+            )
+        )
+        projected = await ContextProjector(persistence).project(tid)
+        assert any("<harness_context_summary>" in str(m.content) for m in projected.messages)
+        # 故意不先调 settle，直接验证 middleware 自身的前缀指纹守卫也能 fail-closed 保护新消息
+        seen_turn_n1: list[Any] = []
+
+        async def _h_n1(req: Any) -> ModelResponse:
+            seen_turn_n1[:] = list(req.messages)
+            return ModelResponse(result=[AIMessage(content="turn-n1-ok")])
+
+        await mw.awrap_model_call(_make_req(list(projected.messages), runtime=rt), _h_n1)
+        assert seen_turn_n1[-2].content == "第 N 轮助手回复"
+        assert seen_turn_n1[-1].content == "第 N+1 轮全新问题：修改按钮颜色"
+        assert any("<harness_context_summary>" in str(m.content) for m in seen_turn_n1)
+        assert tid not in mw._ready_compactions  # noqa: SLF001
+
+        # 再验证即使新轮次投影长度 >= baseline_len，前缀不一致时也绝不会按旧下标错切
+        mw._ready_compactions[tid] = _ReadyCompaction(  # noqa: SLF001
+            result=CompressionResult(
+                outcome="compressed",
+                trigger="auto",
+                action="auto_full",
+                projected_messages=(HumanMessage(content="stale-summary"),),
+                estimated_tokens=10,
+                input_cap_tokens=10_000,
+            ),
+            baseline_len=2,
+            baseline_digest="0" * 64,
+        )
+        seen_turn_n2: list[Any] = []
+
+        async def _h_n2(req: Any) -> ModelResponse:
+            seen_turn_n2[:] = list(req.messages)
+            return ModelResponse(result=[AIMessage(content="turn-n2-ok")])
+
+        await mw.awrap_model_call(_make_req(list(projected.messages), runtime=rt), _h_n2)
+        assert seen_turn_n2[-1].content == "第 N+1 轮全新问题：修改按钮颜色"
+        assert all(m.content != "stale-summary" for m in seen_turn_n2)
+        await mw.aclose()
+    finally:
+        await persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_settle_thread_background_compaction_cancels_inflight_and_clears_ready(tmp_path) -> None:
+    """轮次边界或引擎关闭时 settle/aclose 必须取消运行中的后台压缩并清空待接管项。"""
+    ws = tmp_path / "ws"
+    home = tmp_path / "home"
+    ws.mkdir()
+    home.mkdir()
+    persistence = await ThreadPersistence.open(project=ws, home=home)
+    try:
+        tid = "t-async-settle"
+        await _seed_thread(persistence, tid, "背景上下文说明 " * 400)
+        msgs = [
+            HumanMessage(content="背景上下文说明 " * 400),
+            AIMessage(content="初步分析报告 " * 400),
+            HumanMessage(content="详细日志输出 " * 400),
+            AIMessage(content="分析详情内容 " * 400),
+            HumanMessage(content="下一步计划"),
+        ]
+        for idx, msg in enumerate(msgs[1:], start=1):
+            await persistence.append_transcript(
+                TranscriptAppend(
+                    thread_id=tid,
+                    record_id=f"st-{idx}",
+                    run_id=f"rst-{idx}",
+                    kind="user" if isinstance(msg, HumanMessage) else "assistant",
+                    content=str(msg.content),
+                )
+            )
+
+        summary_started = asyncio.Event()
+        summary_never = asyncio.Event()
+
+        class BlockingSummaryModel:
+            async def ainvoke(self, prompt_messages: Any, config: Any = None) -> AIMessage:
+                summary_started.set()
+                await summary_never.wait()
+                return AIMessage(content="unreachable")
+
+        mw = ContextWindowMiddleware(
+            BlockingSummaryModel(),
+            context_window_tokens=16_000,
+            thread_persistence=persistence,
+        )
+        rt = SimpleNamespace(
+            config={"configurable": {"thread_id": tid}},
+            context=SimpleNamespace(thread_id=tid),
+        )
+
+        async def _h(req: Any) -> ModelResponse:
+            return ModelResponse(result=[AIMessage(content="ok")])
+
+        await mw.awrap_model_call(_make_req(msgs, runtime=rt), _h)
+        await asyncio.wait_for(summary_started.wait(), timeout=1.0)
+        assert tid in mw._bg_tasks  # noqa: SLF001
+
+        await mw.settle_thread_background_compaction(tid)
+        assert tid not in mw._bg_tasks  # noqa: SLF001
+        assert tid not in mw._ready_compactions  # noqa: SLF001
+        await mw.aclose()
+    finally:
+        await persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_host_settles_and_closes_context_compactor(tmp_path) -> None:
+    """AgentHost 定位当前 Run 的 compactor 并在销毁引擎产物时调用 aclose()。"""
+    from harness_agent.host.agent_host import AgentHost, _AgentEngineArtifacts
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    host = AgentHost(workspace=ws)
+    closed = False
+    released = False
+
+    class FakeCompactor:
+        async def aclose(self) -> None:
+            nonlocal closed
+            closed = True
+
+    class FakeMcpLease:
+        async def release(self) -> None:
+            nonlocal released
+            released = True
+
+    compactor = FakeCompactor()
+    host._agent_engine_artifacts["pk-1"] = _AgentEngineArtifacts(  # noqa: SLF001
+        execution_context=object(),
+        context_compactor=compactor,
+        mcp_lease=FakeMcpLease(),
+    )
+    assert host._context_compactor_for_run(SimpleNamespace(agent_engine_profile_key="pk-1")) is compactor  # noqa: SLF001
+    await host._drop_agent_engine_artifacts("pk-1")  # noqa: SLF001
+    assert closed is True
+    assert released is True
+    assert "pk-1" not in host._agent_engine_artifacts  # noqa: SLF001

@@ -44,6 +44,7 @@ from harness_agent.threads.prompting import (
     estimate_tokens,
     input_cap_tokens,
     normalized_tool_schemas,
+    sha256_text,
 )
 from harness_agent.runtime.execution_binding import ExecutionMode
 from harness_agent.runtime.run_context import RunContext, thread_id_for_runtime
@@ -117,6 +118,15 @@ class ContextUpdate:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _ReadyCompaction:
+    """后台异步压缩待接管结果，绑定基线前缀摘要防止跨轮次误切或丢消息。"""
+
+    result: CompressionResult
+    baseline_len: int
+    baseline_digest: str
+
+
 class ContextWindowMiddleware(AgentMiddleware):
     """在模型边界接入唯一的 ContextCompactor。
 
@@ -148,7 +158,7 @@ class ContextWindowMiddleware(AgentMiddleware):
         self._async_compaction = bool(async_compaction)
         self._prefix_window_store = prefix_window_store
         self._bg_tasks: dict[str, asyncio.Task[None]] = {}
-        self._ready_compactions: dict[str, tuple[CompressionResult, int]] = {}
+        self._ready_compactions: dict[str, _ReadyCompaction] = {}
         self._compactor = (
             ContextCompactor(
                 model,
@@ -180,6 +190,37 @@ class ContextWindowMiddleware(AgentMiddleware):
             except asyncio.CancelledError:
                 pass
 
+    async def settle_thread_background_compaction(self, thread_id: str) -> None:
+        """在外部从持久化投影刷新缓存前，停止未完成的后台压缩并清理待接管缓存。
+
+        已完成的后台压缩已经提交到 SQLite，随后的 ``ContextProjector.sync_cache``
+        会直接读到最新 checkpoint；清理内存待接管项可避免下一轮用旧基线覆盖新状态。
+        """
+        await self._cancel_bg_compaction(thread_id)
+        self._ready_compactions.pop(thread_id, None)
+
+    def _adopt_ready_compaction(
+        self,
+        thread_id: str,
+        messages: Sequence[BaseMessage],
+    ) -> list[BaseMessage] | None:
+        """仅当当前消息前缀与后台压缩基线严格一致且拼接结果原子合法时才接管。"""
+        ready = self._ready_compactions.pop(thread_id, None)
+        if ready is None or len(messages) < ready.baseline_len:
+            return None
+        try:
+            prefix_digest = sha256_text(
+                encode_projected_messages(messages[: ready.baseline_len])
+            )
+            if prefix_digest != ready.baseline_digest:
+                return None
+            tail = list(messages[ready.baseline_len :])
+            candidate = [*ready.result.projected_messages, *tail]
+            validate_atomic_message_groups(candidate)
+        except Exception:
+            return None
+        return candidate
+
     async def aclose(self) -> None:
         """关闭中间件时清理全部未完成后台压缩任务，避免悬挂 Task 泄露。"""
         pending = list(self._bg_tasks.values())
@@ -207,11 +248,13 @@ class ContextWindowMiddleware(AgentMiddleware):
     ) -> CompressionResult | tuple[list[BaseMessage], ContextUpdate, bool]:
         """执行 typed 手动压缩；旧 positional 形状仅作为测试兼容网关。"""
         if isinstance(request_or_thread, CompressionRequest):
+            await self.settle_thread_background_compaction(request_or_thread.thread_id)
             result = await self._compress_typed(request_or_thread)
             self._publish_result(request_or_thread.thread_id, result)
             return result
         if messages is None:
             raise TypeError("COMPRESSION_TYPED_REQUEST_REQUIRED")
+        await self.settle_thread_background_compaction(request_or_thread)
         # 旧调用方不能参与生产路径；它仍然经过同一个 service，避免保留第二套
         # SQL/摘要实现。正式 server 使用上面的 CompressionRequest 分支。
         request = await self._legacy_request(
@@ -254,11 +297,9 @@ class ContextWindowMiddleware(AgentMiddleware):
         prepared = list(request.messages)
         rewrite = False
         run_context_obj = _run_context(request.runtime)
-        ready = self._ready_compactions.pop(thread_id, None)
-        if ready is not None:
-            ready_result, baseline_len = ready
-            tail = list(request.messages[baseline_len:]) if baseline_len <= len(request.messages) else []
-            prepared = [*ready_result.projected_messages, *tail]
+        adopted = self._adopt_ready_compaction(thread_id, prepared)
+        if adopted is not None:
+            prepared = adopted
             rewrite = True
             estimated = _estimate_request_tokens(
                 request.override(messages=prepared, tools=ordered_tools),
@@ -288,8 +329,7 @@ class ContextWindowMiddleware(AgentMiddleware):
             if pressure.occupancy_ratio >= hard_ratio or (
                 not self._async_compaction and decision.action in {"micro", "full"}
             ):
-                await self._cancel_bg_compaction(thread_id)
-                self._ready_compactions.pop(thread_id, None)
+                await self.settle_thread_background_compaction(thread_id)
                 typed_request = CompressionRequest(
                     thread_id=thread_id,
                     trigger="auto",
@@ -311,6 +351,9 @@ class ContextWindowMiddleware(AgentMiddleware):
                 existing_task = self._bg_tasks.get(thread_id)
                 if existing_task is None or existing_task.done():
                     baseline_len_snapshot = len(prepared)
+                    baseline_digest_snapshot = sha256_text(
+                        encode_projected_messages(prepared)
+                    )
                     bg_request = CompressionRequest(
                         thread_id=thread_id,
                         trigger="auto",
@@ -327,10 +370,15 @@ class ContextWindowMiddleware(AgentMiddleware):
                     async def _run_background_compaction() -> None:
                         try:
                             bg_result = await compactor.compress(bg_request)
-                            self._publish_result(thread_id, bg_result)
-                            if bg_result.compressed:
-                                self._ready_compactions[thread_id] = (bg_result, baseline_len_snapshot)
-                                self._invalidate_prefix_window(thread_id, run_context_obj)
+                            if self._bg_tasks.get(thread_id) is asyncio.current_task():
+                                self._publish_result(thread_id, bg_result)
+                                if bg_result.compressed:
+                                    self._ready_compactions[thread_id] = _ReadyCompaction(
+                                        result=bg_result,
+                                        baseline_len=baseline_len_snapshot,
+                                        baseline_digest=baseline_digest_snapshot,
+                                    )
+                                    self._invalidate_prefix_window(thread_id, run_context_obj)
                         except asyncio.CancelledError:
                             raise
                         except Exception:
@@ -451,6 +499,7 @@ class ContextWindowMiddleware(AgentMiddleware):
         """只为第一次模型 overflow 创建一次 typed recovery 请求。"""
         if self._compactor is None:
             return None
+        await self.settle_thread_background_compaction(thread_id)
         projection = (
             None
             if _is_child_execution(request.runtime)
