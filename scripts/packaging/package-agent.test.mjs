@@ -30,6 +30,7 @@ import {
   extractTrustedHost,
   locateExtractedPythonRoot,
   parseCiArgs,
+  resolveDistTarballName,
   selectUvWheelUrl,
   stampRootPublishMetadata,
   verifyFileSha256,
@@ -437,6 +438,20 @@ process.stdin.on("end", finish)
     assert.equal(ciOpts.targetPlatform, "win32")
     assert.equal(ciOpts.targetArch, "x64")
     assert.equal(ciOpts.npmVersion, "0.2.0-beta.1")
+    assert.equal(ciOpts.fixedFilename, false)
+    assert.equal(parseCiArgs(["--fixed-filename"], {}).fixedFilename, true)
+    assert.equal(
+      resolveDistTarballName({ version: "0.2.1-beta.1", targetPlatform: "win32", targetArch: "x64" }),
+      "harness-agent-0.2.1-beta.1-win32-x64.tgz",
+    )
+    assert.equal(
+      resolveDistTarballName({ version: "0.2.1", targetPlatform: "win32", targetArch: "x64", fixedFilename: true }),
+      "harness-agent-win32-x64.tgz",
+    )
+    assert.throws(
+      () => resolveDistTarballName({ version: "../evil", targetPlatform: "win32", targetArch: "x64" }),
+      /版本号非法/,
+    )
     assert.equal(extractTrustedHost("http://pypi.internal/simple"), "pypi.internal")
     assert.equal(extractTrustedHost("https://pypi.internal/simple"), "")
 
@@ -490,6 +505,23 @@ process.stdin.on("end", finish)
         builtAt: "2026-12-23T00:00:00.000Z",
       })
       assert.equal(manifestPath, join(distDir, "agent-manifest.json"))
+
+      const overrideFile = "harness-agent-0.2.1-win32-x64.tgz"
+      writeFileSync(join(distDir, overrideFile), "tarball-v2")
+      const overridden = writeAgentManifest({
+        distDir,
+        fileName: overrideFile,
+        sha256,
+        repoRoot,
+        name: "@za38.03/harness-agent-win32-x64",
+        version: "0.2.1",
+        targetPlatform: "win32",
+        targetArch: "x64",
+        builtAt: new Date("2026-12-24T00:00:00.000Z"),
+      })
+      assert.equal(overridden.manifest.version, "0.2.1")
+      assert.equal(overridden.manifest.file, overrideFile)
+      assert.equal(overridden.manifest.size, 10)
 
       assert.throws(
         () => writeAgentManifest({ distDir, fileName: "missing.tgz", sha256, repoRoot, targetPlatform: "win32", targetArch: "x64" }),
@@ -674,8 +706,18 @@ process.stdin.on("end", finish)
       const backup = JSON.parse(readFileSync(join(dir, "package.json.ci-original"), "utf8"))
       assert.equal(backup.name, "workbench")
 
-      assert.equal(stampRootPublishMetadata(dir, { HARNESS_CI_PUBLISH_METADATA: "1" }), "@za38.03/harness-agent-win32-x64@0.2.0-beta.1")
+      assert.equal(
+        stampRootPublishMetadata(dir, { HARNESS_CI_PUBLISH_METADATA: "1", HARNESS_NPM_VERSION: "0.2.1-override" }),
+        "@za38.03/harness-agent-win32-x64@0.2.1-override",
+      )
       assert.equal(JSON.parse(readFileSync(join(dir, "package.json.ci-original"), "utf8")).name, "workbench")
+      assert.equal(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version, "0.2.1-override")
+
+      assert.equal(
+        stampRootPublishMetadata(dir, { CI: "true" }, { version: "0.2.2-arg" }),
+        "@za38.03/harness-agent-win32-x64@0.2.2-arg",
+      )
+      assert.equal(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version, "0.2.2-arg")
     })
   })
 })

@@ -3,11 +3,13 @@
  * 【功能定义】Harness Agent npm 平台包统一 CI 构建入口（支持 Linux 跨平台打包 Windows x64 包，也支持 Windows 本机打包）：
  * 1. 自动清理旧构建产物，并在隔离临时目录中完成离线 Python 拉取/SHA-256 校验/解压，避免污染仓库工作区。
  * 2. 若宿主机未预装 `uv`，自动在独立临时 `tools-venv` 中从指定 PyPI 源安装 `uv`，绝不写入或污染目标 Python 的 `Scripts/`。
- * 3. 调用 `package-agent.mjs` 按 `agent/package.json`（或 `HARNESS_NPM_VERSION`）打包出目标平台 npm tarball，
- *    执行跨平台静态 PE64/ABI/补丁门禁（或本机 ACP 冒烟），并复制为固定文件名 `dist/harness-agent-<platform>-<arch>.tgz`，
- *    使下游发布步骤无需随版本号修改命令参数。
- * 4. 同时产出 `dist/agent-manifest.json`：记录包名/版本/平台/文件名/SHA-256/字节数。制品改走对象存储分发时，
- *    上传方只需把 tgz、`.sha256` 与这份清单放进同一目录，Creator 端按清单拉取并校验，无需再经过 npm 仓库。
+ * 3. 调用 `package-agent.mjs` 按 `agent/package.json`（或 `--npm-version` / `HARNESS_NPM_VERSION`）打包出目标平台 npm tarball，
+ *    执行跨平台静态 PE64/ABI/补丁门禁（或本机 ACP 冒烟），默认输出带版本号的不可变产物
+ *    `dist/harness-agent-<version>-<platform>-<arch>.tgz`（及 `.sha256`），避免单目录手工上传覆盖历史版本或命中缓存；
+ *    仅在显式传入 `--fixed-filename` 时回退为旧固定文件名 `harness-agent-<platform>-<arch>.tgz`。
+ * 4. 同时产出 `dist/agent-manifest.json`：使用实际构建的包名与版本（兼容 `--npm-version` 覆盖），记录
+ *    包名/版本/平台/文件名/SHA-256/字节数。对象存储固定单目录分发时，先上传新版 `.tgz`（保留历史 `.tgz`），
+ *    再覆盖 `agent-manifest.json`，Creator 端即可在兼容范围内静默预下载并在下次启动自动切换。
  *
  * 【协作边界】仅依赖 Node 内置模块（兼容 Node 20/21/22+），不要求在仓库根执行 `npm install`。
  */
@@ -47,11 +49,13 @@ export function parseCiArgs(argv, env = process.env) {
     npmVersion: env.HARNESS_NPM_VERSION?.trim() || "",
     distDir: resolve(REPO_ROOT, env.HARNESS_DIST_DIR?.trim() || "dist"),
     outDir: resolve(REPO_ROOT, "release", "agent"),
+    fixedFilename: env.HARNESS_FIXED_FILENAME?.trim() === "1",
     noSmoke: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
     if (token === "--no-smoke") opts.noSmoke = true
+    else if (token === "--fixed-filename") opts.fixedFilename = true
     else if (token === "--target-platform" && argv[i + 1]) opts.targetPlatform = argv[++i].trim()
     else if (token.startsWith("--target-platform=")) opts.targetPlatform = token.slice(18).trim()
     else if (token === "--target-arch" && argv[i + 1]) opts.targetArch = argv[++i].trim()
@@ -89,7 +93,8 @@ export function parseCiArgs(argv, env = process.env) {
   --uv-bin <path>                显式指定已有 uv 可执行文件（亦可用 HARNESS_UV_BIN）
   --host-python <bin>            宿主机 Python 3 可执行文件（用于安装 uv 与运行补丁脚本）
   --npm-version <ver>            覆盖包版本（默认读取 agent/package.json，亦可用 HARNESS_NPM_VERSION）
-  --dist-dir <dir>               固定文件名产物输出目录（默认 ./dist）`)
+  --dist-dir <dir>               产物与清单输出目录（默认 ./dist）
+  --fixed-filename               兼容旧流程：输出固定文件名 harness-agent-<platform>-<arch>.tgz（默认带版本号）`)
       process.exit(0)
     }
   }
@@ -116,26 +121,52 @@ export function verifyFileSha256(filePath, expectedHex) {
 }
 
 /**
+ * 生成 `dist/` 下的 tarball 文件名：
+ * 默认带版本号（`harness-agent-<version>-<platform>-<arch>.tgz`），使对象存储固定单目录可安全共存多个版本，
+ * 避免新包覆盖旧包导致正在下载的客户端失败或 CDN/代理缓存串包；仅 `--fixed-filename` 时回退旧固定名。
+ */
+export function resolveDistTarballName({ version, targetPlatform, targetArch, fixedFilename = false }) {
+  if (fixedFilename) return `harness-agent-${targetPlatform}-${targetArch}.tgz`
+  const safeVersion = typeof version === "string" ? version.trim() : ""
+  if (!safeVersion || safeVersion === "." || safeVersion === ".." || !/^[A-Za-z0-9._+-]+$/u.test(safeVersion)) {
+    throw new Error(`无法生成带版本号的产物文件名，版本号非法：${version}`)
+  }
+  return `harness-agent-${safeVersion}-${targetPlatform}-${targetArch}.tgz`
+}
+
+/**
  * 写出对象存储分发用的产物清单 `agent-manifest.json`（与 tgz 同目录）。
- * 元数据全部取自实际产物与 `agent/package.json`，避免清单与实际文件脱节；
- * Creator 端据此比对版本与哈希，版本不符或文件被替换都会显式失败而不是静默安装。
+ * 元数据优先使用本次实际构建的包名与版本（避免 `--npm-version` / `HARNESS_NPM_VERSION` 覆盖时
+ * 清单与 tarball 内 `bundle-manifest.json` 脱节），缺省再回退读取 `agent/package.json`。
+ * Creator 端据此比对版本兼容范围与哈希，不符或文件被替换都会显式拒绝。
  */
 export function writeAgentManifest({
   distDir,
   fileName,
   sha256,
   repoRoot = REPO_ROOT,
+  name,
+  version,
   targetPlatform,
   targetArch,
   builtAt = new Date(),
 }) {
   const filePath = join(distDir, fileName)
   if (!existsSync(filePath)) throw new Error(`无法生成分发清单，产物不存在：${filePath}`)
-  const agentPackage = JSON.parse(readFileSync(join(repoRoot, "agent", "package.json"), "utf8"))
+  let resolvedName = typeof name === "string" ? name.trim() : ""
+  let resolvedVersion = typeof version === "string" ? version.trim() : ""
+  if (!resolvedName || !resolvedVersion) {
+    const agentPackage = JSON.parse(readFileSync(join(repoRoot, "agent", "package.json"), "utf8"))
+    if (!resolvedName) resolvedName = typeof agentPackage.name === "string" ? agentPackage.name.trim() : ""
+    if (!resolvedVersion) resolvedVersion = typeof agentPackage.version === "string" ? agentPackage.version.trim() : ""
+  }
+  if (!resolvedName || !resolvedVersion) {
+    throw new Error("无法生成分发清单：缺少包名或版本号")
+  }
   const manifest = {
     schemaVersion: 1,
-    name: agentPackage.name,
-    version: agentPackage.version,
+    name: resolvedName,
+    version: resolvedVersion,
     platform: targetPlatform,
     arch: targetArch,
     file: fileName,
@@ -330,17 +361,22 @@ function ensureUvInPath({ uvBin, uvVersion, pypiIndex, hostPython, tmpRoot, curl
  * 包名与版本；原文件备份为 `package.json.ci-original` 便于人工还原，本地构建不触发
  * （只有 `CI` 或显式 `HARNESS_CI_PUBLISH_METADATA=1` 才写）。返回写入的 name@version。
  */
-export function stampRootPublishMetadata(repoRoot, env = process.env) {
+export function stampRootPublishMetadata(repoRoot, env = process.env, overrides = {}) {
   if (!(env.CI || env.HARNESS_CI_PUBLISH_METADATA === "1")) return null
   const rootManifestPath = join(repoRoot, "package.json")
   const agentManifest = JSON.parse(readFileSync(join(repoRoot, "agent", "package.json"), "utf8"))
   const backupPath = join(repoRoot, "package.json.ci-original")
   if (!existsSync(backupPath)) cpSync(rootManifestPath, backupPath)
+  const resolvedName = (typeof overrides.name === "string" && overrides.name.trim()) || agentManifest.name
+  const resolvedVersion =
+    (typeof overrides.version === "string" && overrides.version.trim()) ||
+    env.HARNESS_NPM_VERSION?.trim() ||
+    agentManifest.version
   // 只保留 npm 发布所需的字段：workspaces/scripts/devDependencies 属于开发期装配，
   // 写进发布清单会让平台把它当成可安装的聚合器而不是待发布的平台包。
   const manifest = {
-    name: agentManifest.name,
-    version: agentManifest.version,
+    name: resolvedName,
+    version: resolvedVersion,
     description: agentManifest.description,
     license: agentManifest.license,
     private: false,
@@ -436,17 +472,24 @@ export async function runCiBuild(rawOpts = {}) {
     }
 
     mkdirSync(opts.distDir, { recursive: true })
-    const fixedTarballName = `harness-agent-${opts.targetPlatform}-${opts.targetArch}.tgz`
-    const fixedTarballPath = join(opts.distDir, fixedTarballName)
-    cpSync(result.npmTarballPath, fixedTarballPath, { force: true })
-    const fixedSha = writeSha256File(fixedTarballPath)
-    const sizeMiB = (statSync(fixedTarballPath).size / (1024 * 1024)).toFixed(1)
+    const distTarballName = resolveDistTarballName({
+      version: result.version,
+      targetPlatform: opts.targetPlatform,
+      targetArch: opts.targetArch,
+      fixedFilename: opts.fixedFilename,
+    })
+    const distTarballPath = join(opts.distDir, distTarballName)
+    cpSync(result.npmTarballPath, distTarballPath, { force: true })
+    const distSha = writeSha256File(distTarballPath)
+    const sizeMiB = (statSync(distTarballPath).size / (1024 * 1024)).toFixed(1)
     const isPrerelease = result.version.includes("-")
 
     const agentManifest = writeAgentManifest({
       distDir: opts.distDir,
-      fileName: fixedTarballName,
-      sha256: fixedSha.hash,
+      fileName: distTarballName,
+      sha256: distSha.hash,
+      name: result.npmPackage.name,
+      version: result.version,
       targetPlatform: opts.targetPlatform,
       targetArch: opts.targetArch,
     })
@@ -454,12 +497,16 @@ export async function runCiBuild(rawOpts = {}) {
     console.log(`[ci-build-agent] 构建完成：`)
     console.log(`  包名与版本: ${result.npmPackage.name}@${result.version}`)
     console.log(`  目标平台  : ${result.platform}-${result.arch} (${result.crossTarget ? "跨平台构建" : "本机构建"})`)
-    console.log(`  固定产物  : ${fixedTarballPath} (${sizeMiB} MiB, sha256=${fixedSha.hash})`)
+    console.log(`  交付产物  : ${distTarballPath} (${sizeMiB} MiB, sha256=${distSha.hash})`)
     console.log(`  分发清单  : ${agentManifest.manifestPath}`)
-    console.log(`  分发提示  : 把 ${fixedTarballName}、${fixedTarballName}.sha256 与 agent-manifest.json 上传到同一目录，Creator 端按清单拉取。`)
-    console.log(`  发布建议  : ${isPrerelease ? `预发布版本，发布命令请携带 --tag beta` : `正式版本，发布命令无需 --tag（默认 latest）`}`)
+    console.log(`  上传顺序  : 1) 先上传 ${distTarballName}（及 .sha256）到对象存储固定目录（保留旧版本 .tgz 便于回滚）；`)
+    console.log(`              2) 再覆盖上传 agent-manifest.json（建议留存旧清单，需要回滚时把旧清单覆盖回去即可）。`)
+    console.log(`  发布建议  : ${isPrerelease ? `预发布版本，如走 npm 备选通道请携带 --tag beta` : `正式版本，如走 npm 备选通道无需 --tag（默认 latest）`}`)
 
-    const stampedManifest = stampRootPublishMetadata(REPO_ROOT)
+    const stampedManifest = stampRootPublishMetadata(REPO_ROOT, process.env, {
+      name: result.npmPackage.name,
+      version: result.version,
+    })
     if (stampedManifest) {
       // 流水线日志常出现中文乱码，这里保留纯 ASCII 标记 publish-metadata 供检索确认。
       console.log(`[ci-build-agent] publish-metadata=${stampedManifest}；已写入根 package.json 供“发布依赖”步骤解析，原文件备份为 package.json.ci-original。`)
@@ -473,10 +520,18 @@ export async function runCiBuild(rawOpts = {}) {
       for (const stale of [result.stageDir, join(REPO_ROOT, "tmp", "package"), opts.outDir, join(REPO_ROOT, "release")]) {
         rmSync(stale, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
       }
-      console.log(`[ci-build-agent] 已清理中间产物（release/ 与 tmp/package/），交付物仅 dist/${fixedTarballName}。`)
+      console.log(`[ci-build-agent] 已清理中间产物（release/ 与 tmp/package/），交付物仅 dist/${distTarballName}、${distTarballName}.sha256 与 agent-manifest.json。`)
     }
 
-    return { ...result, fixedTarballPath, fixedTarballSha256: fixedSha.hash }
+    return {
+      ...result,
+      distTarballName,
+      distTarballPath,
+      distTarballSha256: distSha.hash,
+      manifestPath: agentManifest.manifestPath,
+      fixedTarballPath: distTarballPath,
+      fixedTarballSha256: distSha.hash,
+    }
   } finally {
     if (savedEnv.PATH === undefined) delete process.env.PATH
     else process.env.PATH = savedEnv.PATH
