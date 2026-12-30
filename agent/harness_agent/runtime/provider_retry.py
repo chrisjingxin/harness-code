@@ -223,6 +223,7 @@ class BoundedProviderRetry:
     def should_retry(self, attempt: int, error: BaseException) -> bool:
         """attempt 从 1 计数；只在预算内重试临时 provider 错误。
 
+        429（限流）与 485（模型网关报错）不做自动重试，直接把对应错误码抛出给使用者；
         executor 还会额外拒绝「本 attempt 已执行过工具」的重试，收敛为
         `PROVIDER_RETRY_SKIPPED`，避免重放已落盘的工具记录。
         """
@@ -232,6 +233,10 @@ class BoundedProviderRetry:
             # 重跑整个 stream round 会与已提交的 Transcript 记录冲突
             # （TRANSCRIPT_RECORD_CONFLICT）。因此不自动重试，直接给明确终态，
             # 由用户重新发送；需求是“不要静默/不要无限等”，不是自动重放。
+            return False
+        status = provider_status_code(error)
+        if status in {429, 485} or is_provider_rate_limited(error):
+            # 429 与 485 直接把模型错误码反馈给用户，避免后台静默重试拉长等待或加剧限流。
             return False
         return attempt < self.max_attempts and is_provider_transient(error)
 

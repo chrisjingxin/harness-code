@@ -110,6 +110,20 @@ def test_title_ignores_non_string_argument() -> None:
     assert tool_title("execute", {"command": {"nested": True}}) == "execute"
 
 
+def test_title_unwraps_mcp_invoke_target_tool_name() -> None:
+    """延迟加载网关 mcp_invoke 卡片标题直接展示内层真实工具名，畸形参数回退网关名。"""
+    assert (
+        tool_title(
+            "mcp_invoke",
+            {"tool_name": "creator_connect_yst_login", "arguments": {"preview": True}},
+        )
+        == "creator_connect_yst_login"
+    )
+    assert tool_title("mcp_invoke", {}) == "mcp_invoke"
+    assert tool_title("mcp_invoke", {"tool_name": "mcp_invoke"}) == "mcp_invoke"
+    assert tool_title("mcp_invoke", {"tool_name": 123}) == "mcp_invoke"
+
+
 class TestPathLocator:
     """位置解析只认主工作区内的直接文件工具路径。"""
 

@@ -115,6 +115,26 @@ def _log_tool_result(
     log.info("tool.completed", fields)
 
 
+def _error_type_name(error: BaseException) -> str:
+    """提取满足日志安全字符集的错误类型名；ExceptionGroup 展开为真实子异常类型。"""
+    if isinstance(error, BaseExceptionGroup):
+        leaves: list[str] = []
+
+        def _collect(item: BaseException) -> None:
+            if isinstance(item, BaseExceptionGroup):
+                for child in item.exceptions:
+                    _collect(child)
+                return
+            name = type(item).__name__
+            if name not in leaves:
+                leaves.append(name)
+
+        _collect(error)
+        if leaves:
+            return f"{type(error).__name__}:{'/'.join(leaves[:3])}"[:120]
+    return type(error).__name__[:120]
+
+
 def _log_tool_failure(
     log: Any,
     tool_name: str,
@@ -123,13 +143,14 @@ def _log_tool_failure(
     started: float,
     error: BaseException,
 ) -> None:
+    error_name = _error_type_name(error)
     fields: dict[str, object] = {
         "tool_name": tool_name,
         "tool_kind": tool_kind,
         "duration_ms": _duration_ms(started),
         "failure_stage": "tool_handler",
-        "error_code": type(error).__name__,
-        "error_type": type(error).__name__,
+        "error_code": error_name,
+        "error_type": error_name,
         "retryable": False,
         "summary_code": "tool_handler_failed",
     }

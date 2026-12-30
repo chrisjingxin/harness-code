@@ -27,7 +27,10 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal, Protocol
 
-from harness_agent.runtime.provider_retry import is_provider_transient
+from harness_agent.runtime.provider_retry import (
+    is_provider_rate_limited,
+    is_provider_transient,
+)
 from harness_agent.runtime.run_usage import RunUsage, UsageCallback, current_run_usage
 from harness_agent.tracing import current_trace
 
@@ -449,7 +452,7 @@ async def execute(
         # 输出可能已经发布出去却没有任何人清理。
         published_before_failure = model_output_published
         await rollback_model_output()
-        if published_before_failure and is_provider_transient(exc):
+        if published_before_failure and is_provider_transient(exc) and not is_provider_rate_limited(exc):
             interrupted = ExecutionStreamError(
                 "PROVIDER_OUTPUT_INTERRUPTED",
                 "Provider stream failed after output was published",

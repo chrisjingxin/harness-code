@@ -858,14 +858,21 @@ def _provider_terminal_error(
             "模型网关长时间没有返回任何内容，请重试或检查网关连通性。",
             retryable=True,
         )
-    if is_provider_rate_limited(error):
+    status = provider_status_code(error)
+    if status == 485:
+        return ManagedAgentExecutionError(
+            "PROVIDER_HTTP_485",
+            "模型接口报错（HTTP 485），未自动重试，请稍后重试或检查模型服务状态。",
+            retryable=False,
+        )
+    if status == 429 or is_provider_rate_limited(error):
+        status_hint = f"HTTP {status}" if status is not None else "HTTP 429"
         return ManagedAgentExecutionError(
             "PROVIDER_RATE_LIMITED",
-            "Provider rate limit budget exhausted",
-            retryable=True,
+            f"模型接口限流报错（{status_hint}），未自动重试，请稍后重试。",
+            retryable=False,
         )
     if is_provider_transient(error):
-        status = provider_status_code(error)
         # 只展示经过校验的 HTTP 数字，不读取可能包含凭据/请求原文的 provider body。
         status_hint = f"（HTTP {status}）" if status is not None and 400 <= status <= 599 else ""
         return ManagedAgentExecutionError(

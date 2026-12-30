@@ -252,6 +252,15 @@ def test_provider_retry_does_not_replay_first_chunk_timeout() -> None:
     assert not policy.should_retry(1, error)
 
 
+@pytest.mark.parametrize("status_code", [429, 485])
+def test_provider_retry_does_not_auto_retry_429_or_485(status_code: int) -> None:
+    """429 与 485 直接把模型错误码反馈给用户，不自动重试。"""
+    policy = BoundedProviderRetry(max_attempts=5, base_delay_seconds=0)
+    error = SimpleNamespace(status_code=status_code)
+
+    assert not policy.should_retry(1, error)
+
+
 @pytest.mark.asyncio
 async def test_direct_async_model_call_reuses_bounded_retry_owner() -> None:
     """不经过 ManagedAgentExecutor 的异步调用也只按同一预算重试。"""

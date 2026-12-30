@@ -99,6 +99,25 @@ async def test_retry_budget_is_strict_and_marks_exhaustion() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [429, 485])
+async def test_first_chunk_retry_does_not_auto_retry_429_or_485(status_code: int) -> None:
+    """429 与 485 首包前不自动重试，只发一次请求并把对应状态码原样上抛。"""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(status_code, json={"error": {"message": "gateway rejected"}})
+
+    model = _build_model(handler, BoundedProviderRetry(max_attempts=3, base_delay_seconds=0))
+
+    with pytest.raises(Exception) as raised:
+        await _collect(model)
+
+    assert len(calls) == 1
+    assert provider_status_code(raised.value) == status_code
+
+
+@pytest.mark.asyncio
 async def test_no_retry_after_partial_output() -> None:
     """本次调用已经产出 chunk 后再失败：绝不重发，避免界面重复输出。"""
     model = _build_model(None, BoundedProviderRetry(max_attempts=3, base_delay_seconds=0))

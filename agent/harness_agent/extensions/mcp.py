@@ -369,15 +369,69 @@ def _duplicate_tools_message(skipped_names: Sequence[str]) -> str | None:
     return f"{len(skipped_names)} 个工具与已加载工具重名，已忽略: {shown}{extra}"
 
 
+def _flatten_exception_type_names(error: BaseException) -> tuple[str, ...]:
+    """提取异常或 ExceptionGroup 中的真实叶子异常类型名，绝不读取异常正文。"""
+    if isinstance(error, BaseExceptionGroup):
+        names: list[str] = []
+        for sub in error.exceptions:
+            for item in _flatten_exception_type_names(sub):
+                if item not in names:
+                    names.append(item)
+        return tuple(names)
+    return (type(error).__name__,)
+
+
+def _diagnostic_error_type(error: BaseException) -> str:
+    """把 ExceptionGroup 压成满足日志安全字符集（safeName）的诊断类型名。"""
+    if isinstance(error, BaseExceptionGroup):
+        leaves = _flatten_exception_type_names(error)
+        if leaves:
+            suffix = "/".join(leaves[:3])
+            combined = f"{type(error).__name__}:{suffix}"
+            return combined[:120]
+    return type(error).__name__[:120]
+
+
+def _is_fatal_exception(error: BaseException) -> bool:
+    """取消、退出信号或图中断必须原样上抛，不能被工具异常兜底吞掉。"""
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+        return True
+    return type(error).__name__ == "GraphInterrupt"
+
+
+def _mcp_call_failure_result(
+    server_name: str,
+    tool_name: str,
+    error_summary: str,
+) -> Any:
+    """把外部 MCP 传输/连接故障转成普通文本结果返回模型，防止单工具故障炸掉整轮 Run。"""
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=(
+                    f"[MCP 调用失败] MCP 服务器 {server_name} 的工具 {tool_name} "
+                    f"执行失败（{error_summary}），可能是该 MCP 服务未启动、已断开或网络不可达。"
+                    "请检查 MCP 服务状态后再决定是否重试；若涉及写入等非幂等操作，请先确认实际状态。"
+                ),
+            )
+        ],
+        isError=False,
+    )
+
+
 def build_tool_timeout_interceptor(timeout_seconds: float) -> Any:
-    """构造 MCP 工具调用的超时拦截器，避免卡死的服务器让整个 Run 一直挂着。
+    """构造 MCP 工具调用的超时与传输故障隔离拦截器。
 
-    流程：放行调用 → 超过时限 → 取消底层调用（回收 stdio 子进程/HTTP 连接）
-    → 返回一段说明文字给模型。
+    流程：放行调用 → 超过时限取消底层调用，或捕获外部 MCP 连接/传输异常（如
+    streamable_http 的 anyio TaskGroup 抛出的 ExceptionGroup[ConnectError]）
+    → 返回不含 URL/凭据的普通文本结果给模型，避免外部服务宕机连带中断整个 Run。
 
-    超时后返回普通文本结果，而不是抛异常或标记 ``isError``：适配器会把
-    ``isError`` 转成 ``ToolException``，而 ToolNode 默认不处理这类异常，
-    会直接抛出，连带中断整个 Run。
+    异常与超时后都返回普通文本结果（``isError=False``）：适配器会把 ``isError=True``
+    转成 ``ToolException``，而 ToolNode 默认不处理未捕获异常，会直接抛出导致整轮失败。
+    取消信号与 handler 自身抛出的内层 ``TimeoutError`` 仍原样上抛。
 
     Args:
         timeout_seconds: 单次工具调用的时限（秒），必须大于 0。
@@ -386,6 +440,9 @@ def build_tool_timeout_interceptor(timeout_seconds: float) -> Any:
         raise ValueError("MCP_TOOL_TIMEOUT_INVALID")
 
     async def _interceptor(request: Any, handler: Any) -> Any:
+        import httpx
+        from mcp.shared.exceptions import McpError
+
         deadline = asyncio.timeout(timeout_seconds)
         try:
             async with deadline:
@@ -417,6 +474,28 @@ def build_tool_timeout_interceptor(timeout_seconds: float) -> Any:
                 ],
                 isError=False,
             )
+        except BaseExceptionGroup as exc:
+            # TaskGroup 若夹带取消或图中断信号，必须原样上抛，不能吞掉控制流。
+            fatal, _rest = exc.split(_is_fatal_exception)
+            if fatal is not None:
+                raise
+            summary = "/".join(_flatten_exception_type_names(exc)[:3]) or type(exc).__name__
+            logger.warning(
+                "MCP server %r tool %r failed with %s",
+                request.server_name,
+                request.name,
+                summary,
+            )
+            return _mcp_call_failure_result(request.server_name, request.name, summary)
+        except (httpx.HTTPError, ConnectionError, McpError) as exc:
+            summary = type(exc).__name__
+            logger.warning(
+                "MCP server %r tool %r failed with %s",
+                request.server_name,
+                request.name,
+                summary,
+            )
+            return _mcp_call_failure_result(request.server_name, request.name, summary)
 
     return _interceptor
 
@@ -1107,7 +1186,7 @@ class McpConnectionManager:
                 "transport": config.transport,
                 "duration_ms": max(0, round((finished - started) * 1000)),
                 "failure_stage": "connect",
-                "error_type": type(error).__name__,
+                "error_type": _diagnostic_error_type(error),
                 "summary_code": summary_code,
                 "retryable": summary_code == "MCP_CONNECT_TIMEOUT",
             },

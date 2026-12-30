@@ -640,6 +640,44 @@ async def test_executor_does_not_retry_provider_request_rejection(status_code: i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_code", "expected_hint"),
+    [
+        (429, "PROVIDER_RATE_LIMITED", "HTTP 429"),
+        (485, "PROVIDER_HTTP_485", "HTTP 485"),
+    ],
+)
+async def test_executor_does_not_auto_retry_429_or_485_and_surfaces_status_code(
+    status_code: int,
+    expected_code: str,
+    expected_hint: str,
+) -> None:
+    """429 与 485 不自动重试，直接向使用者抛出清晰模型错误码且不泄露原始响应体。"""
+
+    class _GatewayError(RuntimeError):
+        pass
+
+    error = _GatewayError('RAW_GATEWAY_SECRET {"returnCode":"LAILGW0429"}')
+    error.status_code = status_code
+    agent = _FakeAgent([error])
+    runtime = _Runtime(agent)
+    request = _request(runtime)
+    object.__setattr__(request, "provider_retry", BoundedProviderRetry(max_attempts=4))
+
+    with pytest.raises(ManagedAgentExecutionError) as raised:
+        await ManagedAgentExecutor(sleep=lambda _seconds: asyncio.sleep(0)).execute(
+            request,
+            _Observer(),
+        )
+
+    assert len(agent.calls) == 1
+    assert raised.value.code == expected_code
+    assert raised.value.retryable is False
+    assert expected_hint in str(raised.value)
+    assert "RAW_GATEWAY_SECRET" not in str(raised.value)
+
+
+@pytest.mark.asyncio
 async def test_failed_model_attempt_does_not_emit_buffered_tool_signals() -> None:
     """未公开正文的失败 attempt 不得把半条 tool signal 泄漏到 UI。"""
 

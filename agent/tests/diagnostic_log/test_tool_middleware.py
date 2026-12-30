@@ -122,3 +122,24 @@ async def test_tool_middleware_failure_does_not_include_exception_message() -> N
     assert failed["tool_name"] == "execute"
     assert failed["summary_code"] == "tool_handler_failed"
     assert CANARY not in repr(log.records)
+
+
+@pytest.mark.asyncio
+async def test_tool_middleware_expands_exception_group_leaf_type_without_message() -> None:
+    """ExceptionGroup 在诊断日志里展开叶子异常类型名，仍不含异常原文。"""
+    log = _RecordingLog()
+    request = SimpleNamespace(
+        tool_call={"name": "code-query_list_packages", "id": "call-eg", "args": {}},
+        runtime=SimpleNamespace(context=_context(log)),
+    )
+
+    async def handler(_request):
+        raise ExceptionGroup("group", [ConnectionRefusedError(CANARY)])
+
+    with pytest.raises(ExceptionGroup):
+        await DiagnosticToolMiddleware().awrap_tool_call(request, handler)
+
+    failed = log.records[1][2]
+    assert failed["error_type"] == "ExceptionGroup:ConnectionRefusedError"
+    assert failed["error_code"] == "ExceptionGroup:ConnectionRefusedError"
+    assert CANARY not in repr(log.records)

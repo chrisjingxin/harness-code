@@ -385,21 +385,31 @@ class _RateLimitedError(Exception):
 
 
 def test_provider_retry_policy_respects_budget_and_retry_after() -> None:
-    """429 有界 retry：预算内允许、Retry-After 封顶、非 429 不重试。"""
+    """5xx 有界 retry 尊重 Retry-After；429/485 不自动重试，直接把错误码抛给用户。"""
     policy = BoundedProviderRetry(
         max_attempts=3, base_delay_seconds=1.0, max_delay_seconds=30.0
     )
-    limited = _RateLimitedError(retry_after_seconds=2.0)
-    assert policy.should_retry(attempt=1, error=limited)
-    assert policy.should_retry(attempt=2, error=limited)
-    assert not policy.should_retry(attempt=3, error=limited)
-    assert policy.retry_delay_seconds(limited, attempt=1) == 2.0
-    capped = _RateLimitedError(retry_after_seconds=999.0)
+
+    class _ServiceUnavailableError(RuntimeError):
+        def __init__(self, *, retry_after_seconds: float | None = None) -> None:
+            super().__init__("service unavailable")
+            self.status_code = 503
+            self.retry_after_seconds = retry_after_seconds
+
+    transient = _ServiceUnavailableError(retry_after_seconds=2.0)
+    assert policy.should_retry(attempt=1, error=transient)
+    assert policy.should_retry(attempt=2, error=transient)
+    assert not policy.should_retry(attempt=3, error=transient)
+    assert policy.retry_delay_seconds(transient, attempt=1) == 2.0
+    capped = _ServiceUnavailableError(retry_after_seconds=999.0)
     assert policy.retry_delay_seconds(capped, attempt=1) == 30.0
-    fallback = _RateLimitedError(retry_after_seconds=None)
+    fallback = _ServiceUnavailableError(retry_after_seconds=None)
     assert policy.retry_delay_seconds(fallback, attempt=1) == 1.0
-    assert not policy.should_retry(attempt=1, error=RuntimeError("boom"))
+
+    limited = _RateLimitedError(retry_after_seconds=2.0)
+    assert not policy.should_retry(attempt=1, error=limited)
     assert is_provider_rate_limited(limited)
+    assert not policy.should_retry(attempt=1, error=RuntimeError("boom"))
     assert not is_provider_rate_limited(RuntimeError("boom"))
 
 

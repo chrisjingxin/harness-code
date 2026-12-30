@@ -77,6 +77,8 @@ ACP_KIND_BY_TOOL: Mapping[str, ToolKind] = {
     "ask_user": "other",
     "write_todos": "other",
     "memory_save": "other",
+    # 延迟加载 MCP 网关（与所有 MCP 工具一致，归入 other）
+    "mcp_invoke": "other",
 }
 """显式的工具→ACP 类别表。不复用 `ToolKind` 枚举：两边的词汇并不一一对应。"""
 
@@ -91,6 +93,14 @@ def tool_title(name: str, args: Mapping[str, object] | None) -> str:
 
     参数未到、参数类型不对或关键参数缺失时退化成工具名本身——标题永远非空。
     """
+    if name == "mcp_invoke" and args:
+        # 延迟加载网关在卡片上直接展示内层真实工具名，避免所有 MCP 卡片都只显示
+        # 网关名 mcp_invoke（仅读取字符串参数，不跨层导入 policy）。
+        inner_name = args.get("tool_name")
+        if isinstance(inner_name, str):
+            trimmed = inner_name.strip()
+            if trimmed and trimmed != "mcp_invoke":
+                return sanitize_line(trimmed)
     raw: object | None = None
     if args:
         if name in BATCH_FILE_TOOL_PATH_ARGUMENTS:

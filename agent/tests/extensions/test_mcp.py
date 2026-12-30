@@ -1171,6 +1171,76 @@ def test_tool_timeout_interceptor_rejects_non_positive_timeout():
 
 
 @pytest.mark.asyncio
+async def test_tool_timeout_interceptor_converts_exception_group_connect_error_to_readable_result():
+    """HTTP MCP 断连抛 ExceptionGroup[ConnectError] 时转为可读文本，不中断整轮 Run 且不泄露 URL。"""
+    import httpx
+    from mcp.types import CallToolResult
+
+    from harness_agent.extensions.mcp import build_tool_timeout_interceptor
+
+    interceptor = build_tool_timeout_interceptor(30)
+    secret_url = "http://secret-internal.invalid/token=SECRET_CANARY"
+
+    async def broken_handler(request):
+        raise ExceptionGroup(
+            "unhandled errors in a TaskGroup",
+            [httpx.ConnectError(f"All connection attempts failed for {secret_url}")],
+        )
+
+    result = await interceptor(_call_request("list_packages", "code-query"), broken_handler)
+
+    assert isinstance(result, CallToolResult)
+    assert result.isError is False
+    text = result.content[0].text
+    assert "code-query" in text
+    assert "list_packages" in text
+    assert "ConnectError" in text
+    assert "SECRET_CANARY" not in text
+    assert "secret-internal.invalid" not in text
+
+
+@pytest.mark.asyncio
+async def test_tool_timeout_interceptor_reraises_cancelled_error_inside_exception_group():
+    """ExceptionGroup 中包含 CancelledError 时必须原样上抛，不能吞掉取消信号。"""
+    from harness_agent.extensions.mcp import build_tool_timeout_interceptor
+
+    interceptor = build_tool_timeout_interceptor(30)
+
+    async def cancelled_handler(request):
+        raise BaseExceptionGroup("cancelled", [asyncio.CancelledError()])
+
+    with pytest.raises(BaseExceptionGroup):
+        await interceptor(_call_request("list_packages", "code-query"), cancelled_handler)
+
+
+@pytest.mark.asyncio
+async def test_tool_timeout_interceptor_converts_direct_httpx_and_mcp_errors():
+    """直抛 httpx.ConnectError 或 McpError 也转为文本结果，不炸掉整轮 Run。"""
+    import httpx
+    from mcp.shared.exceptions import McpError
+    from mcp.types import CallToolResult, ErrorData
+
+    from harness_agent.extensions.mcp import build_tool_timeout_interceptor
+
+    interceptor = build_tool_timeout_interceptor(30)
+
+    async def connect_failed(_request):
+        raise httpx.ConnectError("http://internal.invalid/SECRET")
+
+    async def protocol_failed(_request):
+        raise McpError(ErrorData(code=-32000, message="SECRET_DETAIL"))
+
+    r1 = await interceptor(_call_request("search_code", "code-query"), connect_failed)
+    r2 = await interceptor(_call_request("search_code", "code-query"), protocol_failed)
+
+    for result, expected_type in ((r1, "ConnectError"), (r2, "McpError")):
+        assert isinstance(result, CallToolResult)
+        assert result.isError is False
+        assert expected_type in result.content[0].text
+        assert "SECRET" not in result.content[0].text
+
+
+@pytest.mark.asyncio
 async def test_connect_all_installs_tool_timeout_interceptor():
     """MultiServerMCPClient 必须带上超时拦截器，DEFAULT_TOOL_TIMEOUT_SECONDS 才真正生效。"""
     mgr = _manager([McpServerConfig(name="a", transport="stdio", command="cmd-a")])

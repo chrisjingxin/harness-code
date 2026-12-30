@@ -24,6 +24,7 @@ from harness_agent.runtime.provider_retry import (
     is_provider_error,
     is_provider_rate_limited,
     is_provider_transient,
+    provider_status_code,
     run_with_provider_retry,
 )
 
@@ -215,12 +216,21 @@ class GoalProposalRunAdapter:
 
 def _provider_draft_outcome(error: BaseException) -> AdapterOutcome:
     """把 draft 的 provider 故障收敛成不泄露上游正文的 adapter 终态。"""
-    if is_provider_rate_limited(error):
+    status = provider_status_code(error)
+    if status == 485:
+        return AdapterOutcome(
+            "failed",
+            "PROVIDER_HTTP_485",
+            "模型接口报错（HTTP 485），未自动重试，请稍后重试或检查模型服务状态。",
+            retryable=False,
+        )
+    if status == 429 or is_provider_rate_limited(error):
+        status_hint = f"HTTP {status}" if status is not None else "HTTP 429"
         return AdapterOutcome(
             "failed",
             "PROVIDER_RATE_LIMITED",
-            "Provider rate limit budget exhausted",
-            retryable=True,
+            f"模型接口限流报错（{status_hint}），未自动重试，请稍后重试。",
+            retryable=False,
         )
     if is_provider_transient(error):
         return AdapterOutcome(

@@ -847,6 +847,48 @@ def test_generate_permission_rule_rm_produces_no_bare_root() -> None:
     assert rules == []
 
 
+def test_generate_permission_rule_unwraps_mcp_invoke_and_blocks_wildcard() -> None:
+    """mcp_invoke 必须按内层工具名生成规则，严禁生成 tool='mcp_invoke' 的通配放行。"""
+    rules = _generate_permission_rule(
+        "mcp_invoke",
+        {"tool_name": "creator_connect_yst_login", "arguments": {"preview": True}},
+    )
+    assert rules == [
+        PermissionRule(tool="creator_connect_yst_login", resource="*", effect="allow")
+    ]
+    assert _generate_permission_rule("mcp_invoke", {}) == []
+    assert _generate_permission_rule("mcp_invoke", {"tool_name": "mcp_invoke"}) == []
+
+
+def test_evaluate_queued_rule_unwraps_mcp_invoke_without_cross_tool_leak() -> None:
+    """同批排队审批中批准一个 mcp_invoke 内层工具，不得顺带放行其他 MCP 工具。"""
+    coordinator = _coordinator()
+    run = _serial_run()
+    coordinator._stage_approval_rule(
+        run,
+        "mcp_invoke",
+        {"tool_name": "creator_connect_yst_login", "arguments": {"preview": True}},
+        "approve_thread",
+    )
+    assert (
+        coordinator._evaluate_queued_rule(
+            run,
+            "mcp_invoke",
+            {"tool_name": "creator_connect_yst_login", "arguments": {"preview": False}},
+        )
+        == "allow"
+    )
+    assert (
+        coordinator._evaluate_queued_rule(
+            run,
+            "mcp_invoke",
+            {"tool_name": "other_server_delete", "arguments": {}},
+        )
+        is None
+    )
+    assert coordinator._evaluate_queued_rule(run, "mcp_invoke", {}) == "deny"
+
+
 def _coordinator(
     project_dir: Path | None = None,
     *,

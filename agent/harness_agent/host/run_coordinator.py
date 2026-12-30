@@ -2344,6 +2344,13 @@ class RunCoordinator:
         """
         if not tool_name:
             return None
+        from harness_agent.policy.approval_policy import unwrap_mcp_invoke
+
+        # 延迟加载网关调用必须按内层真实工具名评估排队规则，
+        # 防止 approve_thread 生成或命中外层 mcp_invoke 通配规则而越权放行其他 MCP 工具。
+        eval_name, eval_args, unwrap_err = unwrap_mcp_invoke(tool_name, tool_args)
+        if unwrap_err is not None or not eval_name or eval_name == "mcp_invoke":
+            return "deny"
         scoped = load_rules(project_dir=self._project_dir)
         scoped["session"] = list(self._session_rules)
         for intent in run.staged_approval_rules:
@@ -2356,9 +2363,9 @@ class RunCoordinator:
         rules = merge_rules(scoped)
         if not rules:
             return None
-        effect = evaluate_tool_rules(tool_name, tool_args, rules)
+        effect = evaluate_tool_rules(eval_name, eval_args, rules)
         if effect == "allow":
-            if requires_safety_check(tool_name, tool_args):
+            if requires_safety_check(eval_name, eval_args):
                 return None
         return effect
 
@@ -2640,7 +2647,14 @@ def _generate_permission_rule(
     Shell 工具按链式命令分段逐段生成；其余工具生成单元素列表。
     某段无法生成有效规则（空串 / 裸根禁令）时跳过该段，不写入通配兜底。
     """
+    from harness_agent.policy.approval_policy import unwrap_mcp_invoke
     from harness_agent.policy.bash_parser import extract_segments, strip_wrappers
+
+    # 网关调用必须解包为内层真实工具名，严禁生成 tool="mcp_invoke", resource="*"
+    # 的会话/项目通配放行规则，否则会把其它 MCP 工具一并静默放行。
+    tool_name, tool_args, unwrap_err = unwrap_mcp_invoke(tool_name, tool_args)
+    if unwrap_err is not None or not tool_name or tool_name == "mcp_invoke":
+        return []
 
     command = str(tool_args.get("command") or "").strip()
     file_path = str(tool_args.get("file_path") or "").strip()
