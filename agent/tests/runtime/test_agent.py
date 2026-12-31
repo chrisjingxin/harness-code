@@ -1553,3 +1553,17 @@ def test_mcp_invoke_policy_unwrapping_enforced(tmp_path):
         ),
         lambda r: "ok",
     ) == "ok"
+
+
+def test_default_system_prompt_prefers_matching_mcp_tools() -> None:
+    """默认系统提示词应包含通用 MCP 工具优先路由与延迟调用/回退指引。"""
+    from harness_agent.runtime.agent import default_system_prompt
+
+    prompt = default_system_prompt()
+    assert "## 工具路由" in prompt
+    assert "优先调用该 MCP 工具" in prompt
+    assert "<deferred_tool_catalog>" in prompt
+    assert "tool_search" in prompt
+    assert "mcp_invoke" in prompt
+    assert "回退本地文件工具" in prompt
+

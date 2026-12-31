@@ -136,7 +136,8 @@ from harness_agent.runtime.run_context import (
     RunCancellationToken,
     RunContext,
 )
-from harness_agent.runtime.steering import RunSteering
+# 随 UserRunInput.steering 契约一并对外导出，供 host/acp 构造追发句柄而不直接依赖 runtime.*。
+from harness_agent.runtime.steering import RunSteering as RunSteering
 from harness_agent.extensions.plugin_skills import LoadedSkill
 from harness_agent.protocol.generated import PROTOCOL_MINOR
 from harness_agent.threads.thread_persistence import (

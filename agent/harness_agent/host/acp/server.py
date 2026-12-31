@@ -165,6 +165,7 @@ from harness_agent.host.run_coordinator import (
     InteractionMode,
     PromptImage,
     RunError,
+    RunSteering,
     UserRunInput,
 )
 from harness_agent.host.service_types import (
@@ -174,7 +175,6 @@ from harness_agent.host.service_types import (
     StartRunRequest,
 )
 from harness_agent.threads.thread_persistence import ThreadPersistenceError
-from harness_agent.runtime.steering import RunSteering
 
 PROTOCOL_VERSION = 1
 """S1 只支持 ACP 协议版本 1；客户端请求其它版本也回 1，由客户端决定是否断开。"""
